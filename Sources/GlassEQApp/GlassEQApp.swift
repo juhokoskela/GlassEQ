@@ -4838,16 +4838,18 @@ private struct MenuBarView: View {
                 }
                 .keyboardShortcut(",", modifiers: .command)
                 Spacer()
-                Button(localized("About")) {
-                    dismiss()
-                    model.requestAboutPresentation()
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(Text(localized("About GlassEQ")))
-                Button(localized("Quit")) { model.requestQuit() }
+                HStack(spacing: 12) {
+                    Button(localized("About")) {
+                        dismiss()
+                        model.requestAboutPresentation()
+                    }
                     .buttonStyle(.borderless)
-                    .keyboardShortcut("q", modifiers: .command)
-                    .accessibilityLabel(Text(localized("Quit GlassEQ")))
+                    .accessibilityLabel(Text(localized("About GlassEQ")))
+                    Button(localized("Quit")) { model.requestQuit() }
+                        .buttonStyle(.borderless)
+                        .keyboardShortcut("q", modifiers: .command)
+                        .accessibilityLabel(Text(localized("Quit GlassEQ")))
+                }
             }
         }
         .padding(16)
