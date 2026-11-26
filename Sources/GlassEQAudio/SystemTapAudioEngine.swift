@@ -3326,33 +3326,29 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                     aggregateCreation.systemSoundTapUID,
                 ]
             )
-            let aggregateInputChannelCount = try CoreAudioDeviceQuery.getChannelCount(
-                objectID: aggregateDeviceID,
-                scope: kAudioDevicePropertyScopeInput
-            )
             guard
                 let mainTapIndex = tapUIDOrder.firstIndex(
                     of: aggregateCreation.mainTapUID
                 ),
                 let systemSoundTapIndex = tapUIDOrder.firstIndex(
                     of: aggregateCreation.systemSoundTapUID
-                ),
-                let actualTapInputChannelOffsets = Self.tapInputChannelOffsets(
-                    physicalInputChannelCount: physicalInputChannelCount,
-                    aggregateInputChannelCount: aggregateInputChannelCount,
-                    mainTapChannelCount: mainTapChannelCount,
-                    systemSoundTapChannelCount: systemSoundTapChannelCount,
-                    mainTapIndex: mainTapIndex,
-                    systemSoundTapIndex: systemSoundTapIndex
-                ),
-                actualTapInputChannelOffsets.main == expectedTapInputChannelOffsets.main,
-                actualTapInputChannelOffsets.systemSounds
-                    == expectedTapInputChannelOffsets.systemSounds
+                )
             else {
                 throw AudioEngineInternalError(
                     message: "The live aggregate tap layout does not match the prepared audio runtime."
                 )
             }
+            // setSubtaps updates the aggregate tap list and composition before HAL finishes
+            // pausing IO and publishing the attached tap streams on the input configuration.
+            let actualTapInputChannelOffsets = try waitUntilPhysicalFirstAggregateTapLayoutMatches(
+                deviceID: aggregateDeviceID,
+                physicalInputChannelCount: physicalInputChannelCount,
+                mainTapChannelCount: mainTapChannelCount,
+                systemSoundTapChannelCount: systemSoundTapChannelCount,
+                mainTapIndex: mainTapIndex,
+                systemSoundTapIndex: systemSoundTapIndex,
+                expectedTapInputChannelOffsets: expectedTapInputChannelOffsets
+            )
 
             traceDiagnostic {
                 "set physical-first aggregate IOProc stream usage begin device=\(aggregateDeviceID)"
@@ -4103,6 +4099,96 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         throw CoreAudioError(
             operation: "combined aggregate did not publish its process taps",
             status: kAudioHardwareNotRunningError
+        )
+    }
+
+    private func waitUntilPhysicalFirstAggregateTapLayoutMatches(
+        deviceID: AudioObjectID,
+        physicalInputChannelCount: Int,
+        mainTapChannelCount: Int,
+        systemSoundTapChannelCount: Int,
+        mainTapIndex: Int,
+        systemSoundTapIndex: Int,
+        expectedTapInputChannelOffsets: (main: Int, systemSounds: Int)
+    ) throws -> (main: Int, systemSounds: Int) {
+        traceDiagnostic {
+            "wait physical-first aggregate tap layout begin device=\(deviceID) expectedChannels=\(physicalInputChannelCount + mainTapChannelCount + systemSoundTapChannelCount)"
+        }
+        let offsets = try Self.waitForPhysicalFirstAggregateTapLayout(
+            physicalInputChannelCount: physicalInputChannelCount,
+            mainTapChannelCount: mainTapChannelCount,
+            systemSoundTapChannelCount: systemSoundTapChannelCount,
+            mainTapIndex: mainTapIndex,
+            systemSoundTapIndex: systemSoundTapIndex,
+            expectedTapInputChannelOffsets: expectedTapInputChannelOffsets,
+            readStreamChannelCounts: {
+                try CoreAudioDeviceQuery.streamChannelCounts(
+                    objectID: deviceID,
+                    scope: kAudioDevicePropertyScopeInput
+                )
+            }
+        )
+        traceDiagnostic {
+            "wait physical-first aggregate tap layout end device=\(deviceID) mainOffset=\(offsets.main) systemSoundsOffset=\(offsets.systemSounds)"
+        }
+        return offsets
+    }
+
+    static func waitForPhysicalFirstAggregateTapLayout(
+        physicalInputChannelCount: Int,
+        mainTapChannelCount: Int,
+        systemSoundTapChannelCount: Int,
+        mainTapIndex: Int,
+        systemSoundTapIndex: Int,
+        expectedTapInputChannelOffsets: (main: Int, systemSounds: Int),
+        timeout: Duration = .seconds(3),
+        pollInterval: TimeInterval = 0.001,
+        now: () -> ContinuousClock.Instant = { ContinuousClock.now },
+        sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+        readStreamChannelCounts: () throws -> [Int]
+    ) throws -> (main: Int, systemSounds: Int) {
+        let deadline = now().advanced(by: timeout)
+        var lastError: (any Error)?
+        while true {
+            try Task.checkCancellation()
+            do {
+                let streamChannelCounts = try readStreamChannelCounts()
+                lastError = nil
+                let aggregateInputChannelCount = streamChannelCounts.reduce(0, +)
+                if let actualOffsets = tapInputChannelOffsets(
+                    physicalInputChannelCount: physicalInputChannelCount,
+                    aggregateInputChannelCount: aggregateInputChannelCount,
+                    mainTapChannelCount: mainTapChannelCount,
+                    systemSoundTapChannelCount: systemSoundTapChannelCount,
+                    mainTapIndex: mainTapIndex,
+                    systemSoundTapIndex: systemSoundTapIndex
+                ),
+                    actualOffsets.main == expectedTapInputChannelOffsets.main,
+                    actualOffsets.systemSounds == expectedTapInputChannelOffsets.systemSounds,
+                    inputStreamUsage(
+                        streamChannelCounts: streamChannelCounts,
+                        tapChannelOffset: min(actualOffsets.main, actualOffsets.systemSounds),
+                        tapChannelCount: mainTapChannelCount + systemSoundTapChannelCount
+                    ) != nil
+                {
+                    return actualOffsets
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+            guard now() < deadline else {
+                break
+            }
+            sleep(pollInterval)
+        }
+
+        if let lastError {
+            throw lastError
+        }
+        throw AudioEngineInternalError(
+            message: "The live aggregate tap layout does not match the prepared audio runtime."
         )
     }
 

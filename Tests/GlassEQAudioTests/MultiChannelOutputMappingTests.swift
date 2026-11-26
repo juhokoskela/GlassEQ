@@ -356,6 +356,181 @@ struct MultiChannelOutputMappingTests {
     }
 
     @Test
+    func physicalFirstTapLayoutWaitRetriesUntilDelayedTapStreamsPublish() throws {
+        var snapshots: [[Int]] = [[], [], [2], [2, 2]]
+        var elapsed = ContinuousClock.now
+        var sleepCount = 0
+
+        let offsets = try SystemTapAudioEngine.waitForPhysicalFirstAggregateTapLayout(
+            physicalInputChannelCount: 0,
+            mainTapChannelCount: 2,
+            systemSoundTapChannelCount: 2,
+            mainTapIndex: 0,
+            systemSoundTapIndex: 1,
+            expectedTapInputChannelOffsets: (main: 0, systemSounds: 2),
+            timeout: .milliseconds(100),
+            pollInterval: 0.001,
+            now: { elapsed },
+            sleep: { interval in
+                sleepCount += 1
+                elapsed = elapsed.advanced(by: .seconds(interval))
+            },
+            readStreamChannelCounts: {
+                snapshots.removeFirst()
+            }
+        )
+
+        #expect(offsets.main == 0)
+        #expect(offsets.systemSounds == 2)
+        #expect(sleepCount == 3)
+        #expect(snapshots.isEmpty)
+    }
+
+    @Test
+    func physicalFirstTapLayoutWaitHandlesDuplexAndTransientReadErrors() throws {
+        enum ProbeResult {
+            case layout([Int])
+            case failure(CoreAudioError)
+        }
+        var sequence: [ProbeResult] = [
+            .layout([2]),
+            .failure(CoreAudioError(operation: "stream configuration", status: kAudioHardwareBadObjectError)),
+            .layout([2, 2]),
+            .layout([2, 2, 2]),
+        ]
+        var elapsed = ContinuousClock.now
+
+        let offsets = try SystemTapAudioEngine.waitForPhysicalFirstAggregateTapLayout(
+            physicalInputChannelCount: 2,
+            mainTapChannelCount: 2,
+            systemSoundTapChannelCount: 2,
+            mainTapIndex: 0,
+            systemSoundTapIndex: 1,
+            expectedTapInputChannelOffsets: (main: 2, systemSounds: 4),
+            timeout: .milliseconds(100),
+            pollInterval: 0.001,
+            now: { elapsed },
+            sleep: { interval in
+                elapsed = elapsed.advanced(by: .seconds(interval))
+            },
+            readStreamChannelCounts: {
+                switch sequence.removeFirst() {
+                case .layout(let counts):
+                    return counts
+                case .failure(let error):
+                    throw error
+                }
+            }
+        )
+
+        #expect(offsets.main == 2)
+        #expect(offsets.systemSounds == 4)
+        #expect(sequence.isEmpty)
+    }
+
+    @Test
+    func physicalFirstTapLayoutWaitThrowsLayoutMismatchWhenStreamsNeverMatch() {
+        var attempts = 0
+        var elapsed = ContinuousClock.now
+
+        do {
+            _ = try SystemTapAudioEngine.waitForPhysicalFirstAggregateTapLayout(
+                physicalInputChannelCount: 0,
+                mainTapChannelCount: 2,
+                systemSoundTapChannelCount: 2,
+                mainTapIndex: 0,
+                systemSoundTapIndex: 1,
+                expectedTapInputChannelOffsets: (main: 0, systemSounds: 2),
+                timeout: .milliseconds(3),
+                pollInterval: 0.001,
+                now: { elapsed },
+                sleep: { interval in
+                    elapsed = elapsed.advanced(by: .seconds(interval))
+                },
+                readStreamChannelCounts: {
+                    attempts += 1
+                    if attempts == 1 {
+                        throw CoreAudioError(operation: "transient", status: kAudioHardwareNotRunningError)
+                    }
+                    return []
+                }
+            )
+            Issue.record("Expected physical-first tap layout wait to fail on timeout.")
+        } catch {
+            #expect(
+                error.localizedDescription
+                    == "The live aggregate tap layout does not match the prepared audio runtime."
+            )
+            #expect(attempts == 4)
+        }
+    }
+
+    @Test
+    func physicalFirstTapLayoutWaitRethrowsPersistentReadErrorOnTimeout() {
+        var elapsed = ContinuousClock.now
+        let expectedError = CoreAudioError(
+            operation: "AudioObjectGetPropertyData(stream configuration)",
+            status: kAudioHardwareBadObjectError
+        )
+
+        do {
+            _ = try SystemTapAudioEngine.waitForPhysicalFirstAggregateTapLayout(
+                physicalInputChannelCount: 0,
+                mainTapChannelCount: 2,
+                systemSoundTapChannelCount: 2,
+                mainTapIndex: 0,
+                systemSoundTapIndex: 1,
+                expectedTapInputChannelOffsets: (main: 0, systemSounds: 2),
+                timeout: .milliseconds(2),
+                pollInterval: 0.001,
+                now: { elapsed },
+                sleep: { interval in
+                    elapsed = elapsed.advanced(by: .seconds(interval))
+                },
+                readStreamChannelCounts: {
+                    throw expectedError
+                }
+            )
+            Issue.record("Expected physical-first tap layout wait to rethrow the persistent Core Audio error.")
+        } catch let error as CoreAudioError {
+            #expect(error.status == expectedError.status)
+            #expect(error.operation == expectedError.operation)
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+    }
+
+    @Test
+    func physicalFirstTapLayoutWaitStopsImmediatelyOnCancellation() async {
+        let result = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            var readCount = 0
+            do {
+                _ = try SystemTapAudioEngine.waitForPhysicalFirstAggregateTapLayout(
+                    physicalInputChannelCount: 0,
+                    mainTapChannelCount: 2,
+                    systemSoundTapChannelCount: 2,
+                    mainTapIndex: 0,
+                    systemSoundTapIndex: 1,
+                    expectedTapInputChannelOffsets: (main: 0, systemSounds: 2),
+                    timeout: .seconds(1),
+                    readStreamChannelCounts: {
+                        readCount += 1
+                        return []
+                    }
+                )
+                return (false, readCount)
+            } catch is CancellationError {
+                return (true, readCount)
+            } catch {
+                return (false, readCount)
+            }
+        }.value
+        #expect(result.0)
+        #expect(result.1 == 0)
+    }
+
+    @Test
     func aggregateInputCopySkipsPhysicalInputChannels() {
         let interleaved = copiedInput(
             input: [
