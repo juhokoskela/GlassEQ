@@ -94,7 +94,7 @@ final class CoreAudioResourceCleanupLedger: @unchecked Sendable {
             return false
         }
 
-        let unresolved = attempt(resources, using: operations)
+        let unresolved = Self.attempt(resources, using: operations)
         let completed = finishAttempt(unresolved.map { [$0] } ?? [])
         updateAutomaticRetryState(completed: completed)
         return completed
@@ -120,13 +120,7 @@ final class CoreAudioResourceCleanupLedger: @unchecked Sendable {
         if preservesFailuresOnDeinit {
             Self.retryOrphaned()
         }
-        var unresolved: [PendingResources] = []
-        unresolved.reserveCapacity(resources.count)
-        for resource in resources {
-            if let resource = attempt(resource, using: operations) {
-                unresolved.append(resource)
-            }
-        }
+        let unresolved = resources.compactMap { Self.attempt($0, using: operations) }
         let completed = finishAttempt(unresolved)
         updateAutomaticRetryState(completed: completed)
         return completed
@@ -147,13 +141,7 @@ final class CoreAudioResourceCleanupLedger: @unchecked Sendable {
             defer { orphaned.removeAll(keepingCapacity: true) }
             return orphaned
         }
-        var unresolved: [PendingResources] = []
-        unresolved.reserveCapacity(resources.count)
-        for resource in resources {
-            if let resource = attempt(resource, using: .live) {
-                unresolved.append(resource)
-            }
-        }
+        let unresolved = resources.compactMap { Self.attempt($0, using: .live) }
         if !unresolved.isEmpty {
             orphaned.withLock { $0.append(contentsOf: unresolved) }
         }
@@ -198,13 +186,6 @@ final class CoreAudioResourceCleanupLedger: @unchecked Sendable {
             return nil
         }
         return resources
-    }
-
-    private func attempt(
-        _ resources: PendingResources,
-        using operations: Operations
-    ) -> PendingResources? {
-        Self.attempt(resources, using: operations)
     }
 
     private func finishAttempt(_ unresolved: [PendingResources]) -> Bool {

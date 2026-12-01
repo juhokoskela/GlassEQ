@@ -1,6 +1,7 @@
 import AVFAudio
 import Foundation
 import GlassEQCore
+import GlassEQSettingsIPC
 
 package enum ImpulseResponseWAVImportError: Error, Equatable, LocalizedError {
     case empty
@@ -35,78 +36,39 @@ package enum ImpulseResponseWAVImportError: Error, Equatable, LocalizedError {
 }
 
 package struct ImportedImpulseResponse: Equatable, Sendable {
-    package struct Channel: Equatable, Sendable {
-        package var filename: String
-        package var frameCount: Int
-        package var sampleRate: Double
-
-        package init(filename: String, frameCount: Int, sampleRate: Double) {
-            self.filename = filename
-            self.frameCount = frameCount
-            self.sampleRate = sampleRate
-        }
-    }
-
-    package enum Channels: Equatable, Sendable {
-        case mono(Channel)
-        case stereo(left: Channel, right: Channel)
-
-        package var count: Int {
-            switch self {
-            case .mono:
-                1
-            case .stereo:
-                2
-            }
-        }
-
-        package var first: Channel {
-            switch self {
-            case .mono(let channel), .stereo(let channel, _):
-                channel
-            }
-        }
-    }
+    package typealias Channel = SettingsImpulseResponseChannelDTO
 
     package var profile: EQProfile
-    package var channels: Channels
+    package var channels: [Channel]
     package var sourceFileCount: Int
 
-    package init(profile: EQProfile, channels: Channels, sourceFileCount: Int) {
+    package init(profile: EQProfile, channels: [Channel], sourceFileCount: Int) {
+        precondition((1...2).contains(channels.count))
         self.profile = profile
         self.channels = channels
         self.sourceFileCount = sourceFileCount
     }
 
     package var sampleRate: Double {
-        channels.first.sampleRate
+        channels[0].sampleRate
     }
 
     package mutating func swapStereoChannels() {
-        guard case let .stereo(left, right) = channels else {
-            return
-        }
+        guard channels.count == 2 else { return }
         profile.swapStereoChannels()
-        channels = .stereo(left: right, right: left)
+        channels.swapAt(0, 1)
     }
 
     package static func sampleRateLabel(_ sampleRate: Double) -> String {
-        if sampleRate >= 1_000 {
-            return Measurement(value: sampleRate / 1_000, unit: UnitFrequency.kilohertz)
-                .formatted(
-                    .measurement(
-                        width: .abbreviated,
-                        usage: .asProvided,
-                        numberFormatStyle: .number.precision(.fractionLength(1))
-                    ))
-        }
-        return Measurement(value: sampleRate, unit: UnitFrequency.hertz)
-            .formatted(
-                .measurement(
-                    width: .abbreviated,
-                    usage: .asProvided,
-                    numberFormatStyle: .number.precision(.fractionLength(0))
-                ))
+        let kilohertz = sampleRate >= 1_000
+        return Measurement(
+            value: kilohertz ? sampleRate / 1_000 : sampleRate,
+            unit: kilohertz ? UnitFrequency.kilohertz : .hertz
+        )
+        .formatted(
+            .measurement(
+                width: .abbreviated, usage: .asProvided,
+                numberFormatStyle: .number.precision(.fractionLength(kilohertz ? 1 : 0))))
     }
 }
 
@@ -165,25 +127,14 @@ package enum ImpulseResponseWAVImporter {
             throw ImpulseResponseWAVImportError.unreadableSamples
         }
 
-        var sources: [ImpulseResponseSource] = []
-        sources.reserveCapacity(channelCount)
-        for channel in 0..<channelCount {
-            let samples = Array(
-                UnsafeBufferPointer(
-                    start: channelData[channel],
-                    count: frameCount
-                ))
-            if let frame = samples.firstIndex(where: { !$0.isFinite }) {
-                throw ImpulseResponseWAVImportError.nonFiniteSample(
-                    channel: channel,
-                    frame: frame
-                )
+        func source(at channel: Int) throws -> EQConvolutionSource {
+            let samples = withExtendedLifetime(buffer) {
+                Array(UnsafeBufferPointer(start: channelData[channel], count: frameCount))
             }
-            sources.append(
-                ImpulseResponseSource(
-                    sampleRate: sampleRate,
-                    samples: samples
-                ))
+            if let frame = samples.firstIndex(where: { !$0.isFinite }) {
+                throw ImpulseResponseWAVImportError.nonFiniteSample(channel: channel, frame: frame)
+            }
+            return .impulseResponse(ImpulseResponseSource(sampleRate: sampleRate, samples: samples))
         }
 
         let name = url.deletingPathExtension().lastPathComponent
@@ -192,31 +143,16 @@ package enum ImpulseResponseWAVImporter {
             frameCount: frameCount,
             sampleRate: sampleRate
         )
-        if sources.count == 2 {
-            return ImportedImpulseResponse(
-                profile: EQProfile(
-                    name: name,
-                    mode: .convolution,
-                    channelMode: .stereo,
-                    filters: [],
-                    convolution: nil,
-                    leftConvolution: .impulseResponse(sources[0]),
-                    rightConvolution: .impulseResponse(sources[1])
-                ),
-                channels: .stereo(left: channel, right: channel),
-                sourceFileCount: 1
-            )
-        }
-        return ImportedImpulseResponse(
-            profile: EQProfile(
-                name: name,
-                mode: .convolution,
-                filters: [],
-                convolution: .impulseResponse(sources[0])
-            ),
-            channels: .mono(channel),
-            sourceFileCount: 1
+        let first = try source(at: 0)
+        let stereo = channelCount == 2
+        let profile = EQProfile(
+            name: name, mode: .convolution, channelMode: stereo ? .stereo : .linked, filters: [],
+            convolution: stereo ? nil : first, leftConvolution: first,
+            rightConvolution: stereo ? try source(at: 1) : first
         )
+        return ImportedImpulseResponse(
+            profile: profile, channels: stereo ? [channel, channel] : [channel],
+            sourceFileCount: 1)
     }
 
     package static func loadStereoPair(
@@ -225,9 +161,7 @@ package enum ImpulseResponseWAVImporter {
     ) throws -> ImportedImpulseResponse {
         let left = try load(from: leftURL)
         let right = try load(from: rightURL)
-        guard case .mono(let leftChannel) = left.channels,
-            case .mono(let rightChannel) = right.channels
-        else {
+        guard left.channels.count == 1, right.channels.count == 1 else {
             throw ImpulseResponseWAVImportError.separateFilesMustBeMono(
                 leftChannels: left.channels.count,
                 rightChannels: right.channels.count
@@ -239,28 +173,11 @@ package enum ImpulseResponseWAVImporter {
                 right: right.sampleRate
             )
         }
-        guard case .impulseResponse(let leftSource) = left.profile.convolution,
-            case .impulseResponse(let rightSource) = right.profile.convolution
-        else {
-            throw ImpulseResponseWAVImportError.unreadableSamples
-        }
-
-        let profile = EQProfile(
-            name: EQProfile.inferredStereoImportName(
-                leftURL: leftURL,
-                rightURL: rightURL,
-                fallback: "Imported Stereo IR"
-            ),
-            mode: .convolution,
-            channelMode: .stereo,
-            filters: [],
-            convolution: nil,
-            leftConvolution: .impulseResponse(leftSource),
-            rightConvolution: .impulseResponse(rightSource)
-        )
+        let name = EQProfile.inferredStereoImportName(
+            leftURL: leftURL, rightURL: rightURL, fallback: "Imported Stereo IR")
         return ImportedImpulseResponse(
-            profile: profile,
-            channels: .stereo(left: leftChannel, right: rightChannel),
+            profile: EQProfile(name: name, left: left.profile, right: right.profile),
+            channels: [left.channels[0], right.channels[0]],
             sourceFileCount: 2
         )
     }

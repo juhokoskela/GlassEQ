@@ -1,13 +1,14 @@
 import AppKit
+import GlassEQCore
 import GlassEQSettingsIPC
 import SwiftUI
 
 func outputAddedLatencyLabel(_ snapshot: SettingsSnapshot) -> String {
-    guard snapshot.metrics.tapToOutputLatencyObservations > 0 else {
+    guard snapshot.metrics.tapToOutputLatency.observations > 0 else {
         return snapshot.isRunning ? localized("Measuring...") : localized("Unavailable")
     }
     return localizedLatency(
-        milliseconds: snapshot.metrics.averageTapToOutputLatencyNanoseconds / 1_000_000
+        milliseconds: snapshot.metrics.tapToOutputLatency.averageNanoseconds / 1_000_000
     )
 }
 
@@ -24,8 +25,22 @@ package struct OutputDiagnosticsReport {
 
     struct Row: Identifiable {
         let id: String
-        var title: String
-        var value: String
+        let title: String
+        let value: String
+
+        init(_ id: String, _ title: String.LocalizationValue, _ value: String) {
+            self.id = id
+            self.title = localized(title)
+            self.value = value
+        }
+
+        init(_ id: String, _ title: String.LocalizationValue, value: String.LocalizationValue) {
+            self.init(id, title, localized(value))
+        }
+
+        init(_ id: String, _ title: String.LocalizationValue, count: UInt64) {
+            self.init(id, title, localizedInteger(count))
+        }
     }
 
     struct Section: Identifiable {
@@ -75,15 +90,21 @@ package struct OutputDiagnosticsReport {
     }
 
     private func makeSections() -> [Section] {
-        [
+        let metrics = snapshot.metrics
+        let route = diagnostics.route
+        let recovery = diagnostics.recovery
+        let observation = diagnostics.observation
+        return [
             Section(
                 id: .observation,
                 title: localized("Observation"),
                 symbol: "clock",
                 rows: [
-                    Row(id: "reset", title: localized("Reset"), value: diagnosticsResetLabel),
-                    Row(id: "observed", title: localized("Observed"), value: observationDurationLabel),
-                    Row(id: "currentRuntime", title: localized("Current Runtime"), value: runtimeDurationLabel),
+                    Row(
+                        "reset", "Reset",
+                        observation.resetAt?.formatted(date: .abbreviated, time: .standard) ?? localized("Unknown")),
+                    Row("observed", "Observed", diagnosticDurationLabel(observation.observationDurationSeconds)),
+                    Row("currentRuntime", "Current Runtime", runtimeDurationLabel),
                 ]
             ),
             Section(
@@ -107,16 +128,10 @@ package struct OutputDiagnosticsReport {
                 title: localized("Recovery"),
                 symbol: "arrow.counterclockwise",
                 rows: [
-                    Row(
-                        id: "runtimeRebuilds", title: localized("Runtime Rebuilds"),
-                        value: localizedInteger(diagnostics.recovery.runtimeRebuilds)),
-                    Row(
-                        id: "automaticRecoveries", title: localized("Automatic Recoveries"),
-                        value: localizedInteger(diagnostics.recovery.automaticRecoveries)),
-                    Row(
-                        id: "bufferEscalations", title: localized("Buffer Escalations"),
-                        value: localizedInteger(diagnostics.recovery.bufferEscalations)),
-                    Row(id: "lastRecovery", title: localized("Last Recovery"), value: lastRecoveryLabel),
+                    Row("runtimeRebuilds", "Runtime Rebuilds", count: recovery.runtimeRebuilds),
+                    Row("automaticRecoveries", "Automatic Recoveries", count: recovery.automaticRecoveries),
+                    Row("bufferEscalations", "Buffer Escalations", count: recovery.bufferEscalations),
+                    Row("lastRecovery", "Last Recovery", lastRecoveryLabel),
                 ]
             ),
             Section(
@@ -124,28 +139,20 @@ package struct OutputDiagnosticsReport {
                 title: localized("Callback Sizes"),
                 symbol: "square.stack.3d.up",
                 rows: [
+                    Row("capture", "Capture", callbackSizeHistogramLabel(metrics.captureCallbackSizeObservations)),
+                    Row("output", "Output", callbackSizeHistogramLabel(metrics.playbackCallbackSizeObservations)),
                     Row(
-                        id: "capture", title: localized("Capture"),
-                        value: callbackSizeHistogramLabel(snapshot.metrics.captureCallbackSizeObservations)),
-                    Row(
-                        id: "output", title: localized("Output"),
-                        value: callbackSizeHistogramLabel(snapshot.metrics.playbackCallbackSizeObservations)),
-                    Row(id: "peaks", title: localized("Capture / Output Peak"), value: callbackPeaksLabel),
+                        "peaks", "Capture / Output Peak",
+                        value:
+                            "\(localizedInteger(metrics.maximumCaptureCallbackFrames)) / \(localizedInteger(metrics.maximumPlaybackCallbackFrames)) frames"
+                    ),
                 ]
             ),
             Section(
                 id: .timestamps,
                 title: localized("Timestamps"),
                 symbol: "waveform.path.ecg",
-                rows: [
-                    Row(id: "sampleTimeJumps", title: localized("Last Sample-Time Jumps"), value: timestampJumpLabel),
-                    Row(id: "hostTimeErrors", title: localized("Last Host-Time Errors"), value: hostIntervalErrorLabel),
-                    Row(
-                        id: "jumpInterval", title: localized("Jump Interval min / avg / max"),
-                        value: timestampJumpIntervalLabel),
-                    Row(id: "inputAge", title: localized("Input Age min / avg / max"), value: inputAgeLabel),
-                    Row(id: "outputLead", title: localized("Output Lead min / avg / max"), value: outputLeadLabel),
-                ]
+                rows: timestampRows
             ),
             Section(
                 id: .route,
@@ -153,31 +160,35 @@ package struct OutputDiagnosticsReport {
                 symbol: "point.3.connected.trianglepath.dotted",
                 rows: [
                     Row(
-                        id: Self.outputUIDRowID, title: localized("Output UID"),
-                        value: snapshot.currentOutputUID.isEmpty ? localized("Unavailable") : snapshot.currentOutputUID),
-                    Row(id: "transport", title: localized("Transport"), value: diagnostics.route.transport),
+                        Self.outputUIDRowID, "Output UID",
+                        snapshot.currentOutputUID.isEmpty ? localized("Unavailable") : snapshot.currentOutputUID),
+                    Row("transport", "Transport", route.transport),
                     Row(
-                        id: "sampleRates", title: localized("Observed / Active Rate"), value: observedAndActiveRateLabel
+                        "sampleRates", "Observed / Active Rate", observedAndActiveRateLabel
                     ),
-                    Row(id: "processingRate", title: localized("Processing Rate"), value: processingRateLabel),
+                    Row("processingRate", "Processing Rate", frequencyOrUnknown(route.processingSampleRate)),
                     Row(
-                        id: "nativeOutputStream", title: localized("Native Output Stream"),
-                        value: nativeOutputStreamLabel),
+                        "nativeOutputStream", "Native Output Stream",
+                        route.nativeOutputStreamIndex.map { localized("Stream \($0 + 1)") } ?? localized("Unavailable")),
                     Row(
-                        id: "physicalOutputStreams", title: localized("Physical Output Streams"),
-                        value: streamChannelCountsLabel(diagnostics.route.physicalOutputStreamChannelCounts)),
+                        "physicalOutputStreams", "Physical Output Streams",
+                        streamChannelCountsLabel(route.physicalOutputStreamChannelCounts)),
+                    Row("aggregateStreams", "Aggregate Input / Output Streams", aggregateStreamCountsLabel),
                     Row(
-                        id: "aggregateStreams", title: localized("Aggregate Input / Output Streams"),
-                        value: aggregateStreamCountsLabel),
-                    Row(
-                        id: "bufferSizes", title: localized("Physical / Aggregate Buffer"), value: routeBufferSizesLabel
+                        "bufferSizes", "Physical / Aggregate Buffer",
+                        frameCountPair(
+                            route.physicalDeviceBufferFrameSize, route.aggregateBufferFrameSize)
                     ),
                     Row(
-                        id: "physicalSafetyOffsets", title: localized("Physical Safety Offsets in / out"),
-                        value: physicalSafetyOffsetsLabel),
+                        "physicalSafetyOffsets", "Physical Safety Offsets in / out",
+                        frameCountPair(
+                            route.physicalInputSafetyOffsetFrames,
+                            route.physicalOutputSafetyOffsetFrames)),
                     Row(
-                        id: "aggregateSafetyOffsets", title: localized("Aggregate Safety Offsets in / out"),
-                        value: aggregateSafetyOffsetsLabel),
+                        "aggregateSafetyOffsets", "Aggregate Safety Offsets in / out",
+                        frameCountPair(
+                            route.aggregateInputSafetyOffsetFrames,
+                            route.aggregateOutputSafetyOffsetFrames)),
                 ]
             ),
         ]
@@ -189,135 +200,62 @@ package struct OutputDiagnosticsReport {
 
     private var timingRows: [Row] {
         let timing = snapshot.metrics.renderTiming
-        var rows = [
-            Row(
-                id: "callbackStartLateness",
-                title: localized("Callback Start Lateness"),
-                value: durationPercentilesLabel(
-                    observations: timing.callbackStartLatenessObservations,
-                    p50: timing.callbackStartLatenessP50Nanoseconds,
-                    p99: timing.callbackStartLatenessP99Nanoseconds,
-                    p999: timing.callbackStartLatenessP999Nanoseconds,
-                    p9999: timing.callbackStartLatenessP9999Nanoseconds,
-                    maximum: timing.maximumCallbackStartLatenessNanoseconds
-                )
-            )
-        ]
-        if timing.directHeadObservations > 0 {
+        var rows = [percentileRow("callbackStartLateness", "Callback Start Lateness", timing.callbackStartLateness)]
+        if timing.directHead.observations > 0 {
             rows += [
-                Row(
-                    id: "firHead",
-                    title: localized("FIR Head"),
-                    value: durationPercentilesLabel(
-                        observations: timing.directHeadObservations,
-                        p50: timing.directHeadP50Nanoseconds,
-                        p99: timing.directHeadP99Nanoseconds,
-                        p999: timing.directHeadP999Nanoseconds,
-                        p9999: timing.directHeadP9999Nanoseconds,
-                        maximum: timing.maximumDirectHeadNanoseconds
-                    )
-                ),
-                Row(
-                    id: "firTail",
-                    title: localized("FIR Tail"),
-                    value: durationPercentilesLabel(
-                        observations: timing.tailWorkObservations,
-                        p50: timing.tailWorkP50Nanoseconds,
-                        p99: timing.tailWorkP99Nanoseconds,
-                        p999: timing.tailWorkP999Nanoseconds,
-                        p9999: timing.tailWorkP9999Nanoseconds,
-                        maximum: timing.maximumTailWorkNanoseconds
-                    )
-                ),
-                Row(id: "tailSlack", title: localized("Tail Slack Minimum / Misses"), value: tailCompletionSlackLabel),
-                Row(
-                    id: "firPartitionMisses", title: localized("FIR Partition Misses"),
-                    value: localizedInteger(timing.tailDeadlineMisses)),
+                percentileRow("firHead", "FIR Head", timing.directHead),
+                percentileRow("firTail", "FIR Tail", timing.tailWork),
+                Row("tailSlack", "Tail Slack Minimum / Misses", tailCompletionSlackLabel),
+                Row("firPartitionMisses", "FIR Partition Misses", count: timing.tailDeadlineMisses),
             ]
         }
         rows += [
-            Row(
-                id: "totalRender",
-                title: localized("Total Render"),
-                value: durationPercentilesLabel(
-                    observations: timing.totalRenderObservations,
-                    p50: timing.totalRenderP50Nanoseconds,
-                    p99: timing.totalRenderP99Nanoseconds,
-                    p999: timing.totalRenderP999Nanoseconds,
-                    p9999: timing.totalRenderP9999Nanoseconds,
-                    maximum: timing.maximumTotalRenderNanoseconds
-                )
-            ),
-            Row(
-                id: "completionLateness",
-                title: localized("Completion Lateness"),
-                value: durationPercentilesLabel(
-                    observations: timing.completionLatenessObservations,
-                    p50: timing.completionLatenessP50Nanoseconds,
-                    p99: timing.completionLatenessP99Nanoseconds,
-                    p999: timing.completionLatenessP999Nanoseconds,
-                    p9999: timing.completionLatenessP9999Nanoseconds,
-                    maximum: timing.maximumCompletionLatenessNanoseconds
-                )
-            ),
+            percentileRow("totalRender", "Total Render", timing.totalRender),
+            percentileRow("completionLateness", "Completion Lateness", timing.completionLateness),
         ]
         return rows
     }
 
     private var reliabilityRows: [Row] {
-        [
+        let metrics = snapshot.metrics
+        return [
+            Row("capturedFrames", "Captured Frames", count: metrics.capturedFrames),
+            Row("playedFrames", "Played Frames", count: metrics.playedFrames),
             Row(
-                id: "capturedFrames", title: localized("Captured Frames"),
-                value: localizedInteger(snapshot.metrics.capturedFrames)),
+                "underruns", "Underrun Events / Frames",
+                value:
+                    "\(localizedInteger(metrics.playbackUnderrunEvents)) / \(localizedInteger(metrics.playbackUnderrunFrames))"
+            ),
+            Row("droppedInputFrames", "Capture Frames Dropped", count: metrics.droppedInputFrames),
+            Row("saturatedSamples", "Saturated Samples", count: metrics.saturatedSamples),
             Row(
-                id: "playedFrames", title: localized("Played Frames"),
-                value: localizedInteger(snapshot.metrics.playedFrames)),
-            Row(id: "underruns", title: localized("Underrun Events / Frames"), value: underrunDetailLabel),
+                "deadlineMisses", "Deadline Misses",
+                value:
+                    "\(localizedInteger(metrics.renderDeadlineMisses)) total, \(localizedInteger(metrics.callbackStartStarvations)) start, \(localizedInteger(metrics.renderOverruns)) render"
+            ),
             Row(
-                id: "droppedInputFrames", title: localized("Capture Frames Dropped"),
-                value: localizedInteger(snapshot.metrics.droppedInputFrames)),
-            Row(
-                id: "saturatedSamples", title: localized("Saturated Samples"),
-                value: localizedInteger(snapshot.metrics.saturatedSamples)),
-            Row(id: "deadlineMisses", title: localized("Deadline Misses"), value: deadlineMissesLabel),
-            Row(id: "discontinuities", title: localized("Discontinuities"), value: discontinuityLabel),
+                "discontinuities", "Discontinuities",
+                value:
+                    "\(localizedInteger(metrics.inputTimestampDiscontinuities)) input, \(localizedInteger(metrics.outputTimestampDiscontinuities)) output, \(localizedInteger(metrics.pairedTimestampDiscontinuities)) paired, \(localizedInteger(metrics.qualifyingPairedTimestampDiscontinuities)) qualifying"
+            ),
         ]
     }
 
-    private func durationPercentilesLabel(
-        observations: UInt64,
-        p50: UInt64,
-        p99: UInt64,
-        p999: UInt64,
-        p9999: UInt64,
-        maximum: UInt64
-    ) -> String {
-        guard observations > 0 else {
-            return localized("No samples")
-        }
-        let values = [
-            durationPercentileValue(p50, observations: observations, minimum: 2),
-            durationPercentileValue(p99, observations: observations, minimum: 100),
-            durationPercentileValue(p999, observations: observations, minimum: 1_000),
-            durationPercentileValue(p9999, observations: observations, minimum: 10_000),
-            durationPercentileValue(maximum, observations: observations, minimum: 1),
+    private func percentileRow(
+        _ id: String, _ title: String.LocalizationValue, _ percentiles: AudioDurationPercentiles
+    ) -> Row {
+        guard percentiles.observations > 0 else { return Row(id, title, localized("No samples")) }
+        let samples: [(duration: UInt64, required: UInt64)] = [
+            (percentiles.p50Nanoseconds, 2),
+            (percentiles.p99Nanoseconds, 100),
+            (percentiles.p999Nanoseconds, 1_000),
+            (percentiles.p9999Nanoseconds, 10_000),
+            (percentiles.maximumNanoseconds, 1),
         ]
-        return localized("\(values.joined(separator: " / ")) µs")
-    }
-
-    private func durationPercentileValue(
-        _ nanoseconds: UInt64,
-        observations: UInt64,
-        minimum: UInt64
-    ) -> String {
-        guard observations >= minimum else {
-            return "–"
+        let values = samples.map { duration, required in
+            percentiles.observations >= required ? localizedDecimal(Double(duration) / 1_000, fractionDigits: 2) : "–"
         }
-        return localizedDecimal(
-            Double(nanoseconds) / 1_000,
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-        )
+        return Row(id, title, localized("\(values.joined(separator: " / ")) µs"))
     }
 
     private var tailCompletionSlackLabel: String {
@@ -330,22 +268,11 @@ package struct OutputDiagnosticsReport {
         )
     }
 
-    private var diagnosticsResetLabel: String {
-        diagnostics.observation.resetAt?.formatted(date: .abbreviated, time: .standard)
-            ?? localized("Unknown")
-    }
-
-    private var observationDurationLabel: String {
-        diagnosticDurationLabel(diagnostics.observation.observationDurationSeconds)
-    }
-
     private var runtimeDurationLabel: String {
         guard let startedAt = diagnostics.observation.runtimeStartedAt else {
             return localized("Not running")
         }
-        let duration = diagnosticDurationLabel(
-            diagnostics.observation.runtimeDurationSeconds
-        )
+        let duration = diagnosticDurationLabel(diagnostics.observation.runtimeDurationSeconds)
         return localized(
             "\(duration), since \(startedAt.formatted(date: .omitted, time: .standard))"
         )
@@ -364,53 +291,25 @@ package struct OutputDiagnosticsReport {
         )
     }
 
-    private var underrunDetailLabel: String {
-        localized(
-            "\(localizedInteger(snapshot.metrics.playbackUnderrunEvents)) / \(localizedInteger(snapshot.metrics.playbackUnderrunFrames))"
-        )
-    }
-
-    private var deadlineMissesLabel: String {
-        localized(
-            "\(localizedInteger(snapshot.metrics.renderDeadlineMisses)) total, \(localizedInteger(snapshot.metrics.callbackStartStarvations)) start, \(localizedInteger(snapshot.metrics.renderOverruns)) render"
-        )
-    }
-
-    private var discontinuityLabel: String {
-        localized(
-            "\(localizedInteger(snapshot.metrics.inputTimestampDiscontinuities)) input, \(localizedInteger(snapshot.metrics.outputTimestampDiscontinuities)) output, \(localizedInteger(snapshot.metrics.pairedTimestampDiscontinuities)) paired, \(localizedInteger(snapshot.metrics.qualifyingPairedTimestampDiscontinuities)) qualifying"
-        )
-    }
-
     private var lastRecoveryLabel: String {
         guard let reason = diagnostics.recovery.lastReason,
             let date = diagnostics.recovery.lastRecoveryAt
         else {
             return localized("None")
         }
-        return localized(
-            "\(recoveryReasonLabel(reason)), \(date.formatted(date: .omitted, time: .standard))"
-        )
-    }
-
-    private func recoveryReasonLabel(_ reason: SettingsAudioRecoveryReason) -> String {
-        switch reason {
-        case .renderStall:
-            localized("render stall")
-        case .deadlineMisses:
-            localized("deadline misses")
-        case .timestampDiscontinuity:
-            localized("timestamp discontinuity")
-        }
+        let label =
+            switch reason {
+            case .renderStall: localized("render stall")
+            case .deadlineMisses: localized("deadline misses")
+            case .timestampDiscontinuity: localized("timestamp discontinuity")
+            }
+        return localized("\(label), \(date.formatted(date: .omitted, time: .standard))")
     }
 
     private func callbackSizeHistogramLabel(
         _ observations: [SettingsAudioCallbackSizeObservationDTO]
     ) -> String {
-        let values = observations.compactMap { observation -> String? in
-            guard observation.observations > 0 else {
-                return nil
-            }
+        let values = observations.lazy.filter { $0.observations > 0 }.map { observation in
             let frameSize =
                 observation.frameCount.map(localizedInteger)
                 ?? localized("Other")
@@ -419,101 +318,48 @@ package struct OutputDiagnosticsReport {
         return values.isEmpty ? localized("No samples") : values.joined(separator: ", ")
     }
 
-    private var callbackPeaksLabel: String {
-        localized(
-            "\(localizedInteger(snapshot.metrics.maximumCaptureCallbackFrames)) / \(localizedInteger(snapshot.metrics.maximumPlaybackCallbackFrames)) frames"
-        )
+    private var timestampRows: [Row] {
+        let metrics = snapshot.metrics
+        let hasJumps = metrics.inputTimestampDiscontinuities > 0 || metrics.outputTimestampDiscontinuities > 0
+        func jump(_ frames: Double) -> String {
+            localizedDecimal(frames, fractionDigits: 1, signed: true)
+        }
+        func error(_ nanoseconds: Int64) -> String {
+            localizedDecimal(Double(nanoseconds) / 1_000, fractionDigits: 2, signed: true)
+        }
+        return [
+            Row(
+                "sampleTimeJumps", "Last Sample-Time Jumps",
+                hasJumps
+                    ? localized(
+                        "\(jump(metrics.lastInputTimestampJumpFrames)) input / \(jump(metrics.lastOutputTimestampJumpFrames)) output frames"
+                    )
+                    : localized("No samples")),
+            Row(
+                "hostTimeErrors", "Last Host-Time Errors",
+                hasJumps
+                    ? localized(
+                        "\(error(metrics.lastInputHostIntervalErrorNanoseconds)) input / \(error(metrics.lastOutputHostIntervalErrorNanoseconds)) output µs"
+                    )
+                    : localized("No samples")),
+            Row(
+                "jumpInterval", "Jump Interval min / avg / max",
+                minAverageMaxMilliseconds(metrics.timestampJumpInterval)),
+            Row(
+                "inputAge", "Input Age min / avg / max",
+                minAverageMaxMilliseconds(metrics.inputAge)),
+            Row(
+                "outputLead", "Output Lead min / avg / max",
+                minAverageMaxMilliseconds(metrics.outputLead)),
+        ]
     }
 
-    private var timestampJumpLabel: String {
-        guard
-            snapshot.metrics.inputTimestampDiscontinuities > 0
-                || snapshot.metrics.outputTimestampDiscontinuities > 0
-        else {
-            return localized("No samples")
-        }
-        let input = localizedDecimal(
-            snapshot.metrics.lastInputTimestampJumpFrames,
-            minimumFractionDigits: 1,
-            maximumFractionDigits: 1,
-            signed: true
-        )
-        let output = localizedDecimal(
-            snapshot.metrics.lastOutputTimestampJumpFrames,
-            minimumFractionDigits: 1,
-            maximumFractionDigits: 1,
-            signed: true
-        )
-        return localized("\(input) input / \(output) output frames")
-    }
-
-    private var hostIntervalErrorLabel: String {
-        guard
-            snapshot.metrics.inputTimestampDiscontinuities > 0
-                || snapshot.metrics.outputTimestampDiscontinuities > 0
-        else {
-            return localized("No samples")
-        }
-        let input = localizedDecimal(
-            Double(snapshot.metrics.lastInputHostIntervalErrorNanoseconds) / 1_000,
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2,
-            signed: true
-        )
-        let output = localizedDecimal(
-            Double(snapshot.metrics.lastOutputHostIntervalErrorNanoseconds) / 1_000,
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2,
-            signed: true
-        )
-        return localized("\(input) input / \(output) output µs")
-    }
-
-    private var timestampJumpIntervalLabel: String {
-        guard snapshot.metrics.timestampJumpIntervalObservations > 0 else {
-            return localized("No samples")
-        }
-        return minAverageMaxMilliseconds(
-            minimum: snapshot.metrics.minimumTimestampJumpIntervalNanoseconds,
-            average: snapshot.metrics.averageTimestampJumpIntervalNanoseconds,
-            maximum: snapshot.metrics.maximumTimestampJumpIntervalNanoseconds
-        )
-    }
-
-    private var inputAgeLabel: String {
-        guard snapshot.metrics.callbackTimingObservations > 0 else {
-            return localized("No samples")
-        }
-        return minAverageMaxMilliseconds(
-            minimum: snapshot.metrics.minimumInputAgeNanoseconds,
-            average: snapshot.metrics.averageInputAgeNanoseconds,
-            maximum: snapshot.metrics.maximumInputAgeNanoseconds
-        )
-    }
-
-    private var outputLeadLabel: String {
-        guard snapshot.metrics.callbackTimingObservations > 0 else {
-            return localized("No samples")
-        }
-        return minAverageMaxMilliseconds(
-            minimum: snapshot.metrics.minimumOutputLeadNanoseconds,
-            average: snapshot.metrics.averageOutputLeadNanoseconds,
-            maximum: snapshot.metrics.maximumOutputLeadNanoseconds
-        )
-    }
-
-    private func minAverageMaxMilliseconds(
-        minimum: UInt64,
-        average: Double,
-        maximum: UInt64
-    ) -> String {
-        let values = [Double(minimum), average, Double(maximum)].map {
-            localizedDecimal(
-                $0 / 1_000_000,
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2
-            )
-        }
+    private func minAverageMaxMilliseconds(_ summary: AudioDurationSummary) -> String {
+        guard summary.observations > 0 else { return localized("No samples") }
+        let values = [
+            Double(summary.minimumNanoseconds), summary.averageNanoseconds, Double(summary.maximumNanoseconds),
+        ]
+        .map { localizedDecimal($0 / 1_000_000, fractionDigits: 2) }
         return localized("\(values.joined(separator: " / ")) ms")
     }
 
@@ -523,18 +369,8 @@ package struct OutputDiagnosticsReport {
         return localized("\(observed) / \(active)")
     }
 
-    private var processingRateLabel: String {
-        frequencyOrUnknown(diagnostics.route.processingSampleRate)
-    }
-
     private func frequencyOrUnknown(_ sampleRate: Double) -> String {
         sampleRate > 0 ? localizedFrequency(sampleRate) : localized("Unknown")
-    }
-
-    private var nativeOutputStreamLabel: String {
-        diagnostics.route.nativeOutputStreamIndex.map {
-            localized("Stream \($0 + 1)")
-        } ?? localized("Unavailable")
     }
 
     private func streamChannelCountsLabel(_ counts: [Int]) -> String {
@@ -554,34 +390,41 @@ package struct OutputDiagnosticsReport {
         return localized("\(input) / \(output)")
     }
 
-    private var routeBufferSizesLabel: String {
-        let physical = optionalFrameCount(diagnostics.route.physicalDeviceBufferFrameSize)
-        let aggregate = optionalFrameCount(diagnostics.route.aggregateBufferFrameSize)
-        return localized("\(physical) / \(aggregate)")
+    private func frameCountPair(_ first: UInt32?, _ second: UInt32?) -> String {
+        let first = first.map(localizedFrameCount) ?? localized("Unavailable")
+        let second = second.map(localizedFrameCount) ?? localized("Unavailable")
+        return localized("\(first) / \(second)")
     }
 
-    private var physicalSafetyOffsetsLabel: String {
-        safetyOffsetsLabel(
-            input: diagnostics.route.physicalInputSafetyOffsetFrames,
-            output: diagnostics.route.physicalOutputSafetyOffsetFrames
-        )
-    }
+}
 
-    private var aggregateSafetyOffsetsLabel: String {
-        safetyOffsetsLabel(
-            input: diagnostics.route.aggregateInputSafetyOffsetFrames,
-            output: diagnostics.route.aggregateOutputSafetyOffsetFrames
-        )
-    }
+struct SidebarSheet<Sidebar: View, Detail: View>: View {
+    let title: String
+    @ViewBuilder let sidebar: Sidebar
+    @ViewBuilder let detail: Detail
 
-    private func safetyOffsetsLabel(input: UInt32?, output: UInt32?) -> String {
-        localized("\(optionalFrameCount(input)) / \(optionalFrameCount(output))")
-    }
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title)
+                    .font(.headline)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 16)
 
-    private func optionalFrameCount(_ frames: UInt32?) -> String {
-        frames.map(localizedFrameCount) ?? localized("Unavailable")
-    }
+                sidebar
+                    .listStyle(.sidebar)
+                    .scrollContentBackground(.hidden)
+            }
+            .frame(width: 190)
+            .background(.regularMaterial)
 
+            Divider()
+
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: 760, idealWidth: 820, minHeight: 520, idealHeight: 580)
+    }
 }
 
 struct OutputDiagnosticsSheet: View {
@@ -590,27 +433,13 @@ struct OutputDiagnosticsSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedSectionID = OutputDiagnosticsReport.SectionID.observation
-    @State private var didCopy = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(localized("Stats for Nerds"))
-                    .font(.headline)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 16)
-
-                List(report.sections, selection: $selectedSectionID) { section in
-                    Label(section.title, systemImage: section.symbol)
-                }
-                .listStyle(.sidebar)
-                .scrollContentBackground(.hidden)
+        SidebarSheet(title: localized("Stats for Nerds")) {
+            List(report.sections, selection: $selectedSectionID) { section in
+                Label(section.title, systemImage: section.symbol)
             }
-            .frame(width: 190)
-            .background(.regularMaterial)
-
-            Divider()
-
+        } detail: {
             VStack(alignment: .leading, spacing: 0) {
                 if let section = selectedSection {
                     OutputDiagnosticsSectionView(section: section)
@@ -620,16 +449,8 @@ struct OutputDiagnosticsSheet: View {
                 Divider()
 
                 HStack(spacing: 10) {
-                    Button {
-                        copyReport()
-                    } label: {
-                        Label(
-                            didCopy ? localized("Copied") : localized("Copy as Text"),
-                            systemImage: didCopy ? "checkmark" : "doc.on.doc"
-                        )
-                        .contentTransition(.symbolEffect(.replace))
-                    }
-                    .accessibilityHint(Text(localized("Copies every section to the clipboard")))
+                    ReportCopyButton(localized("Copy as Text"), copied: localized("Copied")) { report.text }
+                        .accessibilityHint(Text(localized("Copies every section to the clipboard")))
 
                     Button(localized("Reset Metrics")) {
                         onReset()
@@ -645,25 +466,45 @@ struct OutputDiagnosticsSheet: View {
                 }
                 .controlSize(.large)
                 .padding(16)
-                .task(id: didCopy) {
-                    guard didCopy else { return }
-                    try? await Task.sleep(for: .seconds(2))
-                    didCopy = false
-                }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 760, idealWidth: 820, minHeight: 520, idealHeight: 580)
     }
 
     private var selectedSection: OutputDiagnosticsReport.Section? {
         report.sections.first { $0.id == selectedSectionID }
     }
+}
 
-    private func copyReport() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(report.text, forType: .string)
-        didCopy = true
+package struct ReportCopyButton: View {
+    private let title: String
+    private let copied: String
+    private let text: () -> String?
+    @State private var didCopy = false
+
+    package init(_ title: String, copied: String, text: @escaping () -> String?) {
+        self.title = title
+        self.copied = copied
+        self.text = text
+    }
+
+    package var body: some View {
+        Button {
+            guard let copiedText = text() else {
+                didCopy = false
+                return
+            }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(copiedText, forType: .string)
+            didCopy = true
+        } label: {
+            Label(didCopy ? copied : title, systemImage: didCopy ? "checkmark" : "doc.on.doc")
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .task(id: didCopy) {
+            guard didCopy else { return }
+            try? await Task.sleep(for: .seconds(2))
+            didCopy = false
+        }
     }
 }
 

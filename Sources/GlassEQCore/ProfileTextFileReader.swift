@@ -12,24 +12,12 @@ package enum ProfileTextFileReader {
             }
         }
 
-        let values = try url.resourceValues(forKeys: [.fileSizeKey])
-        if let fileSize = values.fileSize,
-            fileSize > maximumBytes
-        {
-            throw ProfileImportError.inputTooLarge(
-                byteCount: fileSize,
-                maximum: maximumBytes
-            )
-        }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer {
-            try? handle.close()
-        }
-        return try readBounded(
-            from: handle,
-            knownFileSize: values.fileSize,
-            maximumBytes: maximumBytes
+        let data = try Data(
+            contentsOf: url, maximumBytes: maximumBytes,
+            beforeRead: { try Task.checkCancellation() },
+            tooLarge: { ProfileImportError.inputTooLarge(byteCount: $0, maximum: maximumBytes) }
         )
+        return try decodeUTF8(data)
     }
 
     package static func readBounded(
@@ -37,31 +25,15 @@ package enum ProfileTextFileReader {
         knownFileSize: Int?,
         maximumBytes: Int
     ) throws -> String {
-        if let knownFileSize, knownFileSize > maximumBytes {
-            throw ProfileImportError.inputTooLarge(
-                byteCount: knownFileSize,
-                maximum: maximumBytes
-            )
-        }
+        let data = try Data(
+            reading: handle, maximumBytes: maximumBytes, knownFileSize: knownFileSize,
+            beforeRead: { try Task.checkCancellation() },
+            tooLarge: { ProfileImportError.inputTooLarge(byteCount: $0, maximum: maximumBytes) }
+        )
+        return try decodeUTF8(data)
+    }
 
-        var data = Data()
-        data.reserveCapacity(min(max(knownFileSize ?? 0, 0), maximumBytes))
-        while true {
-            try Task.checkCancellation()
-            let remainingCapacity = maximumBytes - data.count
-            let readCount = min(64 * 1_024, remainingCapacity + 1)
-            guard let chunk = try handle.read(upToCount: readCount), !chunk.isEmpty else {
-                break
-            }
-            data.append(chunk)
-            guard data.count <= maximumBytes else {
-                throw ProfileImportError.inputTooLarge(
-                    byteCount: data.count,
-                    maximum: maximumBytes
-                )
-            }
-        }
-
+    private static func decodeUTF8(_ data: Data) throws -> String {
         guard let text = String(data: data, encoding: .utf8) else {
             throw CocoaError(.fileReadInapplicableStringEncoding)
         }

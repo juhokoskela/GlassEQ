@@ -3,13 +3,23 @@ import Foundation
 import Testing
 
 @Suite
-struct ProfilePersistenceTests {
+final class ProfilePersistenceTests {
+    private let url: URL
+
+    init() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("GlassEQCoreTests-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        url = directory.appendingPathComponent("Profiles.json")
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+    }
+
     private let timestamp = Date(timeIntervalSince1970: 1_704_067_200)
 
     @Test
     func loadBacksUpValidationInvalidStoreAndWritesDefaults() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let invalidStore = ProfileStore(
             profiles: [EQProfile(name: "", mode: .parametric, filters: [])],
             fallbackProfileID: UUID()
@@ -32,8 +42,6 @@ struct ProfilePersistenceTests {
 
     @Test
     func loadUsesUniqueInvalidBackupNameWhenTimestampCollides() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let invalidData = Data("not json".utf8)
         try invalidData.write(to: url)
         let backupURL = ProfilePersistence.invalidStoreBackupURL(for: url, timestamp: timestamp)
@@ -53,41 +61,21 @@ struct ProfilePersistenceTests {
         #expect(try Data(contentsOf: backupURL) == collisionData)
     }
 
-    @Test
-    func loadLeavesOversizedStoreUntouched() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
-        let oversizedData = Data(repeating: 0, count: ProfilePersistence.maxStoreBytes + 1)
-        try oversizedData.write(to: url)
-
-        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
-
-        #expect(result.store.profiles == ProfileStore.defaultProfiles)
-        #expect(
-            result.status
-                == .oversizedStore(
-                    byteCount: oversizedData.count,
-                    maximum: ProfilePersistence.maxStoreBytes
-                ))
-        #expect(try Data(contentsOf: url) == oversizedData)
-        #expect(
-            !FileManager.default.fileExists(
-                atPath: ProfilePersistence.invalidStoreBackupURL(for: url, timestamp: timestamp).path
-            ))
-    }
-
-    @Test
-    func loadLeavesOversizedFutureSchemaStoreUntouched() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
-        let futureVersion = ProfileStore.currentSchemaVersion + 1
-        let data = Data(
-            """
-            {
-              "padding" : "\(String(repeating: "x", count: ProfilePersistence.maxStoreBytes))",
-              "schemaVersion" : \(futureVersion)
-            }
-            """.utf8)
+    @Test(arguments: [false, true])
+    func loadLeavesOversizedStoreUntouched(futureSchema: Bool) throws {
+        let data: Data
+        if futureSchema {
+            let futureVersion = ProfileStore.currentSchemaVersion + 1
+            data = Data(
+                """
+                {
+                  "padding" : "\(String(repeating: "x", count: ProfilePersistence.maxStoreBytes))",
+                  "schemaVersion" : \(futureVersion)
+                }
+                """.utf8)
+        } else {
+            data = Data(repeating: 0, count: ProfilePersistence.maxStoreBytes + 1)
+        }
         try data.write(to: url)
 
         let result = ProfilePersistence.load(from: url, timestamp: timestamp)
@@ -108,8 +96,6 @@ struct ProfilePersistenceTests {
 
     @Test
     func loadFutureSchemaUsesDefaultsWithoutModifyingStore() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let profile = EQProfile(name: "Future", mode: .parametric, filters: [])
         let futureStore = ProfileStore(
             schemaVersion: ProfileStore.currentSchemaVersion + 1,
@@ -117,24 +103,11 @@ struct ProfilePersistenceTests {
             fallbackProfileID: profile.id
         )
         let data = try ProfilePersistence.encoder.encode(futureStore)
-        try data.write(to: url)
-
-        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
-
-        #expect(result.store.profiles == ProfileStore.defaultProfiles)
-        #expect(
-            result.status
-                == .unsupportedSchemaVersion(
-                    version: ProfileStore.currentSchemaVersion + 1,
-                    maximumSupported: ProfileStore.currentSchemaVersion
-                ))
-        #expect(try Data(contentsOf: url) == data)
+        try expectFutureStorePreserved(data)
     }
 
     @Test
     func loadMigratesSchemaOneConvolutionStore() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         var convolutionProfile = EQProfile.flatConvolution
         convolutionProfile.name = "Room Curve"
         let store = ProfileStore(
@@ -149,22 +122,11 @@ struct ProfilePersistenceTests {
             fallbackProfileID: convolutionProfile.id
         )
         let schemaOneData = try ProfilePersistence.encoder.encode(store)
-        try schemaOneData.write(to: url)
-
-        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
-
-        var expectedStore = store
-        expectedStore.upgradeSchema()
-        #expect(result.status == .loaded)
-        #expect(result.store == expectedStore)
-        #expect(try ProfilePersistence.decode(Data(contentsOf: url)) == expectedStore)
-        #expect(try Data(contentsOf: url) != schemaOneData)
+        try expectMigration(of: store, encodedAs: schemaOneData)
     }
 
     @Test
     func loadMigratesSchemaTwoImpulseResponseStore() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         var profile = EQProfile.flatConvolution
         profile.name = "Imported IR"
         profile.convolution = .impulseResponse(
@@ -178,23 +140,12 @@ struct ProfilePersistenceTests {
             fallbackProfileID: profile.id
         )
         let schemaTwoData = try ProfilePersistence.encoder.encode(store)
-        try schemaTwoData.write(to: url)
-
-        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
-
-        var expectedStore = store
-        expectedStore.upgradeSchema()
         #expect(ProfileStore.currentSchemaVersion == 4)
-        #expect(result.status == .loaded)
-        #expect(result.store == expectedStore)
-        #expect(try ProfilePersistence.decode(Data(contentsOf: url)) == expectedStore)
-        #expect(try Data(contentsOf: url) != schemaTwoData)
+        try expectMigration(of: store, encodedAs: schemaTwoData)
     }
 
     @Test
     func loadMigratesSchemaLessStore() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let profile = EQProfile(name: "Legacy", mode: .parametric, filters: [])
         let store = ProfileStore(
             schemaVersion: 1,
@@ -209,22 +160,11 @@ struct ProfilePersistenceTests {
             withJSONObject: object,
             options: [.prettyPrinted, .sortedKeys]
         )
-        try schemaLessData.write(to: url)
-
-        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
-
-        var expectedStore = store
-        expectedStore.upgradeSchema()
-        #expect(result.status == .loaded)
-        #expect(result.store == expectedStore)
-        #expect(try ProfilePersistence.decode(Data(contentsOf: url)) == expectedStore)
-        #expect(try Data(contentsOf: url) != schemaLessData)
+        try expectMigration(of: store, encodedAs: schemaLessData)
     }
 
     @Test
     func repairingOneMalformedBufferChoiceKeepsTheOthers() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         var store = ProfileStore(profiles: [EQProfile(name: "Saved", mode: .parametric, filters: [])])
         let route = AggregateAudioRouteFingerprint(
             outputDeviceUID: "usb", nativeOutputStreamIndex: 0, nominalSampleRate: 48_000)
@@ -240,8 +180,6 @@ struct ProfilePersistenceTests {
 
     @Test
     func loadProtectsSchemaOneStoreWhenMigrationBackupFails() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let profile = EQProfile(name: "Schema One", mode: .parametric, filters: [])
         let store = ProfileStore(
             schemaVersion: 1,
@@ -276,8 +214,6 @@ struct ProfilePersistenceTests {
 
     @Test
     func loadFutureSchemaWithUnknownModeDoesNotModifyStore() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let profile = EQProfile(name: "Future", mode: .parametric, filters: [])
         var profileObject = try profileJSONObject(profile)
         profileObject["mode"] = "future-mode"
@@ -287,24 +223,11 @@ struct ProfilePersistenceTests {
             outputMappings: [],
             fallbackProfileID: profile.id
         )
-        try data.write(to: url)
-
-        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
-
-        #expect(result.store.profiles == ProfileStore.defaultProfiles)
-        #expect(
-            result.status
-                == .unsupportedSchemaVersion(
-                    version: ProfileStore.currentSchemaVersion + 1,
-                    maximumSupported: ProfileStore.currentSchemaVersion
-                ))
-        #expect(try Data(contentsOf: url) == data)
+        try expectFutureStorePreserved(data)
     }
 
     @Test
     func loadFutureSchemaWithIncompatiblePayloadDoesNotModifyStore() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let futureVersion = ProfileStore.currentSchemaVersion + 1
         let data = Data(
             """
@@ -315,28 +238,11 @@ struct ProfilePersistenceTests {
               "schemaVersion" : \(futureVersion)
             }
             """.utf8)
-        try data.write(to: url)
-
-        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
-
-        #expect(result.store.profiles == ProfileStore.defaultProfiles)
-        #expect(
-            result.status
-                == .unsupportedSchemaVersion(
-                    version: futureVersion,
-                    maximumSupported: ProfileStore.currentSchemaVersion
-                ))
-        #expect(try Data(contentsOf: url) == data)
-        #expect(
-            !FileManager.default.fileExists(
-                atPath: ProfilePersistence.invalidStoreBackupURL(for: url, timestamp: timestamp).path
-            ))
+        try expectFutureStorePreserved(data)
     }
 
     @Test
     func loadRepairsSchemaOneInvalidProfileAsCurrentSchema() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let valid = EQProfile(name: "Valid", mode: .parametric, filters: [])
         let invalid = EQProfile(name: "", mode: .parametric, filters: [])
         let store = ProfileStore(
@@ -345,25 +251,14 @@ struct ProfilePersistenceTests {
             fallbackProfileID: valid.id
         )
         let invalidData = try ProfilePersistence.encoder.encode(store)
-        try invalidData.write(to: url)
-
-        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
-
-        guard case .repairedInvalidStore(let backupURL, let summary) = result.status else {
-            Issue.record("Expected invalid profile repair, got \(result.status)")
-            return
-        }
-        #expect(try Data(contentsOf: backupURL) == invalidData)
-        #expect(result.store.schemaVersion == ProfileStore.currentSchemaVersion)
-        #expect(result.store.profiles == [valid])
+        let (repaired, summary) = try loadRepairedStore(invalidData)
+        #expect(repaired.schemaVersion == ProfileStore.currentSchemaVersion)
+        #expect(repaired.profiles == [valid])
         #expect(summary.removedInvalidProfiles == 1)
-        #expect(try ProfilePersistence.decode(Data(contentsOf: url)) == result.store)
     }
 
     @Test
     func loadRepairsInvalidProfileWithoutDroppingValidProfiles() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let valid = EQProfile(name: "Valid", mode: .parametric, filters: [])
         let invalid = EQProfile(name: "", mode: .parametric, filters: [])
         let store = ProfileStore(
@@ -375,20 +270,12 @@ struct ProfilePersistenceTests {
             fallbackProfileID: invalid.id
         )
         let invalidData = try ProfilePersistence.encoder.encode(store)
-        try invalidData.write(to: url)
-
-        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
-
-        guard case .repairedInvalidStore(let backupURL, let summary) = result.status else {
-            Issue.record("Expected invalid profile repair, got \(result.status)")
-            return
-        }
-        #expect(try Data(contentsOf: backupURL) == invalidData)
-        #expect(result.store.profiles == [valid])
+        let (repaired, summary) = try loadRepairedStore(invalidData)
+        #expect(repaired.profiles == [valid])
         #expect(
-            result.store.outputMappings == [OutputDeviceProfileMapping(outputDeviceUID: "speaker", profileID: valid.id)]
+            repaired.outputMappings == [OutputDeviceProfileMapping(outputDeviceUID: "speaker", profileID: valid.id)]
         )
-        #expect(result.store.fallbackProfileID == valid.id)
+        #expect(repaired.fallbackProfileID == valid.id)
         #expect(summary.removedInvalidProfiles == 1)
         #expect(summary.repairedFallbackProfileID)
         #expect(summary.removedOutputMappings == 1)
@@ -396,8 +283,6 @@ struct ProfilePersistenceTests {
 
     @Test
     func loadDropsProfileWithMalformedFilterWithoutResettingStore() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let valid = EQProfile(name: "Valid", mode: .parametric, filters: [])
         let invalid = EQProfile(
             name: "Malformed",
@@ -419,31 +304,46 @@ struct ProfilePersistenceTests {
             ],
             fallbackProfileID: invalid.id
         )
-        try invalidData.write(to: url)
-
-        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
-
-        guard case .repairedInvalidStore(let backupURL, let summary) = result.status else {
-            Issue.record("Expected malformed profile repair, got \(result.status)")
-            return
-        }
-        #expect(try Data(contentsOf: backupURL) == invalidData)
-        #expect(result.store.profiles == [valid])
+        let (repaired, summary) = try loadRepairedStore(invalidData)
+        #expect(repaired.profiles == [valid])
         #expect(
-            result.store.outputMappings == [
+            repaired.outputMappings == [
                 OutputDeviceProfileMapping(outputDeviceUID: "speaker", profileID: valid.id)
             ])
-        #expect(result.store.fallbackProfileID == valid.id)
+        #expect(repaired.fallbackProfileID == valid.id)
         #expect(summary.removedInvalidProfiles == 1)
         #expect(summary.removedOutputMappings == 1)
         #expect(summary.repairedFallbackProfileID)
-        #expect(try ProfilePersistence.decode(Data(contentsOf: url)) == result.store)
+    }
+
+    @Test
+    func recoveryPreservesMappedProfileWithUnderflowingPreamp() throws {
+        let id = UUID()
+        let data = Data(
+            """
+            {
+              "schemaVersion": \(ProfileStore.currentSchemaVersion),
+              "profiles": [
+                {"id":"\(id)", "name":"Studio", "mode":"parametric", "channelMode":"stereo",
+                 "preampDB":1e-444, "leftPreampDB":-2, "rightPreampDB":-3, "filters":[]},
+                null
+              ],
+              "fallbackProfileID":"\(id)",
+              "outputMappings":[{"outputDeviceUID":"DAC 1", "profileID":"\(id)"}]
+            }
+            """.utf8)
+        let (repaired, summary) = try loadRepairedStore(data)
+        let profile = EQProfile(
+            id: id, name: "Studio", mode: .parametric, channelMode: .stereo,
+            preampDB: 0, filters: [], leftPreampDB: -2, rightPreampDB: -3)
+        #expect(summary.removedInvalidProfiles == 1)
+        #expect(repaired.profiles == [profile])
+        #expect(repaired.outputMappings == [OutputDeviceProfileMapping(outputDeviceUID: "DAC 1", profileID: id)])
+        #expect(repaired.fallbackProfileID == id)
     }
 
     @Test
     func loadRecoversDefaultsWhenAllProfilesFailRepairableDecode() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let invalid = EQProfile(
             name: "Malformed",
             mode: .parametric,
@@ -475,8 +375,6 @@ struct ProfilePersistenceTests {
 
     @Test
     func loadRepairsDuplicateProfileIDsByKeepingFirstProfile() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let duplicateID = UUID()
         let first = EQProfile(id: duplicateID, name: "First", mode: .parametric, filters: [])
         let duplicate = EQProfile(id: duplicateID, name: "Duplicate", mode: .parametric, filters: [])
@@ -491,31 +389,20 @@ struct ProfilePersistenceTests {
             fallbackProfileID: missingProfileID
         )
         let invalidData = try ProfilePersistence.encoder.encode(store)
-        try invalidData.write(to: url)
-
-        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
-
-        guard case .repairedInvalidStore(let backupURL, let summary) = result.status else {
-            Issue.record("Expected invalid store repair, got \(result.status)")
-            return
-        }
-        #expect(try Data(contentsOf: backupURL) == invalidData)
-        #expect(result.store.profiles == [first, valid])
+        let (repaired, summary) = try loadRepairedStore(invalidData)
+        #expect(repaired.profiles == [first, valid])
         #expect(
-            result.store.outputMappings == [
+            repaired.outputMappings == [
                 OutputDeviceProfileMapping(outputDeviceUID: "speaker", profileID: duplicateID)
             ])
-        #expect(result.store.fallbackProfileID == first.id)
+        #expect(repaired.fallbackProfileID == first.id)
         #expect(summary.removedInvalidProfiles == 1)
         #expect(summary.repairedFallbackProfileID)
         #expect(summary.removedOutputMappings == 1)
-        #expect(try ProfilePersistence.decode(Data(contentsOf: url)) == result.store)
     }
 
     @Test(arguments: [1, 2, ProfileStore.currentSchemaVersion])
     func loadRepairsReferencesAndSavesRepairedStore(schemaVersion: Int) throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let first = EQProfile(name: "First", mode: .parametric, filters: [])
         let second = EQProfile(name: "Second", mode: .parametric, filters: [])
         let missingProfileID = UUID()
@@ -562,8 +449,6 @@ struct ProfilePersistenceTests {
 
     @Test(arguments: [1, 2])
     func loadUsesUniqueBackupWhenReferenceRepairBackupAlreadyExists(schemaVersion: Int) throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
         let profile = EQProfile(name: "Legacy", mode: .parametric, filters: [])
         let store = ProfileStore(
             schemaVersion: schemaVersion,
@@ -594,19 +479,120 @@ struct ProfilePersistenceTests {
     }
 
     @Test
+    func saveRejectsInvalidStoreAndLeavesExistingFileUntouched() throws {
+        let validProfile = EQProfile(name: "Valid", mode: .parametric, filters: [])
+        let validStore = ProfileStore(profiles: [validProfile], fallbackProfileID: validProfile.id)
+        try ProfilePersistence.save(validStore, to: url)
+        let originalData = try Data(contentsOf: url)
+
+        let missingFallbackID = UUID()
+        let invalidStore = ProfileStore(profiles: [validProfile], fallbackProfileID: missingFallbackID)
+
+        #expect(throws: ProfileStoreValidationError.missingFallbackProfile(profileID: missingFallbackID)) {
+            try ProfilePersistence.save(invalidStore, to: url)
+        }
+        #expect(try Data(contentsOf: url) == originalData)
+        #expect(try ProfilePersistence.decode(Data(contentsOf: url)) == validStore)
+    }
+
+    @Test
+    func saveWritesCurrentSchemaVersion() throws {
+        let profile = EQProfile(name: "Schema One", mode: .parametric, filters: [])
+        let store = ProfileStore(
+            schemaVersion: 1,
+            profiles: [profile],
+            fallbackProfileID: profile.id
+        )
+
+        try ProfilePersistence.save(store, to: url)
+
+        let savedStore = try ProfilePersistence.decode(Data(contentsOf: url))
+        #expect(savedStore.schemaVersion == ProfileStore.currentSchemaVersion)
+        #expect(savedStore.profiles == store.profiles)
+        #expect(savedStore.fallbackProfileID == store.fallbackProfileID)
+    }
+
+    private func loadRepairedStore(_ data: Data, sourceLocation: SourceLocation = #_sourceLocation) throws
+        -> (ProfileStore, ProfileStoreRepairSummary)
+    {
+        try data.write(to: url)
+        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
+        let repair: (URL, ProfileStoreRepairSummary)? =
+            if case let .repairedInvalidStore(url, summary) = result.status {
+                (url, summary)
+            } else {
+                nil
+            }
+        let (backup, summary) = try #require(
+            repair, "Expected repaired store, got \(result.status)", sourceLocation: sourceLocation)
+        #expect(try Data(contentsOf: backup) == data, sourceLocation: sourceLocation)
+        #expect(try ProfilePersistence.decode(Data(contentsOf: url)) == result.store, sourceLocation: sourceLocation)
+        return (result.store, summary)
+    }
+
+    private func expectFutureStorePreserved(_ data: Data, sourceLocation: SourceLocation = #_sourceLocation) throws {
+        try data.write(to: url)
+        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
+        let current = ProfileStore.currentSchemaVersion
+        #expect(result.store.profiles == ProfileStore.defaultProfiles, sourceLocation: sourceLocation)
+        #expect(
+            result.status == .unsupportedSchemaVersion(version: current + 1, maximumSupported: current),
+            sourceLocation: sourceLocation)
+        #expect(try Data(contentsOf: url) == data, sourceLocation: sourceLocation)
+        let backupURL = ProfilePersistence.invalidStoreBackupURL(for: url, timestamp: timestamp)
+        #expect(!FileManager.default.fileExists(atPath: backupURL.path), sourceLocation: sourceLocation)
+    }
+
+    private func expectMigration(
+        of store: ProfileStore, encodedAs data: Data, sourceLocation: SourceLocation = #_sourceLocation
+    ) throws {
+        try data.write(to: url)
+        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
+        var upgraded = store
+        upgraded.upgradeSchema()
+        #expect(result.status == .loaded, sourceLocation: sourceLocation)
+        #expect(result.store == upgraded, sourceLocation: sourceLocation)
+        let backupURL = ProfilePersistence.migrationBackupURL(
+            for: url, fromSchemaVersion: store.schemaVersion, timestamp: timestamp)
+        #expect(try Data(contentsOf: backupURL) == data, sourceLocation: sourceLocation)
+        #expect(try ProfilePersistence.decode(Data(contentsOf: url)) == upgraded, sourceLocation: sourceLocation)
+        #expect(try Data(contentsOf: url) != data, sourceLocation: sourceLocation)
+    }
+
+    private func profileJSONObject(_ profile: EQProfile) throws -> [String: Any] {
+        let object = try JSONSerialization.jsonObject(with: ProfilePersistence.encoder.encode(profile))
+        return try #require(object as? [String: Any])
+    }
+
+    private func rawStoreData(
+        schemaVersion: Int = ProfileStore.currentSchemaVersion,
+        profiles: [[String: Any]],
+        outputMappings: [OutputDeviceProfileMapping],
+        fallbackProfileID: UUID
+    ) throws -> Data {
+        let mappingObject = try JSONSerialization.jsonObject(
+            with: ProfilePersistence.encoder.encode(outputMappings)
+        )
+        let object: [String: Any] = [
+            "schemaVersion": schemaVersion,
+            "profiles": profiles,
+            "outputMappings": try #require(mappingObject as? [[String: Any]]),
+            "fallbackProfileID": fallbackProfileID.uuidString,
+        ]
+        return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+    }
+}
+
+@Suite
+struct ProfileStoreCodecTests {
+    @Test
     func decodeRejectsProfileStoreOutsideSizeLimit() throws {
         let oversizedData = Data(repeating: 0, count: ProfilePersistence.maxStoreBytes + 1)
-
-        do {
-            _ = try ProfilePersistence.decode(oversizedData)
-            Issue.record("Expected oversized profile store to fail")
-        } catch let error as ProfileStoreValidationError {
-            #expect(
-                error
-                    == .inputTooLarge(
-                        byteCount: oversizedData.count,
-                        maximum: ProfilePersistence.maxStoreBytes
-                    ))
+        #expect(
+            throws: ProfileStoreValidationError.inputTooLarge(
+                byteCount: oversizedData.count, maximum: ProfilePersistence.maxStoreBytes)
+        ) {
+            try ProfilePersistence.decode(oversizedData)
         }
     }
 
@@ -672,90 +658,33 @@ struct ProfilePersistenceTests {
         )
     }
 
-    @Test
-    func saveRejectsInvalidStoreAndLeavesExistingFileUntouched() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
-        let validProfile = EQProfile(name: "Valid", mode: .parametric, filters: [])
-        let validStore = ProfileStore(profiles: [validProfile], fallbackProfileID: validProfile.id)
-        try ProfilePersistence.save(validStore, to: url)
-        let originalData = try Data(contentsOf: url)
-
-        let missingFallbackID = UUID()
-        let invalidStore = ProfileStore(profiles: [validProfile], fallbackProfileID: missingFallbackID)
-
-        #expect(throws: ProfileStoreValidationError.missingFallbackProfile(profileID: missingFallbackID)) {
-            try ProfilePersistence.save(invalidStore, to: url)
-        }
-        #expect(try Data(contentsOf: url) == originalData)
-        #expect(try ProfilePersistence.decode(Data(contentsOf: url)) == validStore)
+    @Test(arguments: [0.0, 24_001.0])
+    func decodeRejectsFrequencyOutsideBounds(frequency: Double) throws {
+        let filter = EQFilter(kind: .peak, frequency: frequency, gainDB: 0, q: 1)
+        let profile = EQProfile(name: "Invalid Frequency", mode: .parametric, filters: [filter])
+        try expectValidationFailure(
+            ProfileStore(profiles: [profile], fallbackProfileID: profile.id),
+            expected: .valueOutOfRange(
+                profileID: profile.id, field: "frequency", value: frequency, range: ProfilePersistence.frequencyRange)
+        )
     }
 
     @Test
-    func saveWritesCurrentSchemaVersion() throws {
-        let url = try temporaryStoreURL()
-        defer { removeTemporaryStoreDirectory(for: url) }
-        let profile = EQProfile(name: "Schema One", mode: .parametric, filters: [])
-        let store = ProfileStore(
-            schemaVersion: 1,
-            profiles: [profile],
-            fallbackProfileID: profile.id
-        )
-
-        try ProfilePersistence.save(store, to: url)
-
-        let savedStore = try ProfilePersistence.decode(Data(contentsOf: url))
-        #expect(savedStore.schemaVersion == ProfileStore.currentSchemaVersion)
-        #expect(savedStore.profiles == store.profiles)
-        #expect(savedStore.fallbackProfileID == store.fallbackProfileID)
-    }
-
-    @Test
-    func decodeRejectsInvalidFilterBoundsAndCounts() throws {
-        let invalidFrequency = EQProfile(
-            name: "Invalid Frequency",
-            mode: .parametric,
-            filters: [EQFilter(kind: .peak, frequency: 0, gainDB: 0, q: 1)]
-        )
-        try expectValidationFailure(
-            ProfileStore(profiles: [invalidFrequency], fallbackProfileID: invalidFrequency.id),
-            expected: .valueOutOfRange(
-                profileID: invalidFrequency.id,
-                field: "frequency",
-                value: 0,
-                range: ProfilePersistence.frequencyRange
-            )
-        )
-
-        let abovePolicyFrequency = EQProfile(
-            name: "Above Policy Frequency",
-            mode: .parametric,
-            filters: [EQFilter(kind: .peak, frequency: 24_001, gainDB: 0, q: 1)]
-        )
-        try expectValidationFailure(
-            ProfileStore(profiles: [abovePolicyFrequency], fallbackProfileID: abovePolicyFrequency.id),
-            expected: .valueOutOfRange(
-                profileID: abovePolicyFrequency.id,
-                field: "frequency",
-                value: 24_001,
-                range: ProfilePersistence.frequencyRange
-            )
-        )
-
+    func decodeRejectsInvalidFilterCounts() throws {
         let tooManyFilters = EQProfile(
             name: "Too Many",
             mode: .parametric,
-            filters: (0...ProfilePersistence.maxActiveFiltersPerChannel).map {
+            filters: (0...ProfilePersistence.maxFiltersPerChannel).map {
                 EQFilter(kind: .peak, frequency: Double($0 + 1), gainDB: 0, q: 1)
             }
         )
         try expectValidationFailure(
-            ProfileStore(profiles: [tooManyFilters], fallbackProfileID: tooManyFilters.id),
+            tooManyFilters,
             expected: .tooManyActiveFilters(
                 profileID: tooManyFilters.id,
                 channel: "linked",
-                count: ProfilePersistence.maxActiveFiltersPerChannel + 1,
-                maximum: ProfilePersistence.maxActiveFiltersPerChannel
+                count: ProfilePersistence.maxFiltersPerChannel + 1,
+                maximum: ProfilePersistence.maxFiltersPerChannel
             )
         )
 
@@ -767,7 +696,7 @@ struct ProfilePersistenceTests {
             }
         )
         try expectValidationFailure(
-            ProfileStore(profiles: [tooManyDisabledFilters], fallbackProfileID: tooManyDisabledFilters.id),
+            tooManyDisabledFilters,
             expected: .tooManyFilters(
                 profileID: tooManyDisabledFilters.id,
                 channel: "linked",
@@ -784,7 +713,7 @@ struct ProfilePersistenceTests {
         let profile = EQProfile(name: "Broken Graphic", mode: .graphic10, filters: filters)
 
         try expectValidationFailure(
-            ProfileStore(profiles: [profile], fallbackProfileID: profile.id),
+            profile,
             expected: .invalidGraphicBandCount(
                 profileID: profile.id,
                 channel: "linked",
@@ -943,73 +872,22 @@ struct ProfilePersistenceTests {
     }
 
     private func expectValidationFailure(
-        _ store: ProfileStore,
-        expected: ProfileStoreValidationError
+        _ profile: EQProfile,
+        expected: ProfileStoreValidationError,
+        sourceLocation: SourceLocation = #_sourceLocation
     ) throws {
-        do {
-            _ = try ProfilePersistence.decode(ProfilePersistence.encoder.encode(store))
-            Issue.record("Expected profile store validation to fail")
-        } catch let error as ProfileStoreValidationError {
-            #expect(error == expected)
-        }
+        try expectValidationFailure(
+            ProfileStore(profiles: [profile], fallbackProfileID: profile.id),
+            expected: expected, sourceLocation: sourceLocation)
     }
 
-    private func temporaryStoreURL() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("GlassEQCoreTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory.appendingPathComponent("Profiles.json")
+    private func expectValidationFailure(
+        _ store: ProfileStore,
+        expected: ProfileStoreValidationError,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) throws {
+        let data = try ProfilePersistence.encoder.encode(store)
+        #expect(throws: expected, sourceLocation: sourceLocation) { try ProfilePersistence.decode(data) }
     }
 
-    private func removeTemporaryStoreDirectory(for url: URL) {
-        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
-    }
-
-    private func profileJSONObject(_ profile: EQProfile) throws -> [String: Any] {
-        let object = try JSONSerialization.jsonObject(with: ProfilePersistence.encoder.encode(profile))
-        return try #require(object as? [String: Any])
-    }
-
-    private func rawStoreData(
-        schemaVersion: Int = ProfileStore.currentSchemaVersion,
-        profiles: [[String: Any]],
-        outputMappings: [OutputDeviceProfileMapping],
-        fallbackProfileID: UUID
-    ) throws -> Data {
-        let mappingObject = try JSONSerialization.jsonObject(
-            with: ProfilePersistence.encoder.encode(outputMappings)
-        )
-        let object: [String: Any] = [
-            "schemaVersion": schemaVersion,
-            "profiles": profiles,
-            "outputMappings": try #require(mappingObject as? [[String: Any]]),
-            "fallbackProfileID": fallbackProfileID.uuidString,
-        ]
-        return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
-    }
-}
-
-@Suite
-struct ProfilePersistenceMigrationBackupTests {
-    @Test
-    func migrationKeepsTheOriginalFileBesideTheStore() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("GlassEQCoreTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("Profiles.json")
-        let timestamp = Date(timeIntervalSince1970: 1_704_067_200)
-        let profile = EQProfile(name: "Schema One", mode: .parametric, filters: [])
-        let store = ProfileStore(schemaVersion: 1, profiles: [profile], fallbackProfileID: profile.id)
-        let schemaOneData = try ProfilePersistence.encoder.encode(store)
-        try schemaOneData.write(to: url)
-
-        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
-
-        #expect(result.status == .loaded)
-        #expect(result.store.schemaVersion == ProfileStore.currentSchemaVersion)
-        let backupURL = ProfilePersistence.migrationBackupURL(for: url, fromSchemaVersion: 1, timestamp: timestamp)
-        #expect(try Data(contentsOf: backupURL) == schemaOneData)
-        #expect(try Data(contentsOf: url) != schemaOneData)
-    }
 }

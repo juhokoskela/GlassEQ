@@ -32,7 +32,7 @@ struct ProfileDetail: View {
             if controller.isProfileStoreProtected {
                 ProfileStoreProtectionBanner(
                     protection: controller.snapshot.profileStoreProtection,
-                    onReset: controller.resetUnsupportedProfileStore
+                    onReset: { controller.perform(.resetUnsupportedProfileStore) }
                 )
             }
         }
@@ -146,7 +146,9 @@ struct ProfileStoreProtectionBanner: View {
                 Button(role: .destructive) {
                     onReset()
                 } label: {
-                    ActionButtonLabel(title: protection.resetButtonTitle, systemImage: "arrow.counterclockwise")
+                    Label(protection.resetButtonTitle, systemImage: "arrow.counterclockwise")
+                        .frame(minHeight: 28)
+                        .contentShape(.rect)
                 }
                 .accessibilityLabel(Text(protection.resetButtonTitle))
             }

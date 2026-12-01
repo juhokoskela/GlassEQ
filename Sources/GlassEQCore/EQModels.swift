@@ -357,14 +357,6 @@ public struct ProfileStore: Codable, Equatable, Sendable {
         self.fallbackProfileID = fallbackProfileID ?? profiles.first?.id ?? EQProfile.flatParametric.id
     }
 
-    private enum CodingKeys: String, CodingKey {
-        case schemaVersion
-        case fixedBuffers
-        case profiles
-        case outputMappings
-        case fallbackProfileID
-    }
-
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? Self.initialSchemaVersion
@@ -372,15 +364,6 @@ public struct ProfileStore: Codable, Equatable, Sendable {
         profiles = try container.decode([EQProfile].self, forKey: .profiles)
         outputMappings = try container.decode([OutputDeviceProfileMapping].self, forKey: .outputMappings)
         fallbackProfileID = try container.decode(UUID.self, forKey: .fallbackProfileID)
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encodeIfPresent(fixedBuffers, forKey: .fixedBuffers)
-        try container.encode(schemaVersion, forKey: .schemaVersion)
-        try container.encode(profiles, forKey: .profiles)
-        try container.encode(outputMappings, forKey: .outputMappings)
-        try container.encode(fallbackProfileID, forKey: .fallbackProfileID)
     }
 
     @discardableResult

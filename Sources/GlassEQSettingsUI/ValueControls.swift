@@ -77,7 +77,7 @@ struct SliderRow: View {
         if suffix == "dB" {
             return value.dbLabel
         }
-        return localizedDecimal(value, minimumFractionDigits: 2, maximumFractionDigits: 2)
+        return localizedDecimal(value, fractionDigits: 2)
     }
 }
 
@@ -92,14 +92,13 @@ struct EditableValueText: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.editorContext) private var editorContext
-    @State private var isEditing = false
     @State private var editText = ""
     @State private var editSession = EditableValueEditSession()
     @FocusState private var isFocused: Bool
 
     var body: some View {
         Group {
-            if isEditing {
+            if editSession.isEditing {
                 TextField(title, text: $editText)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
@@ -112,18 +111,19 @@ struct EditableValueText: View {
                     .onSubmit(commit)
                     .onExitCommand(perform: cancel)
                     .onChange(of: editText) { _, text in
-                        if let number = parseEditableNumber(text), range.contains(number) {
-                            updateValue(from: text)
+                        if editSession.isActive(in: context), let number = parseEditableNumber(text),
+                            range.contains(number)
+                        {
+                            updateValue(number)
                         }
                     }
                     .onChange(of: value) { _, newValue in
-                        guard isEditing,
+                        guard editSession.isEditing,
                             editSession.valueChanged(newValue)
                         else {
                             return
                         }
                         editText = editableNumberText(newValue)
-                        isEditing = false
                     }
                     .onChange(of: isFocused) { _, focused in
                         if !focused {
@@ -134,7 +134,6 @@ struct EditableValueText: View {
                 Button {
                     editText = editableNumberText(value)
                     editSession.begin(value: value, context: context)
-                    isEditing = true
                 } label: {
                     Text(display)
                         .font(.caption.monospacedDigit())
@@ -153,7 +152,7 @@ struct EditableValueText: View {
         }
         .frame(width: 80)
         .onChange(of: context) {
-            if isEditing { finishEditing() }
+            if editSession.isEditing { finishEditing() }
         }
         .transaction(value: context) { $0.disablesAnimations = true }
     }
@@ -164,18 +163,18 @@ struct EditableValueText: View {
 
     private func finishEditing() {
         editSession.finish()
-        isEditing = false
         isFocused = false
     }
 
     private func commit() {
-        guard isEditing else {
+        guard editSession.isEditing else {
             return
         }
-        guard updateValue(from: editText) else {
+        guard editSession.isActive(in: context), let number = clampedEditableNumber(editText, range: range) else {
             cancel()
             return
         }
+        updateValue(number)
         finishEditing()
     }
 
@@ -186,16 +185,9 @@ struct EditableValueText: View {
         finishEditing()
     }
 
-    @discardableResult
-    private func updateValue(from text: String) -> Bool {
-        guard isEditing, editSession.isActive(in: context),
-            let parsed = clampedEditableNumber(text, range: range)
-        else {
-            return false
-        }
-        editSession.recordTextDrivenValue(parsed)
-        value = parsed
-        return true
+    private func updateValue(_ number: Double) {
+        editSession.recordTextDrivenValue(number)
+        value = number
     }
 }
 
@@ -210,8 +202,10 @@ struct EditableValueEditSession: Equatable {
         self.context = context
     }
 
+    var isEditing: Bool { originalValue != nil }
+
     func isActive(in context: EditableValueContext) -> Bool {
-        originalValue != nil && self.context == context
+        isEditing && self.context == context
     }
 
     mutating func recordTextDrivenValue(_ value: Double) {

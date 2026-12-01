@@ -36,8 +36,6 @@ public enum ProfileStoreValidationError: Error, Equatable, Sendable, LocalizedEr
     case valueOutOfRange(profileID: UUID, field: String, value: Double, range: ClosedRange<Double>)
     case tooManyFilters(profileID: UUID, channel: String, count: Int, maximum: Int)
     case tooManyActiveFilters(profileID: UUID, channel: String, count: Int, maximum: Int)
-    case tooManyStereoFilters(profileID: UUID, count: Int, maximum: Int)
-    case tooManyStereoActiveFilters(profileID: UUID, count: Int, maximum: Int)
     case invalidGraphicBandCount(profileID: UUID, channel: String, count: Int, expected: Int)
     case missingConvolutionSource(profileID: UUID, channel: String)
     case unexpectedConvolutionSource(profileID: UUID, channel: String)
@@ -81,11 +79,6 @@ public enum ProfileStoreValidationError: Error, Equatable, Sendable, LocalizedEr
         case let .tooManyActiveFilters(_, channel, count, maximum):
             return
                 "Profile store contains \(count) active \(channel) filters, which exceeds the \(maximum)-filter channel limit."
-        case let .tooManyStereoFilters(_, count, maximum):
-            return "Profile store contains \(count) stereo filters, which exceeds the \(maximum)-filter stereo limit."
-        case let .tooManyStereoActiveFilters(_, count, maximum):
-            return
-                "Profile store contains \(count) active stereo filters, which exceeds the \(maximum)-filter stereo limit."
         case let .invalidGraphicBandCount(_, channel, count, expected):
             return "Graphic profile contains \(count) active \(channel) bands; expected \(expected)."
         case let .missingConvolutionSource(_, channel):
@@ -125,9 +118,6 @@ public enum ProfilePersistence {
     public static let maxProfileNameUTF8Bytes = 120
     public static let maxOutputUIDUTF8Bytes = 512
     public static let maxFiltersPerChannel = 128
-    public static let maxStereoFilters = 256
-    public static let maxActiveFiltersPerChannel = maxFiltersPerChannel
-    public static let maxStereoActiveFilters = maxStereoFilters
     public static let magnitudePointCountRange = 2...2_048
     public static let impulseFrameCountRange = 1...ImpulseResponseSource.maximumFrameCount
     public static let impulseSampleRateRange: ClosedRange<Double> = 8_000...384_000
@@ -136,15 +126,9 @@ public enum ProfilePersistence {
     public static let preampRange: ClosedRange<Double> = -120...120
     public static let qRange: ClosedRange<Double> = 0.01...100
 
+    public static var decoder: JSONDecoder { JSONDecoder() }
+
     public static var encoder: JSONEncoder {
-        makeEncoder()
-    }
-
-    public static var decoder: JSONDecoder {
-        JSONDecoder()
-    }
-
-    private static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return encoder
@@ -156,23 +140,13 @@ public enum ProfilePersistence {
 
     public static func decode(_ data: Data) throws -> ProfileStore {
         try validateStoreSize(byteCount: data.count)
-        let store = try decodeRaw(data)
+        let store = try decoder.decode(ProfileStore.self, from: data)
         try validate(store)
         return store
     }
 
-    private static func decodeRaw(_ data: Data) throws -> ProfileStore {
-        try decoder.decode(ProfileStore.self, from: data)
-    }
-
     public static func validate(_ store: ProfileStore) throws {
-        guard store.schemaVersion <= ProfileStore.currentSchemaVersion else {
-            throw ProfileStoreValidationError.unsupportedSchemaVersion(
-                version: store.schemaVersion,
-                maximumSupported: ProfileStore.currentSchemaVersion
-            )
-        }
-        guard store.schemaVersion > 0 else {
+        guard (1...ProfileStore.currentSchemaVersion).contains(store.schemaVersion) else {
             throw ProfileStoreValidationError.unsupportedSchemaVersion(
                 version: store.schemaVersion,
                 maximumSupported: ProfileStore.currentSchemaVersion
@@ -251,37 +225,29 @@ public enum ProfilePersistence {
 
     public static func load(from url: URL, timestamp: Date = Date()) -> ProfileStoreLoadResult {
         guard FileManager.default.fileExists(atPath: url.path) else {
-            return ProfileStoreLoadResult(store: defaultStore(), status: .missingStore)
-        }
-
-        if let byteCount = storeByteCount(at: url), byteCount > maxStoreBytes {
-            return oversizedStoreResult(byteCount: byteCount)
+            return ProfileStoreLoadResult(store: ProfileStore(), status: .missingStore)
         }
 
         let data: Data
-        do {
-            data = try readStoreData(from: url)
-        } catch let error as ProfileStoreValidationError {
-            if case let .inputTooLarge(byteCount, maximum) = error {
-                return ProfileStoreLoadResult(
-                    store: defaultStore(),
-                    status: .oversizedStore(byteCount: byteCount, maximum: maximum)
-                )
-            }
-            return recoverInvalidStore(at: url, timestamp: timestamp)
-        } catch {
-            return recoverInvalidStore(at: url, timestamp: timestamp)
-        }
-
         let schemaVersion: Int
         do {
-            schemaVersion = try decoder.decode(ProfileStoreSchemaEnvelope.self, from: data).schemaVersion
+            data = try Data(contentsOf: url, maximumBytes: maxStoreBytes) {
+                ProfileStoreValidationError.inputTooLarge(byteCount: $0, maximum: maxStoreBytes)
+            }
+            schemaVersion =
+                try decoder.decode(ProfileStoreSchemaEnvelope.self, from: data).schemaVersion
+                ?? ProfileStore.initialSchemaVersion
+        } catch let ProfileStoreValidationError.inputTooLarge(byteCount, _) {
+            return ProfileStoreLoadResult(
+                store: ProfileStore(),
+                status: .oversizedStore(byteCount: byteCount, maximum: maxStoreBytes)
+            )
         } catch {
             return recoverInvalidStore(at: url, timestamp: timestamp)
         }
         if schemaVersion > ProfileStore.currentSchemaVersion {
             return ProfileStoreLoadResult(
-                store: defaultStore(),
+                store: ProfileStore(),
                 status: .unsupportedSchemaVersion(
                     version: schemaVersion,
                     maximumSupported: ProfileStore.currentSchemaVersion
@@ -289,40 +255,18 @@ public enum ProfilePersistence {
             )
         }
 
-        let decodedStore: ProfileStore
+        var store: ProfileStore
         do {
-            decodedStore = try decodeRaw(data)
+            store = try decoder.decode(ProfileStore.self, from: data)
         } catch {
-            if let repairable = try? decodeRepairableStore(data) {
-                if repairable.store.schemaVersion > ProfileStore.currentSchemaVersion {
-                    return ProfileStoreLoadResult(
-                        store: defaultStore(),
-                        status: .unsupportedSchemaVersion(
-                            version: repairable.store.schemaVersion,
-                            maximumSupported: ProfileStore.currentSchemaVersion
-                        )
-                    )
-                }
-                return repairInvalidDecodedStore(
-                    repairable.store,
-                    initialRepairSummary: ProfileStoreRepairSummary(
-                        removedInvalidProfiles: repairable.removedInvalidProfiles
-                    ),
-                    at: url,
-                    timestamp: timestamp
-                )
+            guard let recovered = recoverableStore(from: data, schemaVersion: schemaVersion) else {
+                return recoverInvalidStore(at: url, timestamp: timestamp)
             }
-            return recoverInvalidStore(at: url, timestamp: timestamp)
-        }
-
-        var store = decodedStore
-        if store.schemaVersion > ProfileStore.currentSchemaVersion {
-            return ProfileStoreLoadResult(
-                store: defaultStore(),
-                status: .unsupportedSchemaVersion(
-                    version: store.schemaVersion,
-                    maximumSupported: ProfileStore.currentSchemaVersion
-                )
+            return repairInvalidDecodedStore(
+                recovered.store,
+                initialRepairSummary: ProfileStoreRepairSummary(removedInvalidProfiles: recovered.removedProfiles),
+                at: url,
+                timestamp: timestamp
             )
         }
         let repairSummary = store.repairReferences()
@@ -388,7 +332,7 @@ public enum ProfilePersistence {
         at url: URL,
         timestamp: Date = Date()
     ) throws -> (store: ProfileStore, backupURL: URL) {
-        let store = defaultStore()
+        let store = ProfileStore()
         let backupURL = uniqueBackupURL(invalidStoreBackupURL(for: url, timestamp: timestamp))
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.moveItem(at: url, to: backupURL)
@@ -418,25 +362,6 @@ public enum ProfilePersistence {
         }
     }
 
-    static func readStoreData(from url: URL, maxBytes: Int = maxStoreBytes) throws -> Data {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var data = Data()
-        while data.count <= maxBytes {
-            let remaining = maxBytes + 1 - data.count
-            guard let chunk = try handle.read(upToCount: remaining),
-                !chunk.isEmpty
-            else {
-                break
-            }
-            data.append(chunk)
-        }
-        guard data.count <= maxBytes else {
-            throw ProfileStoreValidationError.inputTooLarge(byteCount: data.count, maximum: maxBytes)
-        }
-        return data
-    }
-
     private static func encodeForCommit(_ store: ProfileStore) throws -> Data {
         try validate(store)
         var committedStore = store
@@ -455,85 +380,38 @@ public enum ProfilePersistence {
     }
 
     private struct ProfileStoreSchemaEnvelope: Decodable {
-        var schemaVersion: Int
-
-        private enum CodingKeys: String, CodingKey {
-            case schemaVersion
-        }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            schemaVersion =
-                try container.decodeIfPresent(Int.self, forKey: .schemaVersion)
-                ?? ProfileStore.initialSchemaVersion
-        }
+        let schemaVersion: Int?
     }
 
-    private struct ProfileStoreEnvelope: Decodable {
-        var schemaVersion: Int
-        var outputMappings: [OutputDeviceProfileMapping]
-        var fallbackProfileID: UUID
-
-        private enum CodingKeys: String, CodingKey {
-            case schemaVersion
-            case outputMappings
-            case fallbackProfileID
-        }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            schemaVersion =
-                try container.decodeIfPresent(Int.self, forKey: .schemaVersion)
-                ?? ProfileStore.initialSchemaVersion
-            outputMappings = try container.decode([OutputDeviceProfileMapping].self, forKey: .outputMappings)
-            fallbackProfileID = try container.decode(UUID.self, forKey: .fallbackProfileID)
-        }
+    private struct StoreReferences: Decodable {
+        let outputMappings: [OutputDeviceProfileMapping]
+        let fallbackProfileID: UUID
     }
 
-    private static func decodeRepairableStore(_ data: Data) throws -> (
-        store: ProfileStore,
-        removedInvalidProfiles: Int
-    ) {
-        let envelope = try decoder.decode(ProfileStoreEnvelope.self, from: data)
-        let json = try JSONSerialization.jsonObject(with: data)
-        guard let object = json as? [String: Any],
+    private static func recoverableStore(from data: Data, schemaVersion: Int) -> (
+        store: ProfileStore, removedProfiles: Int
+    )? {
+        guard let references = try? decoder.decode(StoreReferences.self, from: data),
+            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
             let rawProfiles = object["profiles"] as? [Any]
-        else {
-            throw DecodingError.dataCorrupted(
-                DecodingError.Context(codingPath: [], debugDescription: "Profile store profiles array is missing.")
-            )
+        else { return nil }
+
+        // Preserve the recovery format's JSONSerialization number and Unicode semantics.
+        func decodeElement<Value: Decodable>(_ raw: Any) -> Value? {
+            guard JSONSerialization.isValidJSONObject(raw), let bytes = try? JSONSerialization.data(withJSONObject: raw)
+            else { return nil }
+            return try? decoder.decode(Value.self, from: bytes)
         }
 
-        var profiles: [EQProfile] = []
-        var removedInvalidProfiles = 0
-        for rawProfile in rawProfiles {
-            guard JSONSerialization.isValidJSONObject(rawProfile) else {
-                removedInvalidProfiles += 1
-                continue
-            }
-            do {
-                let profileData = try JSONSerialization.data(withJSONObject: rawProfile)
-                profiles.append(try decoder.decode(EQProfile.self, from: profileData))
-            } catch {
-                removedInvalidProfiles += 1
-            }
-        }
-
+        let profiles: [EQProfile] = rawProfiles.compactMap(decodeElement)
         var store = ProfileStore(
-            schemaVersion: envelope.schemaVersion,
-            profiles: profiles,
-            outputMappings: envelope.outputMappings,
-            fallbackProfileID: envelope.fallbackProfileID
+            schemaVersion: schemaVersion, profiles: profiles, outputMappings: references.outputMappings,
+            fallbackProfileID: references.fallbackProfileID
         )
-        if let rawChoices = object["fixedBuffers"] {
-            store.fixedBuffers = ((rawChoices as? [Any]) ?? []).compactMap { raw in
-                guard JSONSerialization.isValidJSONObject(raw),
-                    let data = try? JSONSerialization.data(withJSONObject: raw)
-                else { return nil }
-                return try? decoder.decode(OutputBufferPreference.self, from: data)
-            }
+        if let choices = object["fixedBuffers"] {
+            store.fixedBuffers = (choices as? [Any] ?? []).compactMap(decodeElement)
         }
-        return (store, removedInvalidProfiles)
+        return (store, rawProfiles.count - profiles.count)
     }
 
     private static func validate(_ profile: EQProfile) throws {
@@ -555,52 +433,15 @@ public enum ProfilePersistence {
         try validate(profile.leftPreampDB, in: preampRange, field: "left preamp", profileID: profile.id)
         try validate(profile.rightPreampDB, in: preampRange, field: "right preamp", profileID: profile.id)
 
-        let linkedCounts = try validateFilters(profile.filters, channel: "linked", profileID: profile.id)
-        let leftCounts = try validateFilters(profile.leftFilters, channel: "left", profileID: profile.id)
-        let rightCounts = try validateFilters(profile.rightFilters, channel: "right", profileID: profile.id)
-
-        if profile.channelMode == .stereo {
-            let stereoActiveCount = leftCounts.active + rightCounts.active
-            guard stereoActiveCount <= maxStereoActiveFilters else {
-                throw ProfileStoreValidationError.tooManyStereoActiveFilters(
-                    profileID: profile.id,
-                    count: stereoActiveCount,
-                    maximum: maxStereoActiveFilters
-                )
-            }
-
-            let stereoFilterCount = leftCounts.total + rightCounts.total
-            guard stereoFilterCount <= maxStereoFilters else {
-                throw ProfileStoreValidationError.tooManyStereoFilters(
-                    profileID: profile.id,
-                    count: stereoFilterCount,
-                    maximum: maxStereoFilters
-                )
-            }
+        let activeCounts = try EQProfileChannel.allCases.map { channel in
+            let count = try validateFilters(
+                profile[channel: channel].filters, channel: channel.rawValue, profileID: profile.id)
+            return (channel, count)
         }
-
-        if let expectedBandCount = graphicBandCount(for: profile.mode) {
-            switch profile.channelMode {
-            case .linked:
-                try validateGraphicBandCount(
-                    linkedCounts.active,
-                    channel: "linked",
-                    expected: expectedBandCount,
-                    profileID: profile.id
-                )
-            case .stereo:
-                try validateGraphicBandCount(
-                    leftCounts.active,
-                    channel: "left",
-                    expected: expectedBandCount,
-                    profileID: profile.id
-                )
-                try validateGraphicBandCount(
-                    rightCounts.active,
-                    channel: "right",
-                    expected: expectedBandCount,
-                    profileID: profile.id
-                )
+        if let expected = graphicBandCount(for: profile.mode) {
+            for (channel, count) in activeCounts where profile.activeChannels.contains(channel) && count != expected {
+                throw ProfileStoreValidationError.invalidGraphicBandCount(
+                    profileID: profile.id, channel: channel.rawValue, count: count, expected: expected)
             }
         }
 
@@ -611,7 +452,7 @@ public enum ProfilePersistence {
         _ filters: [EQFilter],
         channel: String,
         profileID: UUID
-    ) throws -> (active: Int, total: Int) {
+    ) throws -> Int {
         var activeCount = 0
 
         for filter in filters {
@@ -624,12 +465,12 @@ public enum ProfilePersistence {
             }
         }
 
-        guard activeCount <= maxActiveFiltersPerChannel else {
+        guard activeCount <= maxFiltersPerChannel else {
             throw ProfileStoreValidationError.tooManyActiveFilters(
                 profileID: profileID,
                 channel: channel,
                 count: activeCount,
-                maximum: maxActiveFiltersPerChannel
+                maximum: maxFiltersPerChannel
             )
         }
 
@@ -642,7 +483,7 @@ public enum ProfilePersistence {
             )
         }
 
-        return (activeCount, filters.count)
+        return activeCount
     }
 
     private static func validate(_ value: Double, in range: ClosedRange<Double>, field: String, profileID: UUID) throws
@@ -657,65 +498,22 @@ public enum ProfilePersistence {
         }
     }
 
-    private static func validateGraphicBandCount(
-        _ count: Int,
-        channel: String,
-        expected: Int,
-        profileID: UUID
-    ) throws {
-        guard count == expected else {
-            throw ProfileStoreValidationError.invalidGraphicBandCount(
-                profileID: profileID,
-                channel: channel,
-                count: count,
-                expected: expected
-            )
-        }
-    }
-
     private static func validateConvolutionSources(_ profile: EQProfile) throws {
-        switch (profile.mode, profile.channelMode) {
-        case (.convolution, .linked):
-            guard let source = profile.convolution else {
-                throw ProfileStoreValidationError.missingConvolutionSource(
-                    profileID: profile.id,
-                    channel: "linked"
-                )
+        guard profile.mode == .convolution else {
+            if EQProfileChannel.allCases.contains(where: { profile[channel: $0].convolution != nil }) {
+                throw ProfileStoreValidationError.unexpectedConvolutionSource(profileID: profile.id, channel: "profile")
             }
-            try validateConvolutionSource(source, channel: "linked", profileID: profile.id)
-            if let left = profile.leftConvolution {
-                try validateConvolutionSource(left, channel: "left", profileID: profile.id)
-            }
-            if let right = profile.rightConvolution {
-                try validateConvolutionSource(right, channel: "right", profileID: profile.id)
-            }
-        case (.convolution, .stereo):
-            guard let left = profile.leftConvolution else {
-                throw ProfileStoreValidationError.missingConvolutionSource(
-                    profileID: profile.id,
-                    channel: "left"
-                )
-            }
-            guard let right = profile.rightConvolution else {
-                throw ProfileStoreValidationError.missingConvolutionSource(
-                    profileID: profile.id,
-                    channel: "right"
-                )
-            }
-            try validateConvolutionSource(left, channel: "left", profileID: profile.id)
-            try validateConvolutionSource(right, channel: "right", profileID: profile.id)
-            if let linked = profile.convolution {
-                try validateConvolutionSource(linked, channel: "linked", profileID: profile.id)
-            }
-        case (_, _):
-            guard profile.convolution == nil,
-                profile.leftConvolution == nil,
-                profile.rightConvolution == nil
-            else {
-                throw ProfileStoreValidationError.unexpectedConvolutionSource(
-                    profileID: profile.id,
-                    channel: "profile"
-                )
+            return
+        }
+
+        for channel in profile.activeChannels where profile[channel: channel].convolution == nil {
+            throw ProfileStoreValidationError.missingConvolutionSource(profileID: profile.id, channel: channel.rawValue)
+        }
+        let channels: [EQProfileChannel] =
+            profile.channelMode == .linked ? [.linked, .left, .right] : [.left, .right, .linked]
+        for channel in channels {
+            if let source = profile[channel: channel].convolution {
+                try validateConvolutionSource(source, channel: channel.rawValue, profileID: profile.id)
             }
         }
     }
@@ -793,14 +591,9 @@ public enum ProfilePersistence {
 
     private static func graphicBandCount(for mode: EQMode) -> Int? {
         switch mode {
-        case .parametric:
-            return nil
-        case .graphic10:
-            return 10
-        case .graphic31:
-            return 31
-        case .convolution:
-            return nil
+        case .graphic10: 10
+        case .graphic31: 31
+        case .parametric, .convolution: nil
         }
     }
 
@@ -817,7 +610,7 @@ public enum ProfilePersistence {
         do {
             try FileManager.default.copyItem(at: url, to: backupURL)
         } catch {
-            return ProfileStoreLoadResult(store: defaultStore(), status: .backupFailed)
+            return ProfileStoreLoadResult(store: ProfileStore(), status: .backupFailed)
         }
 
         var routes = Set<AggregateAudioRouteFingerprint>()
@@ -837,13 +630,7 @@ public enum ProfilePersistence {
         summary.removedInvalidProfiles += profileCountBeforeRepair - store.profiles.count
 
         if store.profiles.isEmpty {
-            let defaultStore = defaultStore()
-            do {
-                try save(defaultStore, to: url)
-                return ProfileStoreLoadResult(store: defaultStore, status: .recoveredDefaults(backupURL: backupURL))
-            } catch {
-                return ProfileStoreLoadResult(store: defaultStore, status: .backupFailed)
-            }
+            return restoreDefaults(at: url, backupURL: backupURL)
         }
 
         if store.profiles.count > profileCountRange.upperBound {
@@ -875,18 +662,22 @@ public enum ProfilePersistence {
             try save(store, to: url)
             return ProfileStoreLoadResult(store: store, status: .repairedInvalidStore(backupURL: backupURL, summary))
         } catch {
-            let defaultStore = defaultStore()
-            do {
-                try save(defaultStore, to: url)
-                return ProfileStoreLoadResult(store: defaultStore, status: .recoveredDefaults(backupURL: backupURL))
-            } catch {
-                return ProfileStoreLoadResult(store: defaultStore, status: .backupFailed)
-            }
+            return restoreDefaults(at: url, backupURL: backupURL)
+        }
+    }
+
+    private static func restoreDefaults(at url: URL, backupURL: URL) -> ProfileStoreLoadResult {
+        let store = ProfileStore()
+        do {
+            try save(store, to: url)
+            return ProfileStoreLoadResult(store: store, status: .recoveredDefaults(backupURL: backupURL))
+        } catch {
+            return ProfileStoreLoadResult(store: store, status: .backupFailed)
         }
     }
 
     private static func recoverInvalidStore(at url: URL, timestamp: Date) -> ProfileStoreLoadResult {
-        let store = defaultStore()
+        let store = ProfileStore()
         let backupURL = uniqueBackupURL(invalidStoreBackupURL(for: url, timestamp: timestamp))
 
         do {
@@ -899,13 +690,6 @@ public enum ProfilePersistence {
 
         try? save(store, to: url)
         return ProfileStoreLoadResult(store: store, status: .recoveredDefaults(backupURL: backupURL))
-    }
-
-    private static func oversizedStoreResult(byteCount: Int) -> ProfileStoreLoadResult {
-        ProfileStoreLoadResult(
-            store: defaultStore(),
-            status: .oversizedStore(byteCount: byteCount, maximum: maxStoreBytes)
-        )
     }
 
     private static func uniqueBackupURL(_ first: URL) -> URL {
@@ -929,22 +713,6 @@ public enum ProfilePersistence {
         return directory.appendingPathComponent(UUID().uuidString + "-" + first.lastPathComponent)
     }
 
-    private static func defaultStore() -> ProfileStore {
-        ProfileStore(
-            profiles: ProfileStore.defaultProfiles,
-            fallbackProfileID: ProfileStore.defaultProfiles.first?.id
-        )
-    }
-
-    private static func storeByteCount(at url: URL) -> Int? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-            let size = attributes[.size] as? NSNumber
-        else {
-            return nil
-        }
-        return size.intValue
-    }
-
     private static func timestampString(from date: Date) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? calendar.timeZone
@@ -959,5 +727,34 @@ public enum ProfilePersistence {
             components.minute ?? 0,
             components.second ?? 0
         )
+    }
+}
+
+extension Data {
+    package init(
+        contentsOf url: URL, maximumBytes: Int, beforeRead: () throws -> Void = {}, tooLarge: (Int) -> any Error
+    ) throws {
+        let knownFileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+        if let knownFileSize, knownFileSize > maximumBytes { throw tooLarge(knownFileSize) }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        try self.init(
+            reading: handle, maximumBytes: maximumBytes, knownFileSize: knownFileSize,
+            beforeRead: beforeRead, tooLarge: tooLarge)
+    }
+
+    init(
+        reading handle: FileHandle, maximumBytes: Int, knownFileSize: Int? = nil,
+        beforeRead: () throws -> Void = {}, tooLarge: (Int) -> any Error
+    ) throws {
+        if let knownFileSize, knownFileSize > maximumBytes { throw tooLarge(knownFileSize) }
+        self.init(capacity: Swift.max(knownFileSize ?? 0, 0))
+        repeat {
+            try beforeRead()
+            let size = Swift.min(64 * 1_024, maximumBytes - count + 1)
+            guard let chunk = try handle.read(upToCount: size), !chunk.isEmpty else { return }
+            append(chunk)
+        } while count <= maximumBytes
+        throw tooLarge(count)
     }
 }

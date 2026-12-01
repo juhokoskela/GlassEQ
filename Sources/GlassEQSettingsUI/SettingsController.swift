@@ -1,10 +1,9 @@
 import Foundation
-@_spi(GlassEQSettingsUI) import GlassEQCore
+import GlassEQCore
 import GlassEQSettingsIPC
 import Observation
 
 typealias SettingsSnapshot = SettingsSnapshotDTO
-typealias ImportFormat = SettingsImportFormat
 
 enum EditorSection: String, CaseIterable, Identifiable {
     case editor
@@ -125,15 +124,7 @@ final class SettingsController {
     }
 
     var editedChannel: EQProfileChannel {
-        guard draftProfile.channelMode == .stereo else {
-            return .linked
-        }
-        return switch editChannel {
-        case .left:
-            .left
-        case .right:
-            .right
-        }
+        draftProfile.channelMode == .stereo ? (editChannel == .left ? .left : .right) : .linked
     }
 
     var editorContextID: EditorContextID {
@@ -189,7 +180,7 @@ final class SettingsController {
             snapshot.aggregateBuffer.mode
         }
         set {
-            setAggregateBufferMode(newValue)
+            perform(.setAggregateBufferMode(newValue))
         }
     }
 
@@ -220,10 +211,7 @@ final class SettingsController {
     }
 
     func show(_ section: SettingsSection) {
-        switch section {
-        case .output:
-            tab = .output
-        }
+        if case .output = section { tab = .output }
     }
 
     func applyDraft() {
@@ -237,20 +225,12 @@ final class SettingsController {
         draftEditGeneration &+= 1
     }
 
-    func setEqualizerEnabled(_ enabled: Bool) {
-        perform(.setEqualizerEnabled(enabled))
-    }
-
     func useDraftForCurrentOutput() {
         if hasUnsavedDraft {
             perform(.useProfileForCurrentOutput(draftProfile, outputUID: snapshot.currentOutputUID))
         } else {
             assignProfileToCurrentOutput(draftProfile.id)
         }
-    }
-
-    func setOutputAssignment(outputUID: String, profileID: UUID?) {
-        perform(.setOutputAssignment(outputUID: outputUID, profileID: profileID))
     }
 
     func setFallbackProfile(_ id: UUID) {
@@ -267,60 +247,12 @@ final class SettingsController {
         }
     }
 
-    func stopProgrammeComparison() {
-        perform(.stopProgrammeComparison)
-    }
-
-    func resetDiagnostics() {
-        perform(.resetDiagnostics)
-    }
-
-    func setAggregateBufferMode(_ mode: SettingsAggregateBufferMode) {
-        perform(.setAggregateBufferMode(mode))
-    }
-
-    func retryAutomaticAggregateBuffer() {
-        perform(.retryAutomaticAggregateBuffer)
-    }
-
-    func playWithoutEQ() { perform(.playWithoutEQ) }
-
-    func retryAudioEngine() {
-        perform(.retryAudioEngine)
-    }
-
-    func openPrivacySettings() {
-        perform(.openPrivacySettings)
-    }
-
-    func showAbout() { perform(.showAbout) }
-
-    func showSetupGuide() {
-        perform(.showSetupGuide)
-    }
-
-    func resetUnsupportedProfileStore() {
-        perform(.resetUnsupportedProfileStore)
-    }
-
-    func createProfile(_ kind: SettingsProfileKind) {
-        perform(.createProfile(kind))
-    }
-
-    func duplicateProfile(_ id: UUID) {
-        perform(.duplicateProfile(id))
-    }
-
     func requestProfileDeletion(_ id: UUID) {
         profilePendingDeletion = snapshot.profiles.first(where: { $0.id == id })
     }
 
-    func deleteProfile(_ id: UUID) {
-        perform(.deleteProfile(id))
-    }
-
     func assignProfileToCurrentOutput(_ id: UUID) {
-        setOutputAssignment(outputUID: snapshot.currentOutputUID, profileID: id)
+        perform(.setOutputAssignment(outputUID: snapshot.currentOutputUID, profileID: id))
     }
 
     func presentImport(_ route: ProfileImportRoute) {
@@ -345,16 +277,16 @@ final class SettingsController {
         return model.commandErrorMessage
     }
 
-    func importProfile(format: ImportFormat, name: String, text: String) async -> String? {
-        let response = await dispatch(.importProfile(format: format, name: name, text: text))
-        guard response?.importSucceeded == true else {
-            return takeCommandError() ?? localized("GlassEQ could not import this profile.")
-        }
-        return nil
+    func importProfile(format: SettingsImportFormat, name: String, text: String) async -> String? {
+        await importResult(for: .importProfile(format: format, name: name, text: text))
     }
 
     func importParsedProfile(_ profile: EQProfile) async -> String? {
-        let response = await dispatch(.importParsedProfile(profile))
+        await importResult(for: .importParsedProfile(profile))
+    }
+
+    private func importResult(for command: SettingsCommand) async -> String? {
+        let response = await dispatch(command)
         guard response?.importSucceeded == true else {
             return takeCommandError() ?? localized("GlassEQ could not import this profile.")
         }
@@ -411,8 +343,6 @@ final class SettingsController {
         }
     }
 
-    func showLibraryBackups() { perform(.showLibraryBackups) }
-
     func chooseImportFiles(_ mode: SettingsFileImportMode) async -> SettingsFileImportChoice {
         let response = await model.chooseImportFiles(mode: mode)
         return SettingsFileImportChoice(
@@ -422,15 +352,7 @@ final class SettingsController {
     }
 
     func updateMetricsPolling() {
-        if tab == .output {
-            perform(.startMetricsPolling)
-        } else {
-            stopMetricsPolling()
-        }
-    }
-
-    func stopMetricsPolling() {
-        perform(.stopMetricsPolling)
+        perform(tab == .output ? .startMetricsPolling : .stopMetricsPolling)
     }
 
     func startAnalyses() {
@@ -472,7 +394,7 @@ final class SettingsController {
             ?? latest.draftProfile
     }
 
-    private func perform(_ command: SettingsCommand) {
+    func perform(_ command: SettingsCommand) {
         Task { @MainActor in
             await dispatch(command)
         }

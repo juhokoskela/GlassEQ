@@ -1,17 +1,15 @@
 import GlassEQProfileImport
-import GlassEQSettingsIPC
 import SwiftUI
 
 struct AutoEQImportPane: View {
-    var isReadOnly: Bool
+    var controller: SettingsController
     var model: ProfileImportModel
-    var onImport: (SettingsImportFormat, String, String) async -> String?
 
     @Environment(\.dismiss) private var dismiss
     @State private var entries: [AutoEQCatalogueEntry] = []
     @State private var filteredEntries: [AutoEQCatalogueEntry] = []
     @State private var searchText = ""
-    @State private var selectionID: String?
+    @State private var selection: AutoEQCatalogueEntry?
     @State private var profileKind = AutoEQProfileKind.responseCurve
     @State private var isLoading = true
     @State private var reloadToken = 0
@@ -19,96 +17,69 @@ struct AutoEQImportPane: View {
     private let client = AutoEQRepositoryClient()
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(localized("Find your headphones"))
-                        .font(.title2.weight(.semibold))
-                    Text(localized("Search AutoEq's recommended results and add one directly to GlassEQ."))
-                        .foregroundStyle(.secondary)
-                }
+        ProfileImportPane(
+            title: localized("Find your headphones"),
+            subtitle: localized("Search AutoEq's recommended results and add one directly to GlassEQ."),
+            note: localized("Profiles are downloaded from the official AutoEq repository."),
+            canImport: selection != nil && !controller.isProfileStoreProtected,
+            model: model,
+            onImport: importSelection
+        ) {
+            TextField(localized("Headphone model"), text: $searchText)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.large)
+                .accessibilityHint(Text(localized("Searches the AutoEq headphone catalogue")))
 
-                TextField(localized("Headphone model"), text: $searchText)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.large)
-                    .accessibilityHint(Text(localized("Searches the AutoEq headphone catalogue")))
-
-                if isLoading {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                        Text(localized("Loading AutoEq catalogue…"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 170)
-                } else if entries.isEmpty {
-                    ContentUnavailableView {
-                        Label(localized("AutoEq is unavailable"), systemImage: "wifi.exclamationmark")
-                    } description: {
-                        Text(model.errorMessage ?? localized("GlassEQ could not load the headphone catalogue."))
-                    } actions: {
-                        Button(localized("Try Again")) {
-                            reloadToken += 1
+            if isLoading || entries.isEmpty || query.isEmpty || filteredEntries.isEmpty {
+                Group {
+                    if isLoading {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                            Text(localized("Loading AutoEq catalogue…"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
+                    } else if entries.isEmpty {
+                        ContentUnavailableView {
+                            Label(localized("AutoEq is unavailable"), systemImage: "wifi.exclamationmark")
+                        } description: {
+                            Text(model.errorMessage ?? localized("GlassEQ could not load the headphone catalogue."))
+                        } actions: {
+                            Button(localized("Try Again")) { reloadToken += 1 }
+                        }
+                    } else if query.isEmpty {
+                        ContentUnavailableView {
+                            Label(localized("Search AutoEq"), systemImage: "magnifyingglass")
+                        } description: {
+                            Text(
+                                localized(
+                                    "Type a manufacturer or model name to search \(entries.count) recommended profiles."
+                                ))
+                        }
+                    } else {
+                        ContentUnavailableView.search(text: searchText)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 170)
-                } else if query.isEmpty {
-                    ContentUnavailableView {
-                        Label(localized("Search AutoEq"), systemImage: "magnifyingglass")
-                    } description: {
-                        Text(
-                            localized(
-                                "Type a manufacturer or model name to search \(entries.count) recommended profiles."))
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 170)
-                } else if filteredEntries.isEmpty {
-                    ContentUnavailableView.search(text: searchText)
-                        .frame(maxWidth: .infinity, minHeight: 170)
-                } else {
-                    AutoEQResultsList(entries: filteredEntries, selection: $selectionID)
                 }
-
-                if let selection {
-                    AutoEQImportOptions(entry: selection, profileKind: $profileKind)
-                }
-
-                if let errorMessage = model.errorMessage {
-                    ProfileImportErrorLabel(message: errorMessage)
-                }
+                .frame(maxWidth: .infinity, minHeight: 170)
+            } else {
+                AutoEQResultsList(entries: filteredEntries, selection: $selection)
             }
-            .padding(22)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-            Divider()
-
-            ProfileImportFooter(
-                note: localized("Profiles are downloaded from the official AutoEq repository."),
-                canImport: selection != nil && !isReadOnly,
-                model: model,
-                onImport: importSelection
-            )
+            if let selection {
+                AutoEQImportOptions(entry: selection, profileKind: $profileKind)
+            }
         }
         .task(id: reloadToken) {
             await loadCatalogue()
         }
-        .onDisappear {
-            model.cancel()
-        }
         .onChange(of: searchText) {
-            selectionID = nil
+            selection = nil
             updateFilteredEntries()
         }
     }
 
     private var query: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var selection: AutoEQCatalogueEntry? {
-        guard let selectionID else {
-            return nil
-        }
-        return filteredEntries.first { $0.id == selectionID }
     }
 
     private func updateFilteredEntries() {
@@ -145,7 +116,7 @@ struct AutoEQImportPane: View {
         let kind = profileKind
         model.commit(
             preparing: { try await client.profileText(for: selection, kind: kind) },
-            { text in await onImport(.autoEQ, selection.name, text) },
+            { text in await controller.importProfile(format: .autoEQ, name: selection.name, text: text) },
             onSuccess: { dismiss() }
         )
     }
@@ -153,7 +124,7 @@ struct AutoEQImportPane: View {
 
 private struct AutoEQResultsList: View {
     var entries: [AutoEQCatalogueEntry]
-    @Binding var selection: String?
+    @Binding var selection: AutoEQCatalogueEntry?
 
     var body: some View {
         List(entries, selection: $selection) { entry in
@@ -166,6 +137,7 @@ private struct AutoEQResultsList: View {
                     .lineLimit(1)
             }
             .padding(.vertical, 3)
+            .tag(entry)
         }
         .listStyle(.inset)
         .frame(minHeight: 170)

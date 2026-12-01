@@ -39,21 +39,14 @@ public struct EntitlementVerifier: Sendable {
     private let publicKeys: [String: Curve25519.Signing.PublicKey]
 
     public init(publicKeys: [String: Data]) throws {
-        var parsedKeys: [String: Curve25519.Signing.PublicKey] = [:]
-        parsedKeys.reserveCapacity(publicKeys.count)
-        for (keyID, rawRepresentation) in publicKeys {
-            guard !keyID.isEmpty else {
-                throw EntitlementVerificationError.unknownKeyID
-            }
-            do {
-                parsedKeys[keyID] = try Curve25519.Signing.PublicKey(
-                    rawRepresentation: rawRepresentation
-                )
-            } catch {
-                throw EntitlementVerificationError.unknownKeyID
-            }
+        guard publicKeys.keys.allSatisfy({ !$0.isEmpty }) else {
+            throw EntitlementVerificationError.unknownKeyID
         }
-        self.publicKeys = parsedKeys
+        do {
+            self.publicKeys = try publicKeys.mapValues { try Curve25519.Signing.PublicKey(rawRepresentation: $0) }
+        } catch {
+            throw EntitlementVerificationError.unknownKeyID
+        }
     }
 
     public func verify(
@@ -99,26 +92,18 @@ public struct EntitlementVerifier: Sendable {
     }
 
     private func parseHeader(_ data: Data) throws(EntitlementVerificationError) -> String {
-        let header: EntitlementHeader
-        do {
-            header = try decodeExactJSONObject(
-                EntitlementHeader.self,
-                from: data,
-                expectedKeys: ["alg", "kid", "typ"]
-            )
-        } catch EntitlementJSONError.unsupportedFields {
-            throw EntitlementVerificationError.unsupportedHeader
-        } catch {
-            throw EntitlementVerificationError.malformedHeader
+        guard let fields = jsonObjectFields(data) else { throw .malformedHeader }
+        guard Set(fields.keys) == ["alg", "kid", "typ"] else { throw .unsupportedHeader }
+        guard let header = try? JSONDecoder().decode(EntitlementHeader.self, from: data) else {
+            throw .malformedHeader
         }
-
-        guard header.algorithm == "EdDSA",
-            header.type == Self.type,
-            !header.keyID.isEmpty
+        guard header.alg == "EdDSA",
+            header.typ == Self.type,
+            !header.kid.isEmpty
         else {
             throw EntitlementVerificationError.invalidHeader
         }
-        return header.keyID
+        return header.kid
     }
 
     private func parseClaims(
@@ -127,50 +112,37 @@ public struct EntitlementVerifier: Sendable {
         highestAcceptedRevision: Int64?,
         effectiveTime: Int64
     ) throws(EntitlementVerificationError) -> EntitlementClaims {
-        let payload: EntitlementPayload
-        do {
-            let fields = try jsonObjectFields(data)
-            // Every protocol version requires a string plan; only an unknown value is forward
-            // compatible.
-            guard let rawPlan = fields["plan"] as? String else {
-                throw EntitlementJSONError.malformed
-            }
-            guard let plan = EntitlementPlan(rawValue: rawPlan) else {
-                throw EntitlementJSONError.unsupportedFields
-            }
-            let commonKeys: Set<String> = [
-                "iss", "aud", "sub", "jti", "iat", "schema", "plan", "activation_id",
-                "installation_id", "revision", "release_scope", "security_updates_after_expiry",
-            ]
-            let monthlyKeys: Set<String> = [
-                "billing_state", "billing_period_end", "recovery_until", "refresh_after", "exp",
-            ]
-            payload = try decodeExactJSONObject(
-                EntitlementPayload.self,
-                from: data,
-                fields: fields,
-                expectedKeys: plan == .monthly ? commonKeys.union(monthlyKeys) : commonKeys
-            )
-        } catch EntitlementJSONError.unsupportedFields {
-            throw EntitlementVerificationError.unsupportedClaims
-        } catch {
-            throw EntitlementVerificationError.malformedClaims
+        // A string plan is required even on future protocol versions.
+        guard let fields = jsonObjectFields(data), let rawPlan = fields["plan"] as? String else {
+            throw .malformedClaims
         }
-
-        guard let plan = EntitlementPlan(rawValue: payload.plan),
-            let releaseScope = EntitlementReleaseScope(rawValue: payload.releaseScope),
+        guard let plan = EntitlementPlan(rawValue: rawPlan) else { throw .unsupportedClaims }
+        var keys: Set<String> = [
+            "iss", "aud", "sub", "jti", "iat", "schema", "plan", "activation_id",
+            "installation_id", "revision", "release_scope", "security_updates_after_expiry",
+        ]
+        if plan == .monthly {
+            keys.formUnion(["billing_state", "billing_period_end", "recovery_until", "refresh_after", "exp"])
+        }
+        guard Set(fields.keys) == keys else { throw .unsupportedClaims }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let payload = try? decoder.decode(EntitlementPayload.self, from: data) else {
+            throw .malformedClaims
+        }
+        guard let releaseScope = EntitlementReleaseScope(rawValue: payload.releaseScope),
             payload.schema == 1
         else {
             throw EntitlementVerificationError.unsupportedClaims
         }
-        guard let claimedInstallationID = UUID(uuidString: payload.installationID),
-            payload.issuer == Self.issuer,
-            payload.audience == Self.audience,
+        guard let claimedInstallationID = UUID(uuidString: payload.installationId),
+            payload.iss == Self.issuer,
+            payload.aud == Self.audience,
             payload.revision > 0,
-            !payload.licenseID.isEmpty,
-            !payload.entitlementID.isEmpty,
-            !payload.activationID.isEmpty,
-            payload.issuedAt >= 0
+            !payload.sub.isEmpty,
+            !payload.jti.isEmpty,
+            !payload.activationId.isEmpty,
+            payload.iat >= 0
         else {
             throw EntitlementVerificationError.invalidClaims
         }
@@ -184,54 +156,49 @@ public struct EntitlementVerifier: Sendable {
         let (latestAcceptedIssueTime, overflow) = effectiveTime.addingReportingOverflow(
             Self.maximumFutureSkewSeconds
         )
-        guard !overflow, payload.issuedAt <= latestAcceptedIssueTime else {
+        guard !overflow, payload.iat <= latestAcceptedIssueTime else {
             throw EntitlementVerificationError.issuedInFuture
         }
 
+        let terms: EntitlementTerms
         switch plan {
         case .perpetualV1:
             guard releaseScope == .v1, !payload.securityUpdatesAfterExpiry else {
                 throw EntitlementVerificationError.invalidClaims
             }
-            return EntitlementClaims(
-                issuer: payload.issuer,
-                audience: payload.audience,
-                licenseID: payload.licenseID,
-                entitlementID: payload.entitlementID,
-                issuedAt: payload.issuedAt,
-                schema: payload.schema,
-                activationID: payload.activationID,
-                installationID: claimedInstallationID,
-                revision: payload.revision,
-                releaseScope: releaseScope,
-                securityUpdatesAfterExpiry: payload.securityUpdatesAfterExpiry,
-                terms: .perpetualV1
-            )
+            terms = .perpetualV1
         case .monthly:
-            return try parseMonthlyClaims(
-                payload,
-                installationID: claimedInstallationID,
-                releaseScope: releaseScope,
-                securityUpdatesAfterExpiry: payload.securityUpdatesAfterExpiry
-            )
+            terms = .monthly(try monthlyTerms(payload, releaseScope: releaseScope))
         }
+
+        return EntitlementClaims(
+            issuer: payload.iss,
+            audience: payload.aud,
+            licenseID: payload.sub,
+            entitlementID: payload.jti,
+            issuedAt: payload.iat,
+            schema: payload.schema,
+            activationID: payload.activationId,
+            installationID: claimedInstallationID,
+            revision: payload.revision,
+            releaseScope: releaseScope,
+            securityUpdatesAfterExpiry: payload.securityUpdatesAfterExpiry,
+            terms: terms
+        )
     }
 
-    private func parseMonthlyClaims(
-        _ payload: EntitlementPayload,
-        installationID: UUID,
-        releaseScope: EntitlementReleaseScope,
-        securityUpdatesAfterExpiry: Bool
-    ) throws(EntitlementVerificationError) -> EntitlementClaims {
+    private func monthlyTerms(
+        _ payload: EntitlementPayload, releaseScope: EntitlementReleaseScope
+    ) throws(EntitlementVerificationError) -> MonthlyTerms {
         guard releaseScope == .current,
             let billingStateValue = payload.billingState,
             let billingState = MonthlyBillingState(rawValue: billingStateValue),
             let billingPeriodEnd = payload.billingPeriodEnd,
             let recoveryUntil = payload.recoveryUntil,
             let refreshAfter = payload.refreshAfter,
-            let expiresAt = payload.expiresAt,
+            let expiresAt = payload.exp,
             billingPeriodEnd >= 0,
-            payload.issuedAt <= refreshAfter,
+            payload.iat <= refreshAfter,
             refreshAfter <= expiresAt,
             recoveryUntil < expiresAt
         else {
@@ -252,31 +219,17 @@ public struct EntitlementVerifier: Sendable {
             break
         }
 
-        return EntitlementClaims(
-            issuer: payload.issuer,
-            audience: payload.audience,
-            licenseID: payload.licenseID,
-            entitlementID: payload.entitlementID,
-            issuedAt: payload.issuedAt,
-            schema: payload.schema,
-            activationID: payload.activationID,
-            installationID: installationID,
-            revision: payload.revision,
-            releaseScope: releaseScope,
-            securityUpdatesAfterExpiry: securityUpdatesAfterExpiry,
-            terms: .monthly(
-                MonthlyTerms(
-                    billingState: billingState,
-                    billingPeriodEnd: billingPeriodEnd,
-                    recoveryUntil: recoveryUntil,
-                    refreshAfter: refreshAfter,
-                    expiresAt: expiresAt
-                ))
+        return MonthlyTerms(
+            billingState: billingState,
+            billingPeriodEnd: billingPeriodEnd,
+            recoveryUntil: recoveryUntil,
+            refreshAfter: refreshAfter,
+            expiresAt: expiresAt
         )
     }
 
     private func decodeBase64URL(_ value: Substring) throws(EntitlementVerificationError) -> Data {
-        guard !value.contains("="),
+        guard
             value.utf8.allSatisfy({ byte in
                 (0x41...0x5A).contains(byte)
                     || (0x61...0x7A).contains(byte)
@@ -300,33 +253,21 @@ public struct EntitlementVerifier: Sendable {
     }
 }
 
-private enum EntitlementJSONError: Error {
-    case malformed
-    case unsupportedFields
-}
-
 private struct EntitlementHeader: Decodable {
-    let algorithm: String
-    let keyID: String
-    let type: String
-
-    private enum CodingKeys: String, CodingKey {
-        case algorithm = "alg"
-        case keyID = "kid"
-        case type = "typ"
-    }
+    let alg: String
+    let kid: String
+    let typ: String
 }
 
 private struct EntitlementPayload: Decodable {
-    let issuer: String
-    let audience: String
-    let licenseID: String
-    let entitlementID: String
-    let issuedAt: Int64
+    let iss: String
+    let aud: String
+    let sub: String
+    let jti: String
+    let iat: Int64
     let schema: Int64
-    let plan: String
-    let activationID: String
-    let installationID: String
+    let activationId: String
+    let installationId: String
     let revision: Int64
     let releaseScope: String
     let securityUpdatesAfterExpiry: Bool
@@ -334,45 +275,9 @@ private struct EntitlementPayload: Decodable {
     let billingPeriodEnd: Int64?
     let recoveryUntil: Int64?
     let refreshAfter: Int64?
-    let expiresAt: Int64?
-
-    private enum CodingKeys: String, CodingKey {
-        case issuer = "iss"
-        case audience = "aud"
-        case licenseID = "sub"
-        case entitlementID = "jti"
-        case issuedAt = "iat"
-        case schema
-        case plan
-        case activationID = "activation_id"
-        case installationID = "installation_id"
-        case revision
-        case releaseScope = "release_scope"
-        case securityUpdatesAfterExpiry = "security_updates_after_expiry"
-        case billingState = "billing_state"
-        case billingPeriodEnd = "billing_period_end"
-        case recoveryUntil = "recovery_until"
-        case refreshAfter = "refresh_after"
-        case expiresAt = "exp"
-    }
+    let exp: Int64?
 }
 
-private func jsonObjectFields(_ data: Data) throws -> [String: Any] {
-    guard let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-        throw EntitlementJSONError.malformed
-    }
-    return fields
-}
-
-private func decodeExactJSONObject<Value: Decodable>(
-    _ type: Value.Type,
-    from data: Data,
-    fields: [String: Any]? = nil,
-    expectedKeys: Set<String>
-) throws -> Value {
-    let fields = try fields ?? jsonObjectFields(data)
-    guard Set(fields.keys) == expectedKeys else {
-        throw EntitlementJSONError.unsupportedFields
-    }
-    return try JSONDecoder().decode(type, from: data)
+private func jsonObjectFields(_ data: Data) -> [String: Any]? {
+    try? JSONSerialization.jsonObject(with: data) as? [String: Any]
 }

@@ -1,5 +1,5 @@
 import Foundation
-@_spi(GlassEQSettingsUI) import GlassEQCore
+import GlassEQCore
 import Synchronization
 import Testing
 @testable import GlassEQSettingsUI
@@ -208,18 +208,13 @@ struct EQAnalysisSnapshotTests {
             ) == nil)
     }
 
-    private func impulseResponseProfile(samples: [Float]) -> EQProfile {
-        EQProfile(
-            name: "Impulse response analysis",
-            mode: .convolution,
-            filters: [],
-            convolution: .impulseResponse(
-                ImpulseResponseSource(
-                    sampleRate: 48_000,
-                    samples: samples
-                ))
-        )
-    }
+}
+
+func impulseResponseProfile(_ name: String = "Impulse response analysis", samples: [Float]) -> EQProfile {
+    EQProfile(
+        name: name, mode: .convolution, filters: [],
+        convolution: .impulseResponse(.init(sampleRate: 48_000, samples: samples))
+    )
 }
 
 private final class AnalysisPause: Sendable {

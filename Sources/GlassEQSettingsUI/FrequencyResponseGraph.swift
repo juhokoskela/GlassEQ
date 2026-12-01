@@ -1,4 +1,4 @@
-@_spi(GlassEQSettingsUI) import GlassEQCore
+import GlassEQCore
 import SwiftUI
 
 // Maps logarithmic frequency and gain onto the same plot area for the grid and curves.

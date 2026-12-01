@@ -58,43 +58,11 @@ package enum StereoTextPairImporter {
             rightURL: rightURL,
             fallback: "Imported Stereo EQ"
         )
-        let profile: EQProfile
-        if left.mode == .convolution {
-            guard let leftSource = left.convolution,
-                let rightSource = right.convolution
-            else {
-                throw StereoTextPairImportError.missingConvolutionSource
-            }
-            profile = EQProfile(
-                name: name,
-                mode: .convolution,
-                channelMode: .stereo,
-                preampDB: min(left.preampDB, right.preampDB),
-                filters: [],
-                leftPreampDB: left.preampDB,
-                leftFilters: [],
-                rightPreampDB: right.preampDB,
-                rightFilters: [],
-                convolution: nil,
-                leftConvolution: leftSource,
-                rightConvolution: rightSource
-            )
-        } else {
-            profile = EQProfile(
-                name: name,
-                mode: left.mode,
-                channelMode: .stereo,
-                preampDB: min(left.preampDB, right.preampDB),
-                filters: [],
-                leftPreampDB: left.preampDB,
-                leftFilters: left.filters,
-                rightPreampDB: right.preampDB,
-                rightFilters: right.filters
-            )
+        if left.mode == .convolution, left.convolution == nil || right.convolution == nil {
+            throw StereoTextPairImportError.missingConvolutionSource
         }
-
         return ImportedStereoTextPair(
-            profile: profile,
+            profile: EQProfile(name: name, left: left, right: right),
             leftFilename: leftURL.lastPathComponent,
             rightFilename: rightURL.lastPathComponent
         )
@@ -113,10 +81,16 @@ package enum StereoTextPairImporter {
 }
 
 extension EQProfile {
+    package init(name: String, left: EQProfile, right: EQProfile) {
+        self.init(
+            name: name, mode: left.mode, channelMode: .stereo, preampDB: min(left.preampDB, right.preampDB), filters: []
+        )
+        self[channel: .left] = left[channel: .linked]
+        self[channel: .right] = right[channel: .linked]
+    }
+
     package mutating func swapStereoChannels() {
-        swap(&leftPreampDB, &rightPreampDB)
-        swap(&leftFilters, &rightFilters)
-        swap(&leftConvolution, &rightConvolution)
+        (self[channel: .left], self[channel: .right]) = (self[channel: .right], self[channel: .left])
     }
 
     package static func inferredStereoImportName(

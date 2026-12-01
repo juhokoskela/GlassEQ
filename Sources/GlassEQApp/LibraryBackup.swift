@@ -90,37 +90,45 @@ enum LibraryBackupFile {
 enum LibraryBackupPanels {
     @MainActor
     static func chooseExportDestination(suggestedName: String) async throws -> URL? {
-        try await SettingsFileImportPicker.presentingPanel {
-            let panel = NSSavePanel()
-            panel.title = localized("Export Library")
-            panel.message = localized(
+        try await presentJSONPanel(
+            NSSavePanel(),
+            title: localized("Export Library"),
+            message: localized(
                 "Saves every profile with its impulse response, the output assignments, the fallback, and buffer preferences."
-            )
-            panel.prompt = localized("Export")
-            panel.allowedContentTypes = [.json]
+            ),
+            prompt: localized("Export")
+        ) { panel in
             panel.nameFieldStringValue = suggestedName
             panel.canCreateDirectories = true
-            let response = try await SettingsFileImportPicker.waitForPanelResponse(
-                begin: { completion in panel.begin(completionHandler: completion) },
-                cancel: { panel.cancel(nil) }
-            )
-            return response == .OK ? panel.url : nil
         }
     }
 
     @MainActor
     static func chooseBackupToImport() async throws -> URL? {
-        try await SettingsFileImportPicker.presentingPanel {
-            let panel = NSOpenPanel()
-            panel.title = localized("Import Library")
-            panel.message = localized(
-                "Choose a library exported by GlassEQ. You choose between adding to and replacing yours next.")
-            panel.prompt = localized("Open")
-            panel.allowedContentTypes = [.json]
+        try await presentJSONPanel(
+            NSOpenPanel(),
+            title: localized("Import Library"),
+            message: localized(
+                "Choose a library exported by GlassEQ. You choose between adding to and replacing yours next."),
+            prompt: localized("Open")
+        ) { panel in
             panel.allowsMultipleSelection = false
             panel.canChooseDirectories = false
+        }
+    }
+
+    @MainActor
+    private static func presentJSONPanel<Panel: NSSavePanel>(
+        _ panel: Panel, title: String, message: String, prompt: String, configure: (Panel) -> Void
+    ) async throws -> URL? {
+        try await SettingsFileImportPicker.presentingPanel {
+            panel.title = title
+            panel.message = message
+            panel.prompt = prompt
+            panel.allowedContentTypes = [.json]
+            configure(panel)
             let response = try await SettingsFileImportPicker.waitForPanelResponse(
-                begin: { completion in panel.begin(completionHandler: completion) },
+                begin: { panel.begin(completionHandler: $0) },
                 cancel: { panel.cancel(nil) }
             )
             return response == .OK ? panel.url : nil

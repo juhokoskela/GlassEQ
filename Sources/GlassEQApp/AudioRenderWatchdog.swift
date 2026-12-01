@@ -82,19 +82,9 @@ struct FixedBufferRecoverySession: Sendable {
             return .rebuild(frameSize: runtimeFrameSize)
         }
         self.lastFailureAt = now
-        switch runtimeFrameSize {
-        case ..<32:
-            runtimeFrameSize = 32
-            return .temporarilyIncrease(frameSize: 32)
-        case 32..<64:
-            runtimeFrameSize = 64
-            return .temporarilyIncrease(frameSize: 64)
-        case 64..<128:
-            runtimeFrameSize = 128
-            return .temporarilyIncrease(frameSize: 128)
-        default:
-            return .stop
-        }
+        guard let next = AggregateBufferPolicyStore.nextFrameSize(after: runtimeFrameSize) else { return .stop }
+        runtimeFrameSize = next
+        return .temporarilyIncrease(frameSize: next)
     }
 }
 

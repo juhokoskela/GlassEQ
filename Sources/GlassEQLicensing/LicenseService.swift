@@ -93,31 +93,29 @@ public struct LicenseServiceClient: LicenseServicing {
         guard !key.isEmpty, key.utf8.count <= Self.maximumLicenseKeyBytes else {
             throw LicenseServiceError.invalidLicenseKey
         }
-        var request = makeRequest(
+        var request = try makeRequest(
             method: "POST",
             path: "/v1/activations",
-            body: try Self.encode(
-                ActivationRequestBody(licenseKey: key, installationID: installationID.uuidString)
-            )
+            body: ["license_key": key, "installation_id": installationID.uuidString]
         )
         request.setValue(idempotencyKey.uuidString, forHTTPHeaderField: "Idempotency-Key")
         let data = try await perform(request, accepting: [200, 201])
         let body = try Self.decode(ActivationResponseBody.self, from: data)
-        guard Self.isBoundedCredential(body.activationToken),
+        guard Self.isBoundedCredential(body.activation_token),
             Self.isBoundedEntitlement(body.entitlement)
         else {
             throw LicenseServiceError.malformedResponse
         }
-        return ActivationResponse(activationToken: body.activationToken, entitlement: body.entitlement)
+        return ActivationResponse(activationToken: body.activation_token, entitlement: body.entitlement)
     }
 
     public func refresh(activationToken: String, installationID: UUID) async throws(LicenseServiceError) -> String {
-        var request = makeRequest(
+        let request = try makeRequest(
             method: "POST",
             path: "/v1/entitlements/refresh",
-            body: try Self.encode(RefreshRequestBody(installationID: installationID.uuidString))
+            body: ["installation_id": installationID.uuidString],
+            bearerToken: activationToken
         )
-        request.setValue("Bearer \(activationToken)", forHTTPHeaderField: "Authorization")
         let data = try await perform(request, accepting: [200])
         let body = try Self.decode(RefreshResponseBody.self, from: data)
         guard Self.isBoundedEntitlement(body.entitlement) else {
@@ -127,12 +125,13 @@ public struct LicenseServiceClient: LicenseServicing {
     }
 
     public func deactivateCurrent(activationToken: String) async throws(LicenseServiceError) {
-        var request = makeRequest(method: "DELETE", path: "/v1/activations/current", body: nil)
-        request.setValue("Bearer \(activationToken)", forHTTPHeaderField: "Authorization")
+        let request = try makeRequest(method: "DELETE", path: "/v1/activations/current", bearerToken: activationToken)
         _ = try await perform(request, accepting: [204])
     }
 
-    private func makeRequest(method: String, path: String, body: Data?) -> URLRequest {
+    private func makeRequest(
+        method: String, path: String, body: [String: String]? = nil, bearerToken: String? = nil
+    ) throws(LicenseServiceError) -> URLRequest {
         var request = URLRequest(
             url: Self.origin.appending(path: path),
             cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
@@ -142,7 +141,14 @@ public struct LicenseServiceClient: LicenseServicing {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = body
+            do {
+                request.httpBody = try JSONEncoder().encode(body)
+            } catch {
+                throw .malformedResponse
+            }
+        }
+        if let bearerToken {
+            request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         }
         return request
     }
@@ -151,36 +157,28 @@ public struct LicenseServiceClient: LicenseServicing {
         _ request: URLRequest,
         accepting statuses: Set<Int>
     ) async throws(LicenseServiceError) -> Data {
-        let bytes: URLSession.AsyncBytes
-        let response: URLResponse
         do {
-            (bytes, response) = try await session.bytes(
-                for: request,
-                delegate: RedirectRefusingDelegate()
-            )
-        } catch {
-            if Task.isCancelled {
-                throw .cancelled
+            let (bytes, response) = try await session.bytes(for: request, delegate: RedirectRefusingDelegate())
+            guard let http = response as? HTTPURLResponse else {
+                throw LicenseServiceError.malformedResponse
             }
-            throw Self.transportError(error)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw .malformedResponse
-        }
-        if (300..<400).contains(http.statusCode) {
-            throw .redirected
-        }
-        guard http.expectedContentLength <= Int64(Self.maximumResponseBytes) else {
-            throw .malformedResponse
-        }
-        var data = Data()
-        do {
+            if (300..<400).contains(http.statusCode) {
+                throw LicenseServiceError.redirected
+            }
+            guard http.expectedContentLength <= Int64(Self.maximumResponseBytes) else {
+                throw LicenseServiceError.malformedResponse
+            }
+            var data = Data()
             for try await byte in bytes {
                 data.append(byte)
                 guard data.count <= Self.maximumResponseBytes else {
                     throw LicenseServiceError.malformedResponse
                 }
             }
+            guard statuses.contains(http.statusCode) else {
+                throw Self.error(status: http.statusCode, data: data, response: http)
+            }
+            return data
         } catch let error as LicenseServiceError {
             throw error
         } catch {
@@ -189,10 +187,6 @@ public struct LicenseServiceClient: LicenseServicing {
             }
             throw Self.transportError(error)
         }
-        guard statuses.contains(http.statusCode) else {
-            throw Self.error(status: http.statusCode, data: data, response: http)
-        }
-        return data
     }
 
     private static func error(status: Int, data: Data, response: HTTPURLResponse) -> LicenseServiceError {
@@ -216,8 +210,6 @@ public struct LicenseServiceClient: LicenseServicing {
             return .transport(.other)
         }
         switch urlError.code {
-        case .cancelled:
-            return .transport(.other)
         case .timedOut:
             return .transport(.timedOut)
         case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed,
@@ -225,14 +217,6 @@ public struct LicenseServiceClient: LicenseServicing {
             return .transport(.offline)
         default:
             return .transport(.other)
-        }
-    }
-
-    private static func encode<Value: Encodable>(_ value: Value) throws(LicenseServiceError) -> Data {
-        do {
-            return try JSONEncoder().encode(value)
-        } catch {
-            throw .malformedResponse
         }
     }
 
@@ -256,32 +240,9 @@ public struct LicenseServiceClient: LicenseServicing {
     }
 }
 
-private struct ActivationRequestBody: Encodable {
-    let licenseKey: String
-    let installationID: String
-
-    enum CodingKeys: String, CodingKey {
-        case licenseKey = "license_key"
-        case installationID = "installation_id"
-    }
-}
-
-private struct RefreshRequestBody: Encodable {
-    let installationID: String
-
-    enum CodingKeys: String, CodingKey {
-        case installationID = "installation_id"
-    }
-}
-
 private struct ActivationResponseBody: Decodable {
-    let activationToken: String
+    let activation_token: String
     let entitlement: String
-
-    enum CodingKeys: String, CodingKey {
-        case activationToken = "activation_token"
-        case entitlement
-    }
 }
 
 private struct RefreshResponseBody: Decodable {

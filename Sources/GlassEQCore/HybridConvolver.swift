@@ -8,7 +8,7 @@ enum HybridConvolverError: Error, Equatable, Sendable {
 }
 
 struct PreparedConvolutionKernel: Sendable {
-    static let tapCount = 16_384
+    static let tapCount = MinimumPhaseFIRCompiler.tapCount
     static let directTapCount = 512
     static let tailPartitionFrames = 256
     static let transformFrames = tailPartitionFrames * 2
@@ -47,26 +47,29 @@ struct PreparedConvolutionKernel: Sendable {
         var outputImaginary = inputEven
 
         for partition in 0..<Self.tailPartitionCount {
-            inputEven.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
-            inputOdd.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
             let sourceStart = Self.directTapCount + partition * Self.tailPartitionFrames
-            for pair in 0..<(Self.tailPartitionFrames / 2) {
-                inputEven[pair] = padded[sourceStart + pair * 2]
-                inputOdd[pair] = padded[sourceStart + pair * 2 + 1]
-            }
-            inputEven.withUnsafeBufferPointer { even in
-                inputOdd.withUnsafeBufferPointer { odd in
-                    outputReal.withUnsafeMutableBufferPointer { real in
-                        outputImaginary.withUnsafeMutableBufferPointer { imaginary in
-                            setup.forward(even: even, odd: odd, outputReal: real, outputImaginary: imaginary)
+            let destinationStart = partition * Self.packedBinCount
+            padded.withUnsafeBufferPointer { source in
+                inputEven.withUnsafeMutableBufferPointer { even in
+                    inputOdd.withUnsafeMutableBufferPointer { odd in
+                        outputReal.withUnsafeMutableBufferPointer { tempReal in
+                            outputImaginary.withUnsafeMutableBufferPointer { tempImag in
+                                spectrumReal.withUnsafeMutableBufferPointer { destReal in
+                                    spectrumImaginary.withUnsafeMutableBufferPointer { destImag in
+                                        setup.forwardHalfPadded(
+                                            source: UnsafeBufferPointer(
+                                                rebasing: source[sourceStart..<(sourceStart + Self.tailPartitionFrames)]
+                                            ),
+                                            even: even, odd: odd, tempReal: tempReal, tempImaginary: tempImag,
+                                            destinationReal: destReal, destinationImaginary: destImag,
+                                            destinationStart: destinationStart
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-            }
-            let destinationStart = partition * Self.packedBinCount
-            for bin in 0..<Self.packedBinCount {
-                spectrumReal[destinationStart + bin] = outputReal[bin] * 0.5
-                spectrumImaginary[destinationStart + bin] = outputImaginary[bin] * 0.5
             }
         }
 
@@ -93,7 +96,6 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
     private var tailOverlap: InlineArray<256, Float> = .init(repeating: 0)
     private var tailOutputRing: InlineArray<1024, Float> = .init(repeating: 0)
     private var jobActive = false
-    private var jobInputSpectrumIndex = 0
     private var jobNextPartition = 0
     private var jobWorkNumerator = 0
     private var jobDueFrame: Int64 = 0
@@ -114,6 +116,15 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
         sample: Float,
         encounteredNonFinite: Bool
     ) {
+        let sample = processHead(rawInput)
+        var unusedTiming = EQRenderWorkTiming()
+        _ = advanceTailJob(frameCount: 1, timing: &unusedTiming)
+        absoluteFrame += 1
+        if tailInputCount == PreparedConvolutionKernel.tailPartitionFrames { beginTailJob() }
+        return sample
+    }
+
+    private mutating func processHead(_ rawInput: Float) -> (sample: Float, encounteredNonFinite: Bool) {
         let encounteredNonFinite = !rawInput.isFinite
         let input = encounteredNonFinite ? 0 : rawInput
         let outputRingIndex = Int(absoluteFrame) & Self.outputRingMask
@@ -142,16 +153,6 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
 
         tailInputBlock[tailInputCount] = input
         tailInputCount += 1
-        let completedInputBlock =
-            tailInputCount
-            == PreparedConvolutionKernel.tailPartitionFrames
-
-        advanceTailJobByOneFrame()
-        absoluteFrame += 1
-        if completedInputBlock {
-            beginTailJob()
-        }
-
         let output = directOutput + tailOutput
         return (output.isFinite ? output : 0, encounteredNonFinite || !output.isFinite)
     }
@@ -179,52 +180,19 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
             )
 
             let tailAdvanceStart = mach_absolute_time()
-            let tailAdvance = advanceTailJob(frameCount: segmentFrames)
+            let didTailWork = advanceTailJob(frameCount: segmentFrames, timing: &diagnostics.workTiming)
             let directHeadStart = mach_absolute_time()
-            if tailAdvance.didWork {
+            if didTailWork {
                 diagnostics.workTiming.tailScheduledWorkHostTicks &+=
                     directHeadStart &- tailAdvanceStart
             }
-            diagnostics.workTiming.mergeTailCompletion(tailAdvance.completion)
 
             var sampleIndex = channel + renderedFrames * channelCount
             for _ in 0..<segmentFrames {
-                let rawInput = samples[sampleIndex] * preampLinearGain
-                let encounteredNonFinite = !rawInput.isFinite
-                let input = encounteredNonFinite ? 0 : rawInput
-                let outputRingIndex = Int(absoluteFrame) & Self.outputRingMask
-                let tailOutput = tailOutputRing[outputRingIndex]
-                tailOutputRing[outputRingIndex] = 0
-
-                directHistory[directWriteIndex] = input
-                directHistory[directWriteIndex + PreparedConvolutionKernel.directTapCount] = input
-                let historyStart = directWriteIndex + 1
-                var directOutput: Float = 0
-                kernel.directCoefficientsReversed.withUnsafeBufferPointer { coefficients in
-                    directHistory.span.withUnsafeBufferPointer { history in
-                        vDSP_dotpr(
-                            coefficients.baseAddress!,
-                            1,
-                            history.baseAddress! + historyStart,
-                            1,
-                            &directOutput,
-                            vDSP_Length(PreparedConvolutionKernel.directTapCount)
-                        )
-                    }
-                }
-                directWriteIndex =
-                    (directWriteIndex + 1)
-                    & (PreparedConvolutionKernel.directTapCount - 1)
-
-                tailInputBlock[tailInputCount] = input
-                tailInputCount += 1
+                let result = processHead(samples[sampleIndex] * preampLinearGain)
                 absoluteFrame += 1
-
-                let output = directOutput + tailOutput
-                samples[sampleIndex] = output.isFinite ? output : 0
-                if encounteredNonFinite || !output.isFinite {
-                    diagnostics.nonFiniteSamples += 1
-                }
+                samples[sampleIndex] = result.sample
+                if result.encounteredNonFinite { diagnostics.nonFiniteSamples += 1 }
                 sampleIndex += channelCount
             }
             let directHeadEnd = mach_absolute_time()
@@ -251,7 +219,6 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
         tailOverlap = .init(repeating: 0)
         tailOutputRing = .init(repeating: 0)
         jobActive = false
-        jobInputSpectrumIndex = 0
         jobNextPartition = 0
         jobWorkNumerator = 0
         jobDueFrame = 0
@@ -265,15 +232,12 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
         reset()
     }
 
-    private mutating func advanceTailJobByOneFrame() {
-        _ = advanceTailJob(frameCount: 1)
-    }
-
     private mutating func advanceTailJob(
-        frameCount: Int
-    ) -> TailAdvanceResult {
+        frameCount: Int,
+        timing: inout EQRenderWorkTiming
+    ) -> Bool {
         guard jobActive else {
-            return TailAdvanceResult()
+            return false
         }
 
         jobWorkNumerator += PreparedConvolutionKernel.tailPartitionCount * frameCount
@@ -289,53 +253,40 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
 
         if jobNextPartition == PreparedConvolutionKernel.tailPartitionCount {
             finishTailJob()
-            let completionFrame = absoluteFrame + Int64(frameCount)
-            let slackFrames = jobDueFrame - completionFrame
-            return TailAdvanceResult(
-                didWork: true,
-                completion: TailCompletion(
-                    slackFrames: max(Int(slackFrames), 0),
-                    missedDeadline: slackFrames < 0
-                )
-            )
+            let slackFrames = jobDueFrame - (absoluteFrame + Int64(frameCount))
+            timing.merge(
+                EQRenderWorkTiming(
+                    tailCompletionObservations: 1,
+                    minimumTailCompletionSlackFrames: max(Int(slackFrames), 0),
+                    tailDeadlineMisses: slackFrames < 0 ? 1 : 0
+                ))
+            return true
         }
-        return TailAdvanceResult(didWork: didWork)
+        return didWork
     }
 
     private mutating func beginTailJob() {
         precondition(!jobActive)
-        for pair in 0..<(PreparedConvolutionKernel.tailPartitionFrames / 2) {
-            scratch.fftInputEven[pair] = tailInputBlock[pair * 2]
-            scratch.fftInputOdd[pair] = tailInputBlock[pair * 2 + 1]
-        }
-        let zeroPairStart = PreparedConvolutionKernel.tailPartitionFrames / 2
-        for pair in zeroPairStart..<PreparedConvolutionKernel.packedBinCount {
-            scratch.fftInputEven[pair] = 0
-            scratch.fftInputOdd[pair] = 0
-        }
         tailInputCount = 0
-
-        kernel.transform.forward(
-            even: UnsafeBufferPointer(scratch.fftInputEven),
-            odd: UnsafeBufferPointer(scratch.fftInputOdd),
-            outputReal: scratch.fftOutputReal,
-            outputImaginary: scratch.fftOutputImaginary
-        )
         inputSpectrumWriteIndex =
             (inputSpectrumWriteIndex + 1)
             % PreparedConvolutionKernel.tailPartitionCount
         let destinationStart =
             inputSpectrumWriteIndex
             * PreparedConvolutionKernel.packedBinCount
-        for bin in 0..<PreparedConvolutionKernel.packedBinCount {
-            scratch.inputSpectrumReal[destinationStart + bin] = scratch.fftOutputReal[bin] * 0.5
-            scratch.inputSpectrumImaginary[destinationStart + bin] = scratch.fftOutputImaginary[bin] * 0.5
+        tailInputBlock.span.withUnsafeBufferPointer { source in
+            kernel.transform.forwardHalfPadded(
+                source: source,
+                even: scratch.fftInputEven, odd: scratch.fftInputOdd,
+                tempReal: scratch.fftOutputReal, tempImaginary: scratch.fftOutputImaginary,
+                destinationReal: scratch.inputSpectrumReal, destinationImaginary: scratch.inputSpectrumImaginary,
+                destinationStart: destinationStart
+            )
         }
 
         scratch.accumulatorReal.update(repeating: 0)
         scratch.accumulatorImaginary.update(repeating: 0)
         jobActive = true
-        jobInputSpectrumIndex = inputSpectrumWriteIndex
         jobNextPartition = 0
         jobWorkNumerator = 0
         jobDueFrame = absoluteFrame + Int64(PreparedConvolutionKernel.tailPartitionFrames)
@@ -343,7 +294,7 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
 
     private mutating func accumulateTailPartition(_ partition: Int) {
         let partitionCount = PreparedConvolutionKernel.tailPartitionCount
-        let spectrumIndex = (jobInputSpectrumIndex - partition + partitionCount) % partitionCount
+        let spectrumIndex = (inputSpectrumWriteIndex - partition + partitionCount) % partitionCount
         let inputStart = spectrumIndex * PreparedConvolutionKernel.packedBinCount
         let kernelStart = partition * PreparedConvolutionKernel.packedBinCount
 
@@ -405,36 +356,6 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
     }
 }
 
-private struct TailAdvanceResult {
-    var didWork = false
-    var completion: TailCompletion?
-}
-
-private struct TailCompletion {
-    var slackFrames: Int
-    var missedDeadline: Bool
-}
-
-private extension EQRenderWorkTiming {
-    mutating func mergeTailCompletion(_ completion: TailCompletion?) {
-        guard let completion else {
-            return
-        }
-        if tailCompletionObservations == 0 {
-            minimumTailCompletionSlackFrames = completion.slackFrames
-        } else {
-            minimumTailCompletionSlackFrames = min(
-                minimumTailCompletionSlackFrames,
-                completion.slackFrames
-            )
-        }
-        tailCompletionObservations &+= 1
-        if completion.missedDeadline {
-            tailDeadlineMisses &+= 1
-        }
-    }
-}
-
 // Accelerate permits concurrent execution of shared setups, but not creation or destruction
 // while any sharing setup executes. Both setups are created before publication and stay owned
 // together through each call. Their owner must be reclaimed outside the render callback.
@@ -466,16 +387,33 @@ private final class RealFloatDFTSetup: @unchecked Sendable {
         vDSP_DFT_DestroySetup(inverseSetup)
     }
 
-    func forward(
-        even: UnsafeBufferPointer<Float>,
-        odd: UnsafeBufferPointer<Float>,
-        outputReal: UnsafeMutableBufferPointer<Float>,
-        outputImaginary: UnsafeMutableBufferPointer<Float>
+    func forwardHalfPadded(
+        source: UnsafeBufferPointer<Float>,
+        even: UnsafeMutableBufferPointer<Float>,
+        odd: UnsafeMutableBufferPointer<Float>,
+        tempReal: UnsafeMutableBufferPointer<Float>,
+        tempImaginary: UnsafeMutableBufferPointer<Float>,
+        destinationReal: UnsafeMutableBufferPointer<Float>,
+        destinationImaginary: UnsafeMutableBufferPointer<Float>,
+        destinationStart: Int
     ) {
+        let activePairs = PreparedConvolutionKernel.tailPartitionFrames / 2
+        for pair in 0..<activePairs {
+            even[pair] = source[pair * 2]
+            odd[pair] = source[pair * 2 + 1]
+        }
+        for pair in activePairs..<PreparedConvolutionKernel.packedBinCount {
+            even[pair] = 0
+            odd[pair] = 0
+        }
         vDSP_DFT_Execute(
             forwardSetup, even.baseAddress!, odd.baseAddress!,
-            outputReal.baseAddress!, outputImaginary.baseAddress!
+            tempReal.baseAddress!, tempImaginary.baseAddress!
         )
+        for bin in 0..<PreparedConvolutionKernel.packedBinCount {
+            destinationReal[destinationStart + bin] = tempReal[bin] * 0.5
+            destinationImaginary[destinationStart + bin] = tempImaginary[bin] * 0.5
+        }
     }
 
     func inverse(

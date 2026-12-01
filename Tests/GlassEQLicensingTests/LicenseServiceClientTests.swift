@@ -1,27 +1,30 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import GlassEQLicensing
 
 @Suite(.serialized)
-struct LicenseServiceClientTests {
+struct LicenseServiceClientTests: Sendable {
+    private let client = LicenseServiceClient(session: LicenseTestURLProtocol.makeSession())
+
     private let installationID = UUID(uuidString: "4E70638A-3AB2-4D21-A4AB-0B2525F80D42")!
     private let idempotencyKey = UUID(uuidString: "2B1BC1BA-407A-49F2-AD2E-A260A56BCF23")!
 
-    @Test
-    func activationSendsTheDocumentedRequestAndParsesTheResponse() async throws {
-        let session = LicenseTestURLProtocol.makeSession()
-        defer { LicenseTestURLProtocol.reset() }
-        LicenseTestURLProtocol.enqueue(
-            .json(
-                status: 201,
-                body: #"{"activation_token":"gea_abc","entitlement":"e.y.j"}"#
-            ))
+    private func refresh() async throws -> String {
+        try await client.refresh(activationToken: "gea_secret", installationID: installationID)
+    }
 
-        let response = try await LicenseServiceClient(session: session).activate(
-            licenseKey: "  GEQ1-ABCD-EFGH  ",
-            installationID: installationID,
-            idempotencyKey: idempotencyKey
-        )
+    @Test(arguments: [
+        (201, "  GEQ1-ABCD-EFGH  ", "GEQ1-ABCD-EFGH"),
+        (200, "GEQ1-ABCD", "GEQ1-ABCD"),
+    ])
+    func activationSendsTheDocumentedRequestAndAcceptsNewAndReplayedResponses(
+        status: Int, licenseKey: String, expectedKey: String
+    ) async throws {
+        LicenseTestURLProtocol.enqueue(
+            .json(status: status, body: #"{"activation_token":"gea_abc","entitlement":"e.y.j"}"#))
+        let response = try await client.activate(
+            licenseKey: licenseKey, installationID: installationID, idempotencyKey: idempotencyKey)
 
         #expect(response == ActivationResponse(activationToken: "gea_abc", entitlement: "e.y.j"))
         let request = try #require(LicenseTestURLProtocol.requests.first)
@@ -32,33 +35,11 @@ struct LicenseServiceClientTests {
         #expect(request.headers["Idempotency-Key"] == idempotencyKey.uuidString)
         #expect(request.headers["Authorization"] == nil)
         let body = try JSONDecoder().decode([String: String].self, from: request.body)
-        #expect(body == ["license_key": "GEQ1-ABCD-EFGH", "installation_id": installationID.uuidString])
-    }
-
-    @Test
-    func activationAcceptsAReplayedTwoHundred() async throws {
-        let session = LicenseTestURLProtocol.makeSession()
-        defer { LicenseTestURLProtocol.reset() }
-        LicenseTestURLProtocol.enqueue(
-            .json(
-                status: 200,
-                body: #"{"activation_token":"gea_abc","entitlement":"e.y.j"}"#
-            ))
-
-        let response = try await LicenseServiceClient(session: session).activate(
-            licenseKey: "GEQ1-ABCD",
-            installationID: installationID,
-            idempotencyKey: idempotencyKey
-        )
-
-        #expect(response.activationToken == "gea_abc")
+        #expect(body == ["license_key": expectedKey, "installation_id": installationID.uuidString])
     }
 
     @Test
     func invalidLicenseKeysNeverReachTheNetwork() async throws {
-        let session = LicenseTestURLProtocol.makeSession()
-        defer { LicenseTestURLProtocol.reset() }
-        let client = LicenseServiceClient(session: session)
         let tooLong = String(repeating: "A", count: LicenseServiceClient.maximumLicenseKeyBytes + 1)
 
         await #expect(throws: LicenseServiceError.invalidLicenseKey) {
@@ -73,14 +54,9 @@ struct LicenseServiceClientTests {
 
     @Test
     func refreshSendsTheBearerTokenOnlyInTheHeader() async throws {
-        let session = LicenseTestURLProtocol.makeSession()
-        defer { LicenseTestURLProtocol.reset() }
         LicenseTestURLProtocol.enqueue(.json(status: 200, body: #"{"entitlement":"e.y.j"}"#))
 
-        let entitlement = try await LicenseServiceClient(session: session).refresh(
-            activationToken: "gea_secret",
-            installationID: installationID
-        )
+        let entitlement = try await refresh()
 
         #expect(entitlement == "e.y.j")
         let request = try #require(LicenseTestURLProtocol.requests.first)
@@ -94,11 +70,9 @@ struct LicenseServiceClientTests {
 
     @Test
     func deactivationExpectsNoContent() async throws {
-        let session = LicenseTestURLProtocol.makeSession()
-        defer { LicenseTestURLProtocol.reset() }
         LicenseTestURLProtocol.enqueue(.init(status: 204, headers: [:], body: Data()))
 
-        try await LicenseServiceClient(session: session).deactivateCurrent(activationToken: "gea_secret")
+        try await client.deactivateCurrent(activationToken: "gea_secret")
 
         let request = try #require(LicenseTestURLProtocol.requests.first)
         #expect(request.url == URL(string: "https://license.glasseq.app/v1/activations/current"))
@@ -123,8 +97,6 @@ struct LicenseServiceClientTests {
         expected: LicenseServiceErrorCode,
         retryable: Bool
     ) async throws {
-        let session = LicenseTestURLProtocol.makeSession()
-        defer { LicenseTestURLProtocol.reset() }
         LicenseTestURLProtocol.enqueue(
             .json(
                 status: 403,
@@ -138,58 +110,30 @@ struct LicenseServiceClientTests {
                 retryAfterSeconds: nil
             )
         ) {
-            try await LicenseServiceClient(session: session).refresh(
-                activationToken: "gea_secret",
-                installationID: installationID
-            )
+            try await refresh()
         }
     }
 
-    @Test(arguments: [("120", 120), ("0", 1), ("999999", 3_600), ("soon", nil)])
-    func rateLimitingClampsRetryAfter(header: String, expected: Int?) async throws {
-        let session = LicenseTestURLProtocol.makeSession()
-        defer { LicenseTestURLProtocol.reset() }
+    @Test(arguments: [
+        (429, "Retry-After", "120", "rate_limited", LicenseServiceErrorCode.rateLimited, 120 as Int?),
+        (429, "Retry-After", "0", "rate_limited", .rateLimited, 1),
+        (429, "Retry-After", "999999", "rate_limited", .rateLimited, 3_600),
+        (429, "Retry-After", "soon", "rate_limited", .rateLimited, nil),
+        (503, "retry-after", "120", "temporarily_unavailable", .temporarilyUnavailable, 120),
+    ])
+    func rateLimitingClampsAndMatchesRetryAfterCaseInsensitively(
+        status: Int, headerName: String, headerValue: String, rawCode: String,
+        code: LicenseServiceErrorCode, expected: Int?
+    ) async throws {
         LicenseTestURLProtocol.enqueue(
             .init(
-                status: 429,
-                headers: ["Retry-After": header, "Content-Type": "application/json"],
-                body: Data(#"{"error":{"code":"rate_limited","message":"","retryable":true}}"#.utf8)
+                status: status,
+                headers: [headerName: headerValue, "Content-Type": "application/json"],
+                body: Data(#"{"error":{"code":"\#(rawCode)","message":"","retryable":true}}"#.utf8)
             ))
 
-        await #expect(
-            throws: LicenseServiceError.service(
-                code: .rateLimited,
-                retryAfterSeconds: expected
-            )
-        ) {
-            try await LicenseServiceClient(session: session).refresh(
-                activationToken: "gea_secret",
-                installationID: installationID
-            )
-        }
-    }
-
-    @Test
-    func retryAfterLookupIsCaseInsensitive() async throws {
-        let session = LicenseTestURLProtocol.makeSession()
-        defer { LicenseTestURLProtocol.reset() }
-        LicenseTestURLProtocol.enqueue(
-            .init(
-                status: 503,
-                headers: ["retry-after": "120", "content-type": "application/json"],
-                body: Data(#"{"error":{"code":"temporarily_unavailable","message":"","retryable":true}}"#.utf8)
-            ))
-
-        await #expect(
-            throws: LicenseServiceError.service(
-                code: .temporarilyUnavailable,
-                retryAfterSeconds: 120
-            )
-        ) {
-            try await LicenseServiceClient(session: session).refresh(
-                activationToken: "gea_secret",
-                installationID: installationID
-            )
+        await #expect(throws: LicenseServiceError.service(code: code, retryAfterSeconds: expected)) {
+            try await refresh()
         }
     }
 
@@ -202,64 +146,40 @@ struct LicenseServiceClientTests {
         (.badServerResponse, .transport(.other)),
     ])
     func transportFailuresAreClassified(code: URLError.Code, expected: LicenseServiceError) async throws {
-        let session = LicenseTestURLProtocol.makeSession()
-        defer { LicenseTestURLProtocol.reset() }
         LicenseTestURLProtocol.enqueueFailure(URLError(code))
 
         await #expect(throws: expected) {
-            try await LicenseServiceClient(session: session).refresh(
-                activationToken: "gea_secret",
-                installationID: installationID
-            )
+            try await refresh()
         }
     }
 
     @Test
     func oversizedAndUnparseableBodiesAreMalformed() async throws {
-        let session = LicenseTestURLProtocol.makeSession()
-        defer { LicenseTestURLProtocol.reset() }
-        let client = LicenseServiceClient(session: session)
         let oversized = Data(repeating: 0x61, count: LicenseServiceClient.maximumResponseBytes + 1)
 
-        LicenseTestURLProtocol.enqueue(.init(status: 200, headers: [:], body: oversized))
-        await #expect(throws: LicenseServiceError.malformedResponse) {
-            try await client.refresh(activationToken: "gea_secret", installationID: installationID)
-        }
-
-        LicenseTestURLProtocol.enqueue(.init(status: 200, headers: [:], body: oversized, chunked: true))
-        await #expect(throws: LicenseServiceError.malformedResponse) {
-            try await client.refresh(activationToken: "gea_secret", installationID: installationID)
-        }
-
-        LicenseTestURLProtocol.enqueue(.json(status: 200, body: "not json"))
-        await #expect(throws: LicenseServiceError.malformedResponse) {
-            try await client.refresh(activationToken: "gea_secret", installationID: installationID)
-        }
-
-        LicenseTestURLProtocol.enqueue(.json(status: 200, body: #"{"entitlement":""}"#))
-        await #expect(throws: LicenseServiceError.malformedResponse) {
-            try await client.refresh(activationToken: "gea_secret", installationID: installationID)
+        let responses: [LicenseTestResponse] = [
+            .init(status: 200, headers: [:], body: oversized),
+            .init(status: 200, headers: [:], body: oversized, chunked: true),
+            .json(status: 200, body: "not json"),
+            .json(status: 200, body: #"{"entitlement":""}"#),
+        ]
+        for (index, response) in responses.enumerated() {
+            LicenseTestURLProtocol.enqueue(response)
+            await #expect(throws: LicenseServiceError.malformedResponse, "Response \(index)") { try await refresh() }
         }
     }
 
     @Test
     func unexpectedStatusesWithoutAnEnvelopeAreReported() async throws {
-        let session = LicenseTestURLProtocol.makeSession()
-        defer { LicenseTestURLProtocol.reset() }
         LicenseTestURLProtocol.enqueue(.init(status: 502, headers: [:], body: Data("bad gateway".utf8)))
 
         await #expect(throws: LicenseServiceError.unexpectedStatus(502)) {
-            try await LicenseServiceClient(session: session).refresh(
-                activationToken: "gea_secret",
-                installationID: installationID
-            )
+            try await refresh()
         }
     }
 
     @Test
     func redirectsAreRefusedWithoutASecondRequest() async throws {
-        let session = LicenseTestURLProtocol.makeSession()
-        defer { LicenseTestURLProtocol.reset() }
         LicenseTestURLProtocol.enqueue(
             .init(
                 status: 302,
@@ -269,10 +189,7 @@ struct LicenseServiceClientTests {
         LicenseTestURLProtocol.enqueue(.json(status: 200, body: #"{"entitlement":"e.y.j"}"#))
 
         await #expect(throws: LicenseServiceError.redirected) {
-            try await LicenseServiceClient(session: session).refresh(
-                activationToken: "gea_secret",
-                installationID: installationID
-            )
+            try await refresh()
         }
         #expect(LicenseTestURLProtocol.requests.count == 1)
     }
@@ -303,20 +220,19 @@ struct LicenseTestRecordedRequest: Sendable {
 }
 
 final class LicenseTestURLProtocol: URLProtocol, @unchecked Sendable {
-    private enum Outcome {
+    private enum Outcome: Sendable {
         case response(LicenseTestResponse)
         case failure(URLError)
     }
 
-    private final class Storage: @unchecked Sendable {
-        let lock = NSLock()
+    private struct Storage: Sendable {
         var queue: [Outcome] = []
         var recorded: [LicenseTestRecordedRequest] = []
     }
 
-    private static let storage = Storage()
+    private static let storage = Mutex(Storage())
 
-    static var requests: [LicenseTestRecordedRequest] { storage.lock.withLock { storage.recorded } }
+    static var requests: [LicenseTestRecordedRequest] { storage.withLock { $0.recorded } }
 
     static func makeSession() -> URLSession {
         reset()
@@ -326,15 +242,15 @@ final class LicenseTestURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     static func enqueue(_ response: LicenseTestResponse) {
-        storage.lock.withLock { storage.queue.append(.response(response)) }
+        storage.withLock { $0.queue.append(.response(response)) }
     }
 
     static func enqueueFailure(_ error: URLError) {
-        storage.lock.withLock { storage.queue.append(.failure(error)) }
+        storage.withLock { $0.queue.append(.failure(error)) }
     }
 
     static func reset() {
-        storage.lock.withLock {
+        storage.withLock { storage in
             storage.queue.removeAll()
             storage.recorded.removeAll()
         }
@@ -344,8 +260,7 @@ final class LicenseTestURLProtocol: URLProtocol, @unchecked Sendable {
     override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        let storage = Self.storage
-        let outcome = storage.lock.withLock { () -> Outcome? in
+        let outcome = Self.storage.withLock { storage -> Outcome? in
             storage.recorded.append(
                 LicenseTestRecordedRequest(
                     url: request.url,

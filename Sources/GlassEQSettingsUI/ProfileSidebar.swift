@@ -20,7 +20,7 @@ struct ProfileSidebar: View {
                     .tag(profile.id)
                     .contextMenu {
                         Button(localized("Duplicate Saved Profile")) {
-                            controller.duplicateProfile(profile.id)
+                            controller.perform(.duplicateProfile(profile.id))
                         }
                         .disabled(isReadOnly)
                         Button(localized("Use for This Output")) {
@@ -60,7 +60,7 @@ struct ProfileSidebar: View {
                 Spacer()
 
                 Button {
-                    controller.duplicateProfile(selectedProfileID)
+                    controller.perform(.duplicateProfile(selectedProfileID))
                 } label: {
                     IconButtonLabel(systemImage: "plus.square.on.square")
                 }

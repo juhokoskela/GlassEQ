@@ -1,19 +1,5 @@
-@_spi(GlassEQSettingsUI) import GlassEQCore
+import GlassEQCore
 import SwiftUI
-
-extension EQFilter {
-    var quantizedGainDB: Double {
-        get { gainDB }
-        set { gainDB = quantized(newValue, step: 0.1) }
-    }
-}
-
-extension EQMagnitudePoint {
-    var quantizedGainDB: Double {
-        get { gainDB }
-        set { gainDB = quantized(newValue, step: 0.1) }
-    }
-}
 
 struct MagnitudeCurveEditor: View {
     @Binding var points: [EQMagnitudePoint]
@@ -32,7 +18,7 @@ struct MagnitudeCurveEditor: View {
                                     range: ProfilePersistence.frequencyRange,
                                     display: point.frequency.frequencyLabel
                                 )
-                                Slider(value: $point.quantizedGainDB, in: -24...12)
+                                Slider(value: $point.gainDB[quantizedTo: 0.1], in: -24...12)
                                     .accessibilityLabel(Text(localized("Gain at \(point.frequency.frequencyLabel)")))
                                     .accessibilityValue(Text(point.gainDB.dbLabel))
                                 EditableValueText(
@@ -134,7 +120,7 @@ private struct GraphicFilterRow: View {
             Text(filter.frequency.frequencyLabel)
                 .font(.caption.monospacedDigit())
                 .frame(width: 64, alignment: .trailing)
-            Slider(value: $filter.quantizedGainDB, in: -12...12)
+            Slider(value: $filter.gainDB[quantizedTo: 0.1], in: -12...12)
                 .accessibilityLabel(Text(localized("Gain at \(filter.frequency.frequencyLabel)")))
                 .accessibilityValue(Text(filter.gainDB.dbLabel))
                 .accessibilityHint(Text(localized("Adjusts this graphic EQ band")))
@@ -180,7 +166,7 @@ struct ParametricFilterEditor: View {
                     }
                     .width(min: 48, ideal: 58)
                     TableColumn(localized("Q")) { filter in
-                        Text(localizedDecimal(filter.q, minimumFractionDigits: 2, maximumFractionDigits: 2))
+                        Text(localizedDecimal(filter.q, fractionDigits: 2))
                     }
                     .width(min: 30, ideal: 36)
                 }
@@ -229,24 +215,12 @@ struct ParametricFilterEditor: View {
     }
 
     private var effectiveSelectedFilterID: UUID? {
-        if let selectedFilterID,
-            filters.contains(where: { $0.id == selectedFilterID })
-        {
-            return selectedFilterID
-        }
-        return filters.first?.id
+        selectedFilterIndex.map { filters[$0].id }
     }
 
     private var selectedFilterIndex: Int? {
-        guard let id = effectiveSelectedFilterID else {
-            return nil
-        }
-        return filters.firstIndex(where: { $0.id == id })
+        filters.firstIndex { $0.id == selectedFilterID } ?? filters.indices.first
     }
-}
-
-private extension FilterKind {
-    var usesGain: Bool { self != .highPass && self != .lowPass }
 }
 
 struct ParametricFilterInspector: View {

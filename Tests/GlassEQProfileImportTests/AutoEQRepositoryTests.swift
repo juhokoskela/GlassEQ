@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import GlassEQProfileImport
 
@@ -100,177 +101,81 @@ struct AutoEQRepositoryTests {
 
     @Test
     func autoEQProfileDownloadAcceptsTheExactByteLimit() async throws {
-        let entry = autoEQNetworkTestEntry(named: "At Limit")
-        let url = try AutoEQRepositoryClient.profileURL(for: entry, kind: .responseCurve)
         let body = Data(repeating: 0x78, count: 32)
-        AutoEQTestURLProtocol.register(statusCode: 200, body: body, for: url)
-        defer { AutoEQTestURLProtocol.unregister(url) }
-        let session = autoEQTestSession()
-        defer { session.invalidateAndCancel() }
-        let client = AutoEQRepositoryClient(
-            session: session,
-            maximumProfileBytes: body.count
-        )
-
-        let text = try await client.profileText(for: entry, kind: .responseCurve)
-
+        let text = try await downloadProfile(
+            named: "At Limit", kind: .responseCurve, maximumBytes: 32, response: .init(body: body))
         #expect(text == String(repeating: "x", count: body.count))
     }
 
-    @Test
-    func autoEQProfileDownloadRejectsTheFirstByteBeyondTheLimit() async throws {
-        let entry = autoEQNetworkTestEntry(named: "Too Large")
-        let url = try AutoEQRepositoryClient.profileURL(for: entry, kind: .parametric)
-        AutoEQTestURLProtocol.register(
-            statusCode: 200,
-            body: Data(repeating: 0x78, count: 33),
-            for: url
-        )
-        defer { AutoEQTestURLProtocol.unregister(url) }
-        let session = autoEQTestSession()
-        defer { session.invalidateAndCancel() }
-        let client = AutoEQRepositoryClient(
-            session: session,
-            maximumProfileBytes: 32
-        )
-
+    @Test(arguments: [true, false])
+    func autoEQProfileDownloadRejectsTheFirstByteBeyondTheLimit(includesContentLength: Bool) async throws {
+        let response = AutoEQTestURLResponse(
+            body: Data(repeating: 0x78, count: 33), includesContentLength: includesContentLength,
+            chunkSize: includesContentLength ? nil : 8)
         await #expect(throws: AutoEQRepositoryError.profileTooLarge) {
-            try await client.profileText(for: entry, kind: .parametric)
-        }
-    }
-
-    @Test
-    func autoEQProfileDownloadBoundsResponsesWithoutAContentLength() async throws {
-        let entry = autoEQNetworkTestEntry(named: "Unknown Length")
-        let url = try AutoEQRepositoryClient.profileURL(for: entry, kind: .parametric)
-        AutoEQTestURLProtocol.register(
-            statusCode: 200,
-            body: Data(repeating: 0x78, count: 33),
-            includesContentLength: false,
-            chunkSize: 8,
-            for: url
-        )
-        defer { AutoEQTestURLProtocol.unregister(url) }
-        let session = autoEQTestSession()
-        defer { session.invalidateAndCancel() }
-        let client = AutoEQRepositoryClient(
-            session: session,
-            maximumProfileBytes: 32
-        )
-
-        await #expect(throws: AutoEQRepositoryError.profileTooLarge) {
-            try await client.profileText(for: entry, kind: .parametric)
+            try await downloadProfile(
+                named: includesContentLength ? "Too Large" : "Unknown Length", kind: .parametric, maximumBytes: 32,
+                response: response)
         }
     }
 
     @Test
     func autoEQCatalogueDownloadUsesItsOwnSizeError() async {
-        let url = URL(
-            string: "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/README.md"
-        )!
-        AutoEQTestURLProtocol.register(
-            statusCode: 200,
-            body: Data(repeating: 0x78, count: 9),
-            for: url
-        )
-        defer { AutoEQTestURLProtocol.unregister(url) }
-        let session = autoEQTestSession()
-        defer { session.invalidateAndCancel() }
-        let client = AutoEQRepositoryClient(
-            session: session,
-            maximumCatalogueBytes: 8
-        )
-
+        let url = URL(string: "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/README.md")!
+        let response = AutoEQTestURLResponse(body: Data(repeating: 0x78, count: 9))
         await #expect(throws: AutoEQRepositoryError.catalogueTooLarge) {
-            try await client.catalogue()
+            try await response.serve(at: url) { session in
+                try await AutoEQRepositoryClient(session: session, maximumCatalogueBytes: 8).catalogue()
+            }
         }
     }
 
     @Test
     func autoEQDownloadRejectsAnUnsuccessfulHTTPResponse() async throws {
-        let entry = autoEQNetworkTestEntry(named: "Unavailable")
-        let url = try AutoEQRepositoryClient.profileURL(for: entry, kind: .responseCurve)
-        AutoEQTestURLProtocol.register(statusCode: 503, body: Data(), for: url)
-        defer { AutoEQTestURLProtocol.unregister(url) }
-        let session = autoEQTestSession()
-        defer { session.invalidateAndCancel() }
-        let client = AutoEQRepositoryClient(session: session)
-
         await #expect(throws: AutoEQRepositoryError.invalidResponse) {
-            try await client.profileText(for: entry, kind: .responseCurve)
+            try await downloadProfile(
+                named: "Unavailable", kind: .responseCurve, response: .init(statusCode: 503, body: Data()))
+        }
+    }
+
+    private func downloadProfile(
+        named name: String, kind: AutoEQProfileKind,
+        maximumBytes: Int = AutoEQRepositoryClient.defaultMaximumProfileBytes,
+        response: AutoEQTestURLResponse
+    ) async throws -> String {
+        let entry = AutoEQCatalogueEntry(
+            name: name,
+            encodedResultPath: "test/\(name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)!)",
+            source: "test", form: nil)
+        let url = try AutoEQRepositoryClient.profileURL(for: entry, kind: kind)
+        return try await response.serve(at: url) { session in
+            try await AutoEQRepositoryClient(session: session, maximumProfileBytes: maximumBytes).profileText(
+                for: entry, kind: kind)
         }
     }
 }
 
-private func autoEQNetworkTestEntry(named name: String) -> AutoEQCatalogueEntry {
-    AutoEQCatalogueEntry(
-        name: name,
-        encodedResultPath: "test/\(name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)!)",
-        source: "test",
-        form: nil
-    )
-}
-
-private func autoEQTestSession() -> URLSession {
-    let configuration = URLSessionConfiguration.ephemeral
-    configuration.protocolClasses = [AutoEQTestURLProtocol.self]
-    return URLSession(configuration: configuration)
-}
-
 private struct AutoEQTestURLResponse: Sendable {
-    let statusCode: Int
+    var statusCode = 200
     let body: Data
-    let includesContentLength: Bool
-    let chunkSize: Int?
-}
+    var includesContentLength = true
+    var chunkSize: Int?
 
-private final class AutoEQTestURLResponseStore: @unchecked Sendable {
-    private let lock = NSLock()
-    private var responses: [URL: AutoEQTestURLResponse] = [:]
-
-    func register(_ response: AutoEQTestURLResponse, for url: URL) {
-        lock.lock()
-        responses[url] = response
-        lock.unlock()
-    }
-
-    func unregister(_ url: URL) {
-        lock.lock()
-        responses[url] = nil
-        lock.unlock()
-    }
-
-    func response(for url: URL) -> AutoEQTestURLResponse? {
-        lock.lock()
-        defer { lock.unlock() }
-        return responses[url]
+    func serve<Value>(at url: URL, perform: (URLSession) async throws -> Value) async rethrows -> Value {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AutoEQTestURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        AutoEQTestURLProtocol.responses.withLock { $0[url] = self }
+        defer {
+            session.invalidateAndCancel()
+            AutoEQTestURLProtocol.responses.withLock { $0[url] = nil }
+        }
+        return try await perform(session)
     }
 }
 
 private final class AutoEQTestURLProtocol: URLProtocol, @unchecked Sendable {
-    private static let responseStore = AutoEQTestURLResponseStore()
-
-    static func register(
-        statusCode: Int,
-        body: Data,
-        includesContentLength: Bool = true,
-        chunkSize: Int? = nil,
-        for url: URL
-    ) {
-        responseStore.register(
-            AutoEQTestURLResponse(
-                statusCode: statusCode,
-                body: body,
-                includesContentLength: includesContentLength,
-                chunkSize: chunkSize
-            ),
-            for: url
-        )
-    }
-
-    static func unregister(_ url: URL) {
-        responseStore.unregister(url)
-    }
+    static let responses = Mutex<[URL: AutoEQTestURLResponse]>([:])
 
     override static func canInit(with request: URLRequest) -> Bool {
         true
@@ -282,7 +187,7 @@ private final class AutoEQTestURLProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         guard let url = request.url,
-            let stub = Self.responseStore.response(for: url),
+            let stub = Self.responses.withLock({ $0[url] }),
             let response = HTTPURLResponse(
                 url: url,
                 statusCode: stub.statusCode,

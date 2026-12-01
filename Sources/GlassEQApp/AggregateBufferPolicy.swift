@@ -27,20 +27,12 @@ final class AggregateBufferPolicyStore {
         var failureCount: Int
         var cleanSessionCount: Int
 
-        init(
-            route: AggregateAudioRouteFingerprint,
-            mode: SettingsAggregateBufferMode,
-            automaticFrameSize: UInt32,
-            failureWindowStartedAt: Date? = nil,
-            failureCount: Int = 0,
-            cleanSessionCount: Int = 0
-        ) {
+        init(route: AggregateAudioRouteFingerprint) {
             self.route = route
-            self.mode = mode
-            self.automaticFrameSize = automaticFrameSize
-            self.failureWindowStartedAt = failureWindowStartedAt
-            self.failureCount = failureCount
-            self.cleanSessionCount = cleanSessionCount
+            mode = .automatic
+            automaticFrameSize = 16
+            failureCount = 0
+            cleanSessionCount = 0
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -54,22 +46,12 @@ final class AggregateBufferPolicyStore {
 
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            route = try container.decode(
-                AggregateAudioRouteFingerprint.self,
-                forKey: .route
-            )
+            route = try container.decode(AggregateAudioRouteFingerprint.self, forKey: .route)
             mode = try container.decode(SettingsAggregateBufferMode.self, forKey: .mode)
             automaticFrameSize = try container.decode(UInt32.self, forKey: .automaticFrameSize)
-            failureWindowStartedAt = try container.decodeIfPresent(
-                Date.self,
-                forKey: .failureWindowStartedAt
-            )
+            failureWindowStartedAt = try container.decodeIfPresent(Date.self, forKey: .failureWindowStartedAt)
             failureCount = try container.decodeIfPresent(Int.self, forKey: .failureCount) ?? 0
-            cleanSessionCount =
-                try container.decodeIfPresent(
-                    Int.self,
-                    forKey: .cleanSessionCount
-                ) ?? 0
+            cleanSessionCount = try container.decodeIfPresent(Int.self, forKey: .cleanSessionCount) ?? 0
         }
     }
 
@@ -125,36 +107,31 @@ final class AggregateBufferPolicyStore {
         for route: AggregateAudioRouteFingerprint,
         isBluetooth: Bool = false
     ) -> AggregateBufferSelection {
-        let record = record(for: route)
+        selection(for: route, record: records.first { $0.route == route }, isBluetooth: isBluetooth)
+    }
+
+    private func selection(
+        for route: AggregateAudioRouteFingerprint, record: Record?, isBluetooth: Bool = false
+    ) -> AggregateBufferSelection {
         let mode = libraryModes.map { $0[route] ?? .automatic } ?? record?.mode ?? .automatic
         let automaticFrameSize = max(
-            Self.validatedAutomaticFrameSize(record?.automaticFrameSize ?? 16),
+            record?.automaticFrameSize ?? 16,
             Self.defaultFrameSize(isBluetooth: isBluetooth)
         )
-        let frameSize: UInt32 =
-            switch mode {
-            case .automatic:
-                automaticFrameSize
-            case .frames16:
-                16
-            case .frames32:
-                32
-            case .frames64:
-                64
-            case .frames128:
-                128
-            }
         return AggregateBufferSelection(
             mode: mode,
-            frameSize: frameSize,
+            frameSize: mode.fixedFrameSize ?? automaticFrameSize,
             automaticFrameSize: automaticFrameSize
         )
     }
 
     func selectionSnapshot() -> [AggregateAudioRouteFingerprint: AggregateBufferSelection] {
         var snapshot: [AggregateAudioRouteFingerprint: AggregateBufferSelection] = [:]
-        for route in Set(records.map(\.route) + (libraryChoices ?? []).map(\.route)) {
-            snapshot[route] = selection(for: route)
+        for record in records where snapshot[record.route] == nil {
+            snapshot[record.route] = selection(for: record.route, record: record)
+        }
+        for choice in libraryChoices ?? [] where snapshot[choice.route] == nil {
+            snapshot[choice.route] = selection(for: choice.route, record: nil)
         }
         return snapshot
     }
@@ -209,7 +186,7 @@ final class AggregateBufferPolicyStore {
             record.failureWindowStartedAt = nil
             record.failureCount = 0
             guard
-                let nextFrameSize = Self.nextAutomaticFrameSize(
+                let nextFrameSize = Self.nextFrameSize(
                     after: max(record.automaticFrameSize, Self.defaultFrameSize(isBluetooth: isBluetooth))
                 )
             else {
@@ -264,10 +241,6 @@ final class AggregateBufferPolicyStore {
         }
     }
 
-    private func record(for route: AggregateAudioRouteFingerprint) -> Record? {
-        records.first { $0.route == route }
-    }
-
     private func update(
         route: AggregateAudioRouteFingerprint,
         _ update: (inout Record) -> Void
@@ -275,56 +248,29 @@ final class AggregateBufferPolicyStore {
         guard route.isValid else {
             return
         }
-        let index: Int
-        let inserted: Bool
-        if let existingIndex = records.firstIndex(where: { $0.route == route }) {
-            index = existingIndex
-            inserted = false
-        } else {
-            guard records.count < Self.maximumRecordCount else {
-                throw PersistenceError.tooManyRecords
-            }
-            records.append(
-                Record(
-                    route: route,
-                    mode: .automatic,
-                    automaticFrameSize: 16
-                ))
-            index = records.index(before: records.endIndex)
-            inserted = true
-        }
+        let index = records.firstIndex { $0.route == route }
+        let previous = index.map { records[$0] } ?? Record(route: route)
+        var record = previous
+        update(&record)
+        guard record != previous else { return }
 
-        let previous = records[index]
-        update(&records[index])
-        guard records[index] != previous else {
-            return
+        var updated = records
+        if let index {
+            updated[index] = record
+        } else {
+            guard records.count < Self.maximumRecordCount else { throw PersistenceError.tooManyRecords }
+            updated.append(record)
         }
-        do {
-            try write()
-        } catch {
-            if inserted {
-                records.remove(at: index)
-            } else {
-                records[index] = previous
-            }
-            throw error
-        }
+        try write(updated)
+        records = updated
     }
 
-    private func write() throws {
-        guard records.count <= Self.maximumRecordCount else {
-            throw PersistenceError.tooManyRecords
-        }
+    private func write(_ records: [Record]) throws {
         let document = Document(
             schemaVersion: Document.schemaVersion,
             records: records.sorted {
-                if $0.route.outputDeviceUID != $1.route.outputDeviceUID {
-                    return $0.route.outputDeviceUID < $1.route.outputDeviceUID
-                }
-                if $0.route.nativeOutputStreamIndex != $1.route.nativeOutputStreamIndex {
-                    return $0.route.nativeOutputStreamIndex < $1.route.nativeOutputStreamIndex
-                }
-                return $0.route.nominalSampleRate < $1.route.nominalSampleRate
+                ($0.route.outputDeviceUID, $0.route.nativeOutputStreamIndex, $0.route.nominalSampleRate)
+                    < ($1.route.outputDeviceUID, $1.route.nativeOutputStreamIndex, $1.route.nominalSampleRate)
             }
         )
         let encoder = JSONEncoder()
@@ -341,9 +287,14 @@ final class AggregateBufferPolicyStore {
     }
 
     private static func load(from url: URL) -> [Record] {
-        guard let data = try? readBoundedData(from: url),
+        guard
+            let data = try? Data(
+                contentsOf: url, maximumBytes: maximumStoreBytes,
+                tooLarge: { _ in
+                    PersistenceError.storeTooLarge
+                }),
             let document = try? JSONDecoder().decode(Document.self, from: data),
-            [1, Document.schemaVersion].contains(document.schemaVersion),
+            document.schemaVersion == Document.schemaVersion,
             document.records.count <= maximumRecordCount
         else {
             return []
@@ -355,11 +306,6 @@ final class AggregateBufferPolicyStore {
                 return nil
             }
             var record = record
-            if document.schemaVersion == 1 {
-                // Schema 1 raised a route after one event, so its learned rung cannot satisfy
-                // the new two-event policy. Preserve explicit fixed modes but relearn Automatic.
-                record.automaticFrameSize = 16
-            }
             record.failureCount = min(max(record.failureCount, 0), 1)
             record.cleanSessionCount = min(
                 max(record.cleanSessionCount, 0),
@@ -369,54 +315,15 @@ final class AggregateBufferPolicyStore {
         }
     }
 
-    private static func readBoundedData(from url: URL) throws -> Data {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var data = Data()
-        while data.count <= maximumStoreBytes {
-            let remaining = maximumStoreBytes + 1 - data.count
-            guard let chunk = try handle.read(upToCount: remaining), !chunk.isEmpty else {
-                break
-            }
-            data.append(chunk)
-        }
-        guard data.count <= maximumStoreBytes else {
-            throw PersistenceError.storeTooLarge
-        }
-        return data
-    }
-
     nonisolated static func defaultFrameSize(isBluetooth: Bool) -> UInt32 {
         isBluetooth ? 64 : 16
     }
 
-    private static func validatedAutomaticFrameSize(_ frameSize: UInt32) -> UInt32 {
-        [16, 32, 64, 128].contains(frameSize) ? frameSize : 16
-    }
-
-    private static func nextAutomaticFrameSize(after frameSize: UInt32) -> UInt32? {
-        switch frameSize {
-        case ..<32:
-            32
-        case 32..<64:
-            64
-        case 64..<128:
-            128
-        default:
-            nil
-        }
+    nonisolated static func nextFrameSize(after frameSize: UInt32) -> UInt32? {
+        [32, 64, 128].first { $0 > frameSize }
     }
 
     private static func previousAutomaticFrameSize(before frameSize: UInt32) -> UInt32? {
-        switch frameSize {
-        case 128...:
-            64
-        case 64..<128:
-            32
-        case 32..<64:
-            16
-        default:
-            nil
-        }
+        [64, 32, 16].first { $0 < frameSize }
     }
 }

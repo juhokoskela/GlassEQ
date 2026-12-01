@@ -6,38 +6,25 @@ struct ImportedImpulseResponseSummary: View {
     @Binding var imported: ImportedImpulseResponse
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(localized("Impulse response"), systemImage: "waveform")
-                    .font(.headline)
-                Spacer()
-                if case .stereo = imported.channels {
-                    Button(localized("Swap L/R")) {
-                        imported.swapStereoChannels()
-                    }
-                }
-            }
-            switch imported.channels {
-            case .mono(let channel):
-                LabeledContent(localized("Length"), value: localized("\(channel.frameCount) taps"))
+        ImportedSourceCard(
+            title: localized("Impulse response"), symbol: "waveform",
+            note: localized(
+                "GlassEQ will convolve audio with these samples directly; it will not reconstruct or normalize the file."
+            ),
+            swapChannels: imported.channels.count == 2 ? { imported.swapStereoChannels() } : nil
+        ) {
+            if imported.channels.count == 2 {
+                LabeledContent(localized("Left"), value: description(of: imported.channels[0]))
+                LabeledContent(localized("Right"), value: description(of: imported.channels[1]))
+            } else {
+                LabeledContent(localized("Length"), value: localized("\(imported.channels[0].frameCount) taps"))
                 LabeledContent(localized("Channels"), value: localized("Mono"))
-            case let .stereo(left, right):
-                LabeledContent(localized("Left"), value: description(of: left))
-                LabeledContent(localized("Right"), value: description(of: right))
             }
             LabeledContent(
                 localized("Sample rate"),
                 value: ImportedImpulseResponse.sampleRateLabel(imported.sampleRate)
             )
-            Text(
-                localized(
-                    "GlassEQ will convolve audio with these samples directly; it will not reconstruct or normalize the file."
-                )
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
-        .importedSourceCard()
     }
 
     private func description(of channel: ImportedImpulseResponse.Channel) -> String {
@@ -49,38 +36,40 @@ struct ImportedStereoTextPairSummary: View {
     @Binding var imported: ImportedStereoTextPair
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(localized("Separate left and right settings"), systemImage: "slider.horizontal.3")
-                    .font(.headline)
-                Spacer()
-                Button(localized("Swap L/R")) {
-                    imported.swapChannels()
-                }
-            }
+        ImportedSourceCard(
+            title: localized("Separate left and right settings"), symbol: "slider.horizontal.3",
+            note: localized(
+                "GlassEQ parsed each file independently and will keep its filters and preamp on the assigned channel."
+            ),
+            swapChannels: { imported.swapChannels() }
+        ) {
             LabeledContent(localized("Left"), value: imported.leftFilename)
             LabeledContent(localized("Right"), value: imported.rightFilename)
             LabeledContent(localized("Profile type"), value: imported.profile.mode.importPairTitle)
-            Text(
-                localized(
-                    "GlassEQ parsed each file independently and will keep its filters and preamp on the assigned channel."
-                )
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
-        .importedSourceCard()
     }
 }
 
-private extension View {
-    func importedSourceCard() -> some View {
-        padding(16)
-            .frame(maxWidth: .infinity, minHeight: 230, alignment: .topLeading)
-            .background(
-                Color(nsColor: .controlBackgroundColor).opacity(0.7),
-                in: .rect(cornerRadius: 10)
-            )
+private struct ImportedSourceCard<Content: View>: View {
+    let title: String
+    let symbol: String
+    let note: String
+    let swapChannels: (() -> Void)?
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(title, systemImage: symbol).font(.headline)
+                Spacer()
+                if let swapChannels { Button(localized("Swap L/R"), action: swapChannels) }
+            }
+            content
+            Text(note).font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, minHeight: 230, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.7), in: .rect(cornerRadius: 10))
     }
 }
 

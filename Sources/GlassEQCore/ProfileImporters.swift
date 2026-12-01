@@ -122,10 +122,73 @@ public enum ProfileImportError: Error, Equatable, Sendable, LocalizedError {
 
 public enum EQProfileTextImporter {
     private enum ImportChannel {
-        case linked
-        case leftAndRight
-        case left
-        case right
+        case linked, leftAndRight, left, right
+
+        init(selectors: ArraySlice<String>, line: Int) throws {
+            let tokens = selectors.flatMap { $0.split(separator: ",").map { $0.uppercased() } }
+            if tokens == ["ALL"] {
+                self = .linked
+                return
+            }
+            var left = false
+            var right = false
+            for token in tokens {
+                switch token {
+                case "L", "LEFT", "1": left = true
+                case "R", "RIGHT", "2": right = true
+                default:
+                    throw ProfileImportError.unsupportedEqualizerAPOChannel(
+                        line: line, selectors: selectors.joined(separator: " "))
+                }
+            }
+            guard left || right else {
+                throw ProfileImportError.unsupportedEqualizerAPOChannel(line: line, selectors: nil)
+            }
+            self = left && right ? .leftAndRight : (left ? .left : .right)
+        }
+    }
+
+    private struct Channels {
+        var linked = EQChannelSettings(preampDB: 0, filters: [])
+        var left = EQChannelSettings(preampDB: 0, filters: [])
+        var right = EQChannelSettings(preampDB: 0, filters: [])
+
+        mutating func update(
+            _ selection: ImportChannel,
+            _ body: (inout EQChannelSettings, String) throws -> Void
+        ) rethrows {
+            if selection == .linked { try body(&linked, "linked") }
+            if selection != .right { try body(&left, "left") }
+            if selection != .left { try body(&right, "right") }
+        }
+
+        func profile(name: String) throws -> EQProfile {
+            var left = left
+            var right = right
+            let mode: EQMode
+            if case .magnitudeCurve(let curve) = left.convolution ?? right.convolution {
+                mode = .convolution
+                if left.convolution == nil || right.convolution == nil {
+                    let points = curve.points.map { EQMagnitudePoint(frequency: $0.frequency, gainDB: 0) }
+                    let identity = EQConvolutionSource.magnitudeCurve(MagnitudeCurveSource(points: points))
+                    left.convolution = left.convolution ?? identity
+                    right.convolution = right.convolution ?? identity
+                }
+            } else {
+                guard !left.filters.isEmpty || !right.filters.isEmpty || left.preampDB != 0 || right.preampDB != 0
+                else {
+                    throw ProfileImportError.noSupportedFilters
+                }
+                let leftMode = inferredMode(filters: left.filters)
+                mode = leftMode == inferredMode(filters: right.filters) ? leftMode : .parametric
+            }
+            var profile = EQProfile(name: name, mode: mode, filters: [])
+            profile.channelMode = linked == left && linked == right ? .linked : .stereo
+            profile[channel: .linked] = linked
+            profile[channel: .left] = left
+            profile[channel: .right] = right
+            return profile
+        }
     }
 
     public static func importAutoEQ(
@@ -134,565 +197,105 @@ public enum EQProfileTextImporter {
         limits: ProfileImportLimits = .default
     ) throws -> EQProfile {
         try validateInput(text, limits: limits)
-
         let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        var graphicEQLine: Int?
-        var filterLine: Int?
-        for (offset, rawLine) in lines.enumerated() {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, !line.hasPrefix("#") else {
-                continue
-            }
-            if line.lowercased().hasPrefix("graphiceq") {
-                graphicEQLine = graphicEQLine ?? offset + 1
-            }
-            let tokens =
-                line
-                .replacingOccurrences(of: ":", with: " ")
-                .split(whereSeparator: \.isWhitespace)
-            if tokens.first?.lowercased() == "filter",
-                !tokens.contains(where: { $0.lowercased() == "off" })
+        let isGraphic = try isGraphicEQ(lines)
+        var channels = Channels()
+        var selection = ImportChannel.linked
+        var filterCount = 0
+        for (index, raw) in lines.enumerated() {
+            let lineNumber = index + 1
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            let fields = tokens(in: line)
+            let command = fields.first
+            if command?.caseInsensitiveCompare("Channel") == .orderedSame {
+                selection = try ImportChannel(selectors: fields.dropFirst(), line: lineNumber)
+            } else if isGraphic
+                ? line.lowercased().hasPrefix("preamp") : command?.caseInsensitiveCompare("Preamp") == .orderedSame
             {
-                filterLine = filterLine ?? offset + 1
-            }
-        }
-
-        if let graphicEQLine, let filterLine {
-            throw ProfileImportError.mixedEqualizerAPOFormats(
-                graphicEQLine: graphicEQLine,
-                filterLine: filterLine
-            )
-        }
-
-        if graphicEQLine != nil {
-            return try importGraphicEQ(
-                text,
-                profileName: profileName,
-                limits: limits
-            )
-        }
-
-        var filters: [EQFilter] = []
-        var leftFilters: [EQFilter] = []
-        var rightFilters: [EQFilter] = []
-        var preampDB = 0.0
-        var leftPreampDB = 0.0
-        var rightPreampDB = 0.0
-        var importedFilterCount = 0
-        var currentChannel = ImportChannel.linked
-
-        for (offset, rawLine) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated()
-        {
-            let lineNumber = offset + 1
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, !line.hasPrefix("#") else {
-                continue
-            }
-
-            let tokens =
-                line
-                .replacingOccurrences(of: ":", with: " ")
-                .split(whereSeparator: \.isWhitespace)
-                .map(String.init)
-
-            if tokens.first?.caseInsensitiveCompare("Channel") == .orderedSame {
-                currentChannel = try importChannel(
-                    from: tokens.dropFirst(),
-                    line: lineNumber
-                )
-                continue
-            }
-
-            if tokens.first?.caseInsensitiveCompare("Preamp") == .orderedSame,
-                let value = try requiredValue(after: "Preamp", in: tokens, field: "preamp", line: lineNumber)
-            {
+                let value = try preamp(in: fields, line: lineNumber)
                 try validate(value, in: limits.preampRange, field: "preamp", line: lineNumber)
-                try addPreamp(
-                    value,
-                    to: currentChannel,
-                    preampDB: &preampDB,
-                    leftPreampDB: &leftPreampDB,
-                    rightPreampDB: &rightPreampDB,
-                    limits: limits,
-                    line: lineNumber
-                )
-                continue
+                try channels.update(selection) { channel, name in
+                    channel.preampDB += value
+                    let field = name == "linked" ? "preamp" : "\(name) preamp"
+                    try validate(channel.preampDB, in: limits.preampRange, field: field, line: lineNumber)
+                }
+            } else if isGraphic, line.lowercased().hasPrefix("graphiceq"), let colon = line.firstIndex(of: ":") {
+                let points = try magnitudePoints(
+                    in: line[line.index(after: colon)...], line: lineNumber, limits: limits)
+                try channels.update(selection) { channel, name in
+                    guard channel.convolution == nil else {
+                        throw ProfileImportError.multipleEqualizerAPOGraphicEQ(
+                            line: lineNumber, channel: name == "linked" ? "left" : name)
+                    }
+                    channel.convolution = .magnitudeCurve(MagnitudeCurveSource(points: points))
+                }
+            } else if !isGraphic, command?.caseInsensitiveCompare("Filter") == .orderedSame,
+                let filter = try parseFilter(fields, format: .equalizerAPO, line: lineNumber, limits: limits)
+            {
+                try channels.update(selection) { channel, name in
+                    try append(
+                        filter, to: &channel.filters, channelName: name, line: lineNumber,
+                        limits: limits, totalFilterCount: filterCount)
+                }
+                filterCount += 1
             }
-
-            guard tokens.first?.caseInsensitiveCompare("Filter") == .orderedSame else {
-                continue
-            }
-
-            let isEnabled = !tokens.contains { $0.caseInsensitiveCompare("OFF") == .orderedSame }
-            guard isEnabled else {
-                continue
-            }
-            let kindToken = value(afterAnyOf: ["ON", "OFF"], in: tokens)
-            guard let kindToken,
-                let kind = parseEqualizerAPOKind(kindToken)
-            else {
-                throw ProfileImportError.unsupportedEqualizerAPOFilter(
-                    line: lineNumber,
-                    kind: kindToken
-                )
-            }
-            if let parameters = unsupportedFilterParameters(
-                in: tokens,
-                kindToken: kindToken
-            ) {
-                throw ProfileImportError.unsupportedFilterParameters(
-                    line: lineNumber,
-                    format: "EqualizerAPO",
-                    parameters: parameters
-                )
-            }
-
-            guard
-                let frequency = try requiredValue(
-                    afterAnyOf: ["Fc", "F"], in: tokens, field: "frequency", line: lineNumber)
-            else {
-                throw ProfileImportError.missingNumber(line: lineNumber, field: "frequency")
-            }
-            try validate(frequency, in: limits.frequencyRange, field: "frequency", line: lineNumber)
-
-            let gain = try optionalValue(after: "Gain", in: tokens, field: "gain", line: lineNumber) ?? 0
-            try validate(gain, in: limits.gainRange, field: "gain", line: lineNumber)
-
-            let q = try optionalValue(after: "Q", in: tokens, field: "Q", line: lineNumber) ?? 0.707_106_781_18
-            try validate(q, in: limits.qRange, field: "Q", line: lineNumber)
-
-            try appendEqualizerAPOFilter(
-                EQFilter(kind: kind, frequency: frequency, gainDB: gain, q: q),
-                to: currentChannel,
-                filters: &filters,
-                leftFilters: &leftFilters,
-                rightFilters: &rightFilters,
-                importedFilterCount: &importedFilterCount,
-                line: lineNumber,
-                limits: limits
-            )
         }
-
-        let hasImportedEffect =
-            !leftFilters.isEmpty
-            || !rightFilters.isEmpty
-            || leftPreampDB != 0
-            || rightPreampDB != 0
-        guard hasImportedEffect else {
+        if isGraphic, channels.left.convolution == nil, channels.right.convolution == nil {
             throw ProfileImportError.noSupportedFilters
         }
-
-        if preampDB == leftPreampDB,
-            preampDB == rightPreampDB,
-            filters == leftFilters,
-            filters == rightFilters
-        {
-            return EQProfile(
-                name: profileName,
-                mode: inferredMode(filters: leftFilters),
-                preampDB: leftPreampDB,
-                filters: leftFilters
-            )
-        }
-
-        return EQProfile(
-            name: profileName,
-            mode: inferredMode(leftFilters: leftFilters, rightFilters: rightFilters),
-            channelMode: .stereo,
-            preampDB: preampDB,
-            filters: filters,
-            leftPreampDB: leftPreampDB,
-            leftFilters: leftFilters,
-            rightPreampDB: rightPreampDB,
-            rightFilters: rightFilters
-        )
+        return try channels.profile(name: profileName)
     }
 
-    private static func importGraphicEQ(
-        _ text: String,
-        profileName: String,
-        limits: ProfileImportLimits
-    ) throws -> EQProfile {
-        var preampDB = 0.0
-        var leftPreampDB = 0.0
-        var rightPreampDB = 0.0
-        var points: [EQMagnitudePoint]?
-        var leftPoints: [EQMagnitudePoint]?
-        var rightPoints: [EQMagnitudePoint]?
-        var currentChannel = ImportChannel.linked
-
-        for (offset, rawLine) in text.split(
-            omittingEmptySubsequences: false,
-            whereSeparator: \.isNewline
-        ).enumerated() {
-            let lineNumber = offset + 1
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, !line.hasPrefix("#") else {
-                continue
-            }
-
-            let tokens =
-                line
-                .replacingOccurrences(of: ":", with: " ")
-                .split(whereSeparator: \.isWhitespace)
-                .map(String.init)
-
-            if tokens.first?.caseInsensitiveCompare("Channel") == .orderedSame {
-                currentChannel = try importChannel(
-                    from: tokens.dropFirst(),
-                    line: lineNumber
-                )
-                continue
-            }
-
-            if line.lowercased().hasPrefix("preamp") {
-                guard
-                    let value = try requiredValue(
-                        after: "Preamp",
-                        in: tokens,
-                        field: "preamp",
-                        line: lineNumber
-                    )
-                else {
-                    throw ProfileImportError.missingNumber(
-                        line: lineNumber,
-                        field: "preamp"
-                    )
+    private static func isGraphicEQ(_ lines: [Substring]) throws -> Bool {
+        var graphicLine: Int?
+        var filterLine: Int?
+        for (index, raw) in lines.enumerated() {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            if line.lowercased().hasPrefix("graphiceq") {
+                graphicLine = graphicLine ?? index + 1
+            } else {
+                let fields = tokens(in: line)
+                if fields.first?.lowercased() == "filter", !fields.contains(where: { $0.lowercased() == "off" }) {
+                    filterLine = filterLine ?? index + 1
                 }
-                try validate(
-                    value,
-                    in: limits.preampRange,
-                    field: "preamp",
-                    line: lineNumber
-                )
-                try addPreamp(
-                    value,
-                    to: currentChannel,
-                    preampDB: &preampDB,
-                    leftPreampDB: &leftPreampDB,
-                    rightPreampDB: &rightPreampDB,
-                    limits: limits,
-                    line: lineNumber
-                )
-                continue
             }
-
-            guard line.lowercased().hasPrefix("graphiceq"),
-                let colon = line.firstIndex(of: ":")
-            else {
-                continue
-            }
-            let declarations = line[line.index(after: colon)...].split(separator: ";")
-            var parsedPoints: [EQMagnitudePoint] = []
-            var parsedFrequencies = Set<Double>()
-            for declaration in declarations {
-                let tokens = declaration.split(whereSeparator: \.isWhitespace).map(String.init)
-                guard tokens.count == 2 else {
-                    throw ProfileImportError.missingNumber(
-                        line: lineNumber,
-                        field: "GraphicEQ frequency/gain pair"
-                    )
-                }
-                let frequency = try parseNumber(tokens[0], field: "frequency", line: lineNumber)
-                let gain = try parseNumber(tokens[1], field: "gain", line: lineNumber)
-                try validate(
-                    frequency,
-                    in: limits.frequencyRange,
-                    field: "frequency",
-                    line: lineNumber
-                )
-                try validate(gain, in: limits.gainRange, field: "gain", line: lineNumber)
-                try appendMagnitudePoint(
-                    EQMagnitudePoint(frequency: frequency, gainDB: gain),
-                    to: &parsedPoints,
-                    frequencies: &parsedFrequencies,
-                    line: lineNumber,
-                    limits: limits
-                )
-            }
-            guard parsedPoints.count >= 2 else {
-                throw ProfileImportError.insufficientMagnitudePoints(
-                    line: lineNumber,
-                    count: parsedPoints.count,
-                    minimum: 2
-                )
-            }
-            parsedPoints.sort { $0.frequency < $1.frequency }
-            try assignGraphicEQ(
-                parsedPoints,
-                to: currentChannel,
-                points: &points,
-                leftPoints: &leftPoints,
-                rightPoints: &rightPoints,
-                line: lineNumber
-            )
+        }
+        if let graphicLine, let filterLine {
+            throw ProfileImportError.mixedEqualizerAPOFormats(graphicEQLine: graphicLine, filterLine: filterLine)
         }
 
-        guard let importedPoints = leftPoints ?? rightPoints,
-            importedPoints.count >= 2
-        else {
-            throw ProfileImportError.noSupportedFilters
-        }
-        let identityPoints = importedPoints.map {
-            EQMagnitudePoint(frequency: $0.frequency, gainDB: 0)
-        }
-        let resolvedLeftPoints = leftPoints ?? identityPoints
-        let resolvedRightPoints = rightPoints ?? identityPoints
-
-        if let points,
-            preampDB == leftPreampDB,
-            preampDB == rightPreampDB,
-            points == resolvedLeftPoints,
-            points == resolvedRightPoints
-        {
-            return EQProfile(
-                name: profileName,
-                mode: .convolution,
-                preampDB: leftPreampDB,
-                filters: [],
-                convolution: .magnitudeCurve(MagnitudeCurveSource(points: points))
-            )
-        }
-
-        return EQProfile(
-            name: profileName,
-            mode: .convolution,
-            channelMode: .stereo,
-            preampDB: preampDB,
-            filters: [],
-            leftPreampDB: leftPreampDB,
-            leftFilters: [],
-            rightPreampDB: rightPreampDB,
-            rightFilters: [],
-            convolution: points.map {
-                .magnitudeCurve(MagnitudeCurveSource(points: $0))
-            },
-            leftConvolution: .magnitudeCurve(MagnitudeCurveSource(points: resolvedLeftPoints)),
-            rightConvolution: .magnitudeCurve(MagnitudeCurveSource(points: resolvedRightPoints))
-        )
+        return graphicLine != nil
     }
 
-    private static func importChannel(
-        from rawSelectors: ArraySlice<String>,
-        line: Int
-    ) throws -> ImportChannel {
-        let selectors = rawSelectors.flatMap { token in
-            token.split(separator: ",").map { $0.uppercased() }
-        }
-        let description =
-            rawSelectors.isEmpty
-            ? nil
-            : rawSelectors.joined(separator: " ")
-        guard !selectors.isEmpty else {
-            throw ProfileImportError.unsupportedEqualizerAPOChannel(
-                line: line,
-                selectors: nil
-            )
-        }
-        if selectors == ["ALL"] {
-            return .linked
-        }
-
-        var includesLeft = false
-        var includesRight = false
-        for selector in selectors {
-            switch selector {
-            case "L", "LEFT", "1":
-                includesLeft = true
-            case "R", "RIGHT", "2":
-                includesRight = true
-            default:
-                throw ProfileImportError.unsupportedEqualizerAPOChannel(
-                    line: line,
-                    selectors: description
-                )
+    private static func magnitudePoints(in declarations: Substring, line: Int, limits: ProfileImportLimits) throws
+        -> [EQMagnitudePoint]
+    {
+        var points: [EQMagnitudePoint] = []
+        var frequencies = Set<Double>()
+        for pair in declarations.split(separator: ";") {
+            let fields = pair.split(whereSeparator: \.isWhitespace)
+            guard fields.count == 2 else {
+                throw ProfileImportError.missingNumber(line: line, field: "GraphicEQ frequency/gain pair")
             }
+            let frequency = try parseNumber(String(fields[0]), field: "frequency", line: line)
+            let gain = try parseNumber(String(fields[1]), field: "gain", line: line)
+            try validate(frequency, in: limits.frequencyRange, field: "frequency", line: line)
+            try validate(gain, in: limits.gainRange, field: "gain", line: line)
+            guard frequencies.insert(frequency).inserted else {
+                throw ProfileImportError.duplicateMagnitudeFrequency(line: line, frequency: frequency)
+            }
+            guard points.count < limits.maxMagnitudePoints else {
+                throw ProfileImportError.tooManyMagnitudePoints(
+                    line: line, count: points.count + 1, maximum: limits.maxMagnitudePoints)
+            }
+            points.append(EQMagnitudePoint(frequency: frequency, gainDB: gain))
         }
-        switch (includesLeft, includesRight) {
-        case (true, true):
-            return .leftAndRight
-        case (true, false):
-            return .left
-        case (false, true):
-            return .right
-        case (false, false):
-            throw ProfileImportError.unsupportedEqualizerAPOChannel(
-                line: line,
-                selectors: description
-            )
+        guard points.count >= 2 else {
+            throw ProfileImportError.insufficientMagnitudePoints(line: line, count: points.count, minimum: 2)
         }
-    }
-
-    private static func addPreamp(
-        _ value: Double,
-        to channel: ImportChannel,
-        preampDB: inout Double,
-        leftPreampDB: inout Double,
-        rightPreampDB: inout Double,
-        limits: ProfileImportLimits,
-        line: Int
-    ) throws {
-        switch channel {
-        case .linked:
-            let nextPreamp = preampDB + value
-            let nextLeft = leftPreampDB + value
-            let nextRight = rightPreampDB + value
-            try validate(nextPreamp, in: limits.preampRange, field: "preamp", line: line)
-            try validate(nextLeft, in: limits.preampRange, field: "left preamp", line: line)
-            try validate(nextRight, in: limits.preampRange, field: "right preamp", line: line)
-            preampDB = nextPreamp
-            leftPreampDB = nextLeft
-            rightPreampDB = nextRight
-        case .leftAndRight:
-            let nextLeft = leftPreampDB + value
-            let nextRight = rightPreampDB + value
-            try validate(nextLeft, in: limits.preampRange, field: "left preamp", line: line)
-            try validate(nextRight, in: limits.preampRange, field: "right preamp", line: line)
-            leftPreampDB = nextLeft
-            rightPreampDB = nextRight
-        case .left:
-            let nextLeft = leftPreampDB + value
-            try validate(nextLeft, in: limits.preampRange, field: "left preamp", line: line)
-            leftPreampDB = nextLeft
-        case .right:
-            let nextRight = rightPreampDB + value
-            try validate(nextRight, in: limits.preampRange, field: "right preamp", line: line)
-            rightPreampDB = nextRight
-        }
-    }
-
-    private static func appendEqualizerAPOFilter(
-        _ filter: EQFilter,
-        to channel: ImportChannel,
-        filters: inout [EQFilter],
-        leftFilters: inout [EQFilter],
-        rightFilters: inout [EQFilter],
-        importedFilterCount: inout Int,
-        line: Int,
-        limits: ProfileImportLimits
-    ) throws {
-        switch channel {
-        case .linked:
-            try append(
-                filter,
-                to: &filters,
-                channelName: "linked",
-                line: line,
-                limits: limits,
-                totalFilterCount: importedFilterCount
-            )
-            try append(
-                filter,
-                to: &leftFilters,
-                channelName: "left",
-                line: line,
-                limits: limits,
-                totalFilterCount: importedFilterCount
-            )
-            try append(
-                filter,
-                to: &rightFilters,
-                channelName: "right",
-                line: line,
-                limits: limits,
-                totalFilterCount: importedFilterCount
-            )
-        case .leftAndRight:
-            try append(
-                filter,
-                to: &leftFilters,
-                channelName: "left",
-                line: line,
-                limits: limits,
-                totalFilterCount: importedFilterCount
-            )
-            try append(
-                filter,
-                to: &rightFilters,
-                channelName: "right",
-                line: line,
-                limits: limits,
-                totalFilterCount: importedFilterCount
-            )
-        case .left:
-            try append(
-                filter,
-                to: &leftFilters,
-                channelName: "left",
-                line: line,
-                limits: limits,
-                totalFilterCount: importedFilterCount
-            )
-        case .right:
-            try append(
-                filter,
-                to: &rightFilters,
-                channelName: "right",
-                line: line,
-                limits: limits,
-                totalFilterCount: importedFilterCount
-            )
-        }
-        importedFilterCount += 1
-    }
-
-    private static func assignGraphicEQ(
-        _ newPoints: [EQMagnitudePoint],
-        to channel: ImportChannel,
-        points: inout [EQMagnitudePoint]?,
-        leftPoints: inout [EQMagnitudePoint]?,
-        rightPoints: inout [EQMagnitudePoint]?,
-        line: Int
-    ) throws {
-        switch channel {
-        case .linked:
-            if leftPoints != nil {
-                throw ProfileImportError.multipleEqualizerAPOGraphicEQ(
-                    line: line,
-                    channel: "left"
-                )
-            }
-            if rightPoints != nil {
-                throw ProfileImportError.multipleEqualizerAPOGraphicEQ(
-                    line: line,
-                    channel: "right"
-                )
-            }
-            points = newPoints
-            leftPoints = newPoints
-            rightPoints = newPoints
-        case .leftAndRight:
-            if leftPoints != nil {
-                throw ProfileImportError.multipleEqualizerAPOGraphicEQ(
-                    line: line,
-                    channel: "left"
-                )
-            }
-            if rightPoints != nil {
-                throw ProfileImportError.multipleEqualizerAPOGraphicEQ(
-                    line: line,
-                    channel: "right"
-                )
-            }
-            leftPoints = newPoints
-            rightPoints = newPoints
-        case .left:
-            guard leftPoints == nil else {
-                throw ProfileImportError.multipleEqualizerAPOGraphicEQ(
-                    line: line,
-                    channel: "left"
-                )
-            }
-            leftPoints = newPoints
-        case .right:
-            guard rightPoints == nil else {
-                throw ProfileImportError.multipleEqualizerAPOGraphicEQ(
-                    line: line,
-                    channel: "right"
-                )
-            }
-            rightPoints = newPoints
-        }
+        return points.sorted { $0.frequency < $1.frequency }
     }
 
     public static func importREW(
@@ -701,94 +304,74 @@ public enum EQProfileTextImporter {
         limits: ProfileImportLimits = .default
     ) throws -> EQProfile {
         try validateInput(text, limits: limits)
-
         var filters: [EQFilter] = []
-
-        for (offset, rawLine) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated()
-        {
-            let lineNumber = offset + 1
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty, !line.hasPrefix("*") else {
-                continue
-            }
-
-            let tokens =
-                line
-                .replacingOccurrences(of: ":", with: " ")
-                .split(whereSeparator: \.isWhitespace)
-                .map(String.init)
-
-            guard tokens.first?.caseInsensitiveCompare("Filter") == .orderedSame else {
-                continue
-            }
-
-            guard tokens.count > 1,
-                Int(tokens[1]) != nil
-            else {
-                continue
-            }
-
-            let enabled = !tokens.contains {
-                $0.caseInsensitiveCompare("None") == .orderedSame
-                    || $0.caseInsensitiveCompare("OFF") == .orderedSame
-            }
-            guard enabled else {
-                continue
-            }
-
-            let kindToken = value(afterAnyOf: ["ON"], in: tokens)
-            guard let kindToken,
-                let kind = parseREWKind(kindToken)
-            else {
-                throw ProfileImportError.unsupportedREWFilter(
-                    line: lineNumber,
-                    kind: kindToken
-                )
-            }
-            if let parameters = unsupportedFilterParameters(
-                in: tokens,
-                kindToken: kindToken
-            ) {
-                throw ProfileImportError.unsupportedFilterParameters(
-                    line: lineNumber,
-                    format: "REW",
-                    parameters: parameters
-                )
-            }
-
-            guard
-                let frequency = try requiredValue(
-                    afterAnyOf: ["Fc", "F"], in: tokens, field: "frequency", line: lineNumber)
-                    ?? firstNumberFollowingFrequencyUnit(in: tokens, line: lineNumber)
-            else {
-                throw ProfileImportError.missingNumber(line: lineNumber, field: "frequency")
-            }
-            try validate(frequency, in: limits.frequencyRange, field: "frequency", line: lineNumber)
-
-            let gain = try value(beforeUnit: "dB", in: tokens, field: "gain", line: lineNumber) ?? 0
-            try validate(gain, in: limits.gainRange, field: "gain", line: lineNumber)
-
-            let q = try optionalValue(after: "Q", in: tokens, field: "Q", line: lineNumber) ?? 0.707_106_781_18
-            try validate(q, in: limits.qRange, field: "Q", line: lineNumber)
-
+        for (index, raw) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
+            let fields = tokens(in: String(raw))
+            guard fields.first?.caseInsensitiveCompare("Filter") == .orderedSame, fields.count > 1,
+                Int(fields[1]) != nil,
+                let filter = try parseFilter(fields, format: .rew, line: index + 1, limits: limits)
+            else { continue }
             try append(
-                EQFilter(kind: kind, frequency: frequency, gainDB: gain, q: q),
-                to: &filters,
-                channelName: "linked",
-                line: lineNumber,
-                limits: limits,
-                totalFilterCount: filters.count
-            )
+                filter, to: &filters, channelName: "linked", line: index + 1,
+                limits: limits, totalFilterCount: filters.count)
         }
-
-        guard !filters.isEmpty else {
-            throw ProfileImportError.noSupportedFilters
-        }
-
+        guard !filters.isEmpty else { throw ProfileImportError.noSupportedFilters }
         return EQProfile(name: profileName, mode: inferredMode(filters: filters), filters: filters)
     }
 
-    private static func parseEqualizerAPOKind(_ token: String) -> FilterKind? {
+    private enum FilterFormat: String {
+        case equalizerAPO = "EqualizerAPO"
+        case rew = "REW"
+    }
+
+    private static func tokens(in line: String) -> [String] {
+        line.replacingOccurrences(of: ":", with: " ").split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    private static func parseFilter(
+        _ tokens: [String], format: FilterFormat, line: Int, limits: ProfileImportLimits
+    ) throws -> EQFilter? {
+        if tokens.contains(where: {
+            $0.caseInsensitiveCompare("OFF") == .orderedSame
+                || (format == .rew && $0.caseInsensitiveCompare("None") == .orderedSame)
+        }) {
+            return nil
+        }
+        let kindToken = tokens.firstIndex(where: { $0.caseInsensitiveCompare("ON") == .orderedSame }).flatMap {
+            tokens.dropFirst($0 + 1).first
+        }
+        guard let kindToken, let kind = filterKind(kindToken, format: format)
+        else {
+            switch format {
+            case .rew: throw ProfileImportError.unsupportedREWFilter(line: line, kind: kindToken)
+            case .equalizerAPO: throw ProfileImportError.unsupportedEqualizerAPOFilter(line: line, kind: kindToken)
+            }
+        }
+        if let parameters = unsupportedFilterParameters(in: tokens, kindToken: kindToken) {
+            throw ProfileImportError.unsupportedFilterParameters(
+                line: line, format: format.rawValue, parameters: parameters)
+        }
+        let fc =
+            try optionalValue(after: "Fc", in: tokens, field: "frequency", line: line)
+            ?? optionalValue(after: "F", in: tokens, field: "frequency", line: line)
+        guard
+            let frequency = try fc
+                ?? (format == .rew ? value(beforeUnit: "Hz", in: tokens, field: "frequency", line: line) : nil)
+        else { throw ProfileImportError.missingNumber(line: line, field: "frequency") }
+        try validate(frequency, in: limits.frequencyRange, field: "frequency", line: line)
+        let gain: Double
+        switch format {
+        case .rew: gain = try value(beforeUnit: "dB", in: tokens, field: "gain", line: line) ?? 0
+        case .equalizerAPO: gain = try optionalValue(after: "Gain", in: tokens, field: "gain", line: line) ?? 0
+        }
+        try validate(gain, in: limits.gainRange, field: "gain", line: line)
+        let q = try optionalValue(after: "Q", in: tokens, field: "Q", line: line) ?? 0.707_106_781_18
+        try validate(q, in: limits.qRange, field: "Q", line: line)
+        return EQFilter(kind: kind, frequency: frequency, gainDB: gain, q: q)
+    }
+
+    private static func filterKind(_ token: String, format: FilterFormat) -> FilterKind? {
+        if format == .rew, token.caseInsensitiveCompare("Modal") == .orderedSame { return .peak }
         switch token.uppercased() {
         case "PK", "PEQ":
             return .peak
@@ -803,13 +386,6 @@ public enum EQProfileTextImporter {
         default:
             return nil
         }
-    }
-
-    private static func parseREWKind(_ token: String) -> FilterKind? {
-        if token.caseInsensitiveCompare("Modal") == .orderedSame {
-            return .peak
-        }
-        return parseEqualizerAPOKind(token)
     }
 
     private static func unsupportedFilterParameters(
@@ -851,35 +427,12 @@ public enum EQProfileTextImporter {
         return try parseNumber(tokens[index + 1], field: field, line: line)
     }
 
-    private static func requiredValue(after label: String, in tokens: [String], field: String, line: Int) throws
-        -> Double?
-    {
-        if let value = try optionalValue(after: label, in: tokens, field: field, line: line) {
-            return value
+    private static func preamp(in tokens: [String], line: Int) throws -> Double {
+        if let value = try optionalValue(after: "Preamp", in: tokens, field: "preamp", line: line) { return value }
+        for token in tokens.dropFirst() {
+            if let value = try parseNumberIfPresent(token, field: "preamp", line: line) { return value }
         }
-        return try firstNumericToken(in: tokens.dropFirst(), field: field, line: line)
-    }
-
-    private static func requiredValue(afterAnyOf labels: [String], in tokens: [String], field: String, line: Int) throws
-        -> Double?
-    {
-        for label in labels {
-            if let value = try optionalValue(after: label, in: tokens, field: field, line: line) {
-                return value
-            }
-        }
-        return nil
-    }
-
-    private static func value(afterAnyOf labels: [String], in tokens: [String]) -> String? {
-        for label in labels {
-            if let index = tokens.firstIndex(where: { $0.caseInsensitiveCompare(label) == .orderedSame }),
-                tokens.indices.contains(index + 1)
-            {
-                return tokens[index + 1]
-            }
-        }
-        return nil
+        throw ProfileImportError.missingNumber(line: line, field: "preamp")
     }
 
     private static func value(beforeUnit unit: String, in tokens: [String], field: String, line: Int) throws -> Double?
@@ -892,25 +445,6 @@ public enum EQProfileTextImporter {
         return try parseNumber(tokens[index - 1], field: field, line: line)
     }
 
-    private static func firstNumberFollowingFrequencyUnit(in tokens: [String], line: Int) throws -> Double? {
-        guard let unitIndex = tokens.firstIndex(where: { $0.caseInsensitiveCompare("Hz") == .orderedSame }),
-            unitIndex > tokens.startIndex
-        else {
-            return nil
-        }
-        return try parseNumber(tokens[unitIndex - 1], field: "frequency", line: line)
-    }
-
-    private static func firstNumericToken<S: Sequence>(in tokens: S, field: String, line: Int) throws -> Double?
-    where S.Element == String {
-        for token in tokens {
-            if let value = try parseNumberIfPresent(token, field: field, line: line) {
-                return value
-            }
-        }
-        return nil
-    }
-
     private static func parseNumber(_ token: String, field: String, line: Int) throws -> Double {
         guard let value = try parseNumberIfPresent(token, field: field, line: line) else {
             throw ProfileImportError.invalidNumber(line: line, field: field, value: token)
@@ -919,32 +453,18 @@ public enum EQProfileTextImporter {
     }
 
     private static func parseNumberIfPresent(_ token: String, field: String, line: Int) throws -> Double? {
-        guard !isHexFloatToken(token) else {
+        let unsigned = token.hasPrefix("+") || token.hasPrefix("-") ? token.dropFirst() : token[...]
+        guard !unsigned.lowercased().hasPrefix("0x") else {
             throw ProfileImportError.invalidNumber(line: line, field: field, value: token)
         }
-        guard let value = Double(normalizedDecimalToken(token)) else {
-            return nil
-        }
+        let normalized =
+            token.contains(",") && !token.contains(".") && token.count(where: { $0 == "," }) == 1
+            ? token.replacingOccurrences(of: ",", with: ".") : token
+        guard let value = Double(normalized) else { return nil }
         guard value.isFinite else {
             throw ProfileImportError.invalidNumber(line: line, field: field, value: token)
         }
         return value
-    }
-
-    private static func normalizedDecimalToken(_ token: String) -> String {
-        guard token.contains(","),
-            !token.contains("."),
-            token.filter({ $0 == "," }).count == 1
-        else {
-            return token
-        }
-        return token.replacingOccurrences(of: ",", with: ".")
-    }
-
-    private static func isHexFloatToken(_ token: String) -> Bool {
-        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        let unsigned = trimmed.hasPrefix("+") || trimmed.hasPrefix("-") ? String(trimmed.dropFirst()) : trimmed
-        return unsigned.lowercased().hasPrefix("0x")
     }
 
     private static func validate(_ value: Double, in range: ClosedRange<Double>, field: String, line: Int) throws {
@@ -962,21 +482,10 @@ public enum EQProfileTextImporter {
             throw ProfileImportError.inputTooLarge(byteCount: byteCount, maximum: limits.maxUTF8Bytes)
         }
 
-        let lineCount = lineCount(in: text)
+        let lineCount = text.count(where: \.isNewline) + (text.last?.isNewline == false ? 1 : 0)
         guard lineCount <= limits.maxLineCount else {
             throw ProfileImportError.tooManyLines(lineCount: lineCount, maximum: limits.maxLineCount)
         }
-    }
-
-    private static func lineCount(in text: String) -> Int {
-        guard !text.isEmpty else {
-            return 0
-        }
-
-        let newlineCount = text.reduce(0) { count, character in
-            character.isNewline ? count + 1 : count
-        }
-        return text.last?.isNewline == true ? newlineCount : newlineCount + 1
     }
 
     private static func append(
@@ -1005,65 +514,24 @@ public enum EQProfileTextImporter {
         filters.append(filter)
     }
 
-    private static func appendMagnitudePoint(
-        _ point: EQMagnitudePoint,
-        to points: inout [EQMagnitudePoint],
-        frequencies: inout Set<Double>,
-        line: Int,
-        limits: ProfileImportLimits
-    ) throws {
-        guard frequencies.insert(point.frequency).inserted else {
-            throw ProfileImportError.duplicateMagnitudeFrequency(
-                line: line,
-                frequency: point.frequency
-            )
-        }
-        let pointCount = points.count + 1
-        guard pointCount <= limits.maxMagnitudePoints else {
-            throw ProfileImportError.tooManyMagnitudePoints(
-                line: line,
-                count: pointCount,
-                maximum: limits.maxMagnitudePoints
-            )
-        }
-        points.append(point)
-    }
-
     private static func inferredMode(filters: [EQFilter]) -> EQMode {
-        graphicMode(for: filters) ?? .parametric
-    }
-
-    private static func inferredMode(leftFilters: [EQFilter], rightFilters: [EQFilter]) -> EQMode {
-        guard let leftMode = graphicMode(for: leftFilters),
-            let rightMode = graphicMode(for: rightFilters),
-            leftMode == rightMode
-        else {
+        let mode: EQMode
+        let bands: [Double]
+        switch filters.count {
+        case GraphicEQBands.tenBand.count:
+            mode = .graphic10
+            bands = GraphicEQBands.tenBand
+        case GraphicEQBands.thirtyOneBand.count:
+            mode = .graphic31
+            bands = GraphicEQBands.thirtyOneBand
+        default:
             return .parametric
         }
-        return leftMode
-    }
-
-    private static func graphicMode(for filters: [EQFilter]) -> EQMode? {
-        let activeFilters = filters.filter(\.isEnabled)
-        guard activeFilters.allSatisfy({ $0.kind == .peak }) else {
-            return nil
+        let matches = zip(filters, bands).allSatisfy { filter, band in
+            filter.kind == .peak && abs(filter.frequency - band) <= 0.1
+                && abs(filter.q - GraphicEQBands.graphicQ) <= 0.01
         }
-        if matchesGraphicBands(activeFilters, bands: GraphicEQBands.tenBand) {
-            return .graphic10
-        }
-        if matchesGraphicBands(activeFilters, bands: GraphicEQBands.thirtyOneBand) {
-            return .graphic31
-        }
-        return nil
-    }
-
-    private static func matchesGraphicBands(_ filters: [EQFilter], bands: [Double]) -> Bool {
-        guard filters.count == bands.count else {
-            return false
-        }
-        return zip(filters, bands).allSatisfy { filter, band in
-            abs(filter.frequency - band) <= 0.1 && abs(filter.q - GraphicEQBands.graphicQ) <= 0.01
-        }
+        return matches ? mode : .parametric
     }
 }
 
@@ -1080,50 +548,23 @@ public enum EQProfileTextExportError: Error, Equatable, Sendable, LocalizedError
 
 public enum EQProfileTextExporter {
     public static func exportEqualizerAPO(_ profile: EQProfile) throws -> String {
-        if profile.mode == .convolution {
-            return try exportGraphicEQ(profile)
-        }
-        var lines: [String] = []
-
-        switch profile.channelMode {
-        case .linked:
-            lines.append(String(format: "Preamp: %.2f dB", profile.preampDB))
-            lines.append(contentsOf: filterLines(profile.filters))
-        case .stereo:
-            lines.append("Channel: L")
-            lines.append(String(format: "Preamp: %.2f dB", profile.leftPreampDB))
-            lines.append(contentsOf: filterLines(profile.leftFilters))
-            lines.append("")
-            lines.append("Channel: R")
-            lines.append(String(format: "Preamp: %.2f dB", profile.rightPreampDB))
-            lines.append(contentsOf: filterLines(profile.rightFilters))
-        }
-
-        return lines.joined(separator: "\n")
-    }
-
-    private static func exportGraphicEQ(_ profile: EQProfile) throws -> String {
-        var lines: [String] = []
-        switch profile.channelMode {
-        case .linked:
-            lines.append(String(format: "Preamp: %.2f dB", profile.preampDB))
-            if let line = try graphicEQLine(profile.convolution) {
-                lines.append(line)
+        let sections = try profile.activeChannels.map { channel in
+            let settings = profile[channel: channel]
+            var lines: [String] = []
+            switch channel {
+            case .linked: break
+            case .left: lines.append("Channel: L")
+            case .right: lines.append("Channel: R")
             }
-        case .stereo:
-            lines.append("Channel: L")
-            lines.append(String(format: "Preamp: %.2f dB", profile.leftPreampDB))
-            if let line = try graphicEQLine(profile.leftConvolution) {
-                lines.append(line)
+            lines.append(String(format: "Preamp: %.2f dB", settings.preampDB))
+            if profile.mode == .convolution {
+                if let line = try graphicEQLine(settings.convolution) { lines.append(line) }
+            } else {
+                lines.append(contentsOf: filterLines(settings.filters))
             }
-            lines.append("")
-            lines.append("Channel: R")
-            lines.append(String(format: "Preamp: %.2f dB", profile.rightPreampDB))
-            if let line = try graphicEQLine(profile.rightConvolution) {
-                lines.append(line)
-            }
+            return lines.joined(separator: "\n")
         }
-        return lines.joined(separator: "\n")
+        return sections.joined(separator: "\n\n")
     }
 
     private static func graphicEQLine(_ source: EQConvolutionSource?) throws -> String? {
@@ -1163,16 +604,11 @@ public enum EQProfileTextExporter {
 
     private static func equalizerAPOKind(_ kind: FilterKind) -> String {
         switch kind {
-        case .peak:
-            "PK"
-        case .lowShelf:
-            "LS"
-        case .highShelf:
-            "HS"
-        case .highPass:
-            "HP"
-        case .lowPass:
-            "LP"
+        case .peak: "PK"
+        case .lowShelf: "LS"
+        case .highShelf: "HS"
+        case .highPass: "HP"
+        case .lowPass: "LP"
         }
     }
 }

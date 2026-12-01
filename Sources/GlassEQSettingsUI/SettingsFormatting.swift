@@ -1,32 +1,22 @@
 import Foundation
 import GlassEQCore
 
-private let settingsResourcesBundle: Bundle = {
-    let resourceBundleName = "GlassEQ_GlassEQSettingsUI.bundle"
-    let candidates = [
-        Bundle.main.resourceURL?.appendingPathComponent(resourceBundleName),
-        Bundle.main.bundleURL.appendingPathComponent(resourceBundleName),
-        Bundle.main.bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent(resourceBundleName),
-    ].compactMap { $0 }
-
-    for candidate in candidates {
-        if let bundle = Bundle(url: candidate) {
-            return bundle
-        }
-    }
-
-    return Bundle.main
-}()
-
 func localized(_ value: String.LocalizationValue) -> String {
-    String(localized: value, bundle: settingsResourcesBundle)
+    String(localized: value, bundle: SettingsUIResources.bundle)
 }
 
 // The bundled Settings helper has no string catalog of its own and localizes against this one.
 public enum SettingsUIResources {
-    public static var bundle: Bundle { settingsResourcesBundle }
+    private static let settingsBundle = resourceBundle(named: "GlassEQ_GlassEQSettingsUI.bundle")
+    public static var bundle: Bundle { settingsBundle }
+
+    package static func resourceBundle(named name: String) -> Bundle {
+        let main = Bundle.main
+        for directory in [main.resourceURL, main.bundleURL, main.bundleURL.deletingLastPathComponent()] {
+            if let directory, let bundle = Bundle(url: directory.appendingPathComponent(name)) { return bundle }
+        }
+        return main
+    }
 }
 
 public func localizedDecimal(
@@ -40,6 +30,11 @@ public func localizedDecimal(
             .locale(.autoupdatingCurrent)
             .precision(.fractionLength(minimumFractionDigits...maximumFractionDigits))
             .sign(strategy: signed ? .always(includingZero: true) : .automatic))
+}
+
+func localizedDecimal(_ value: Double, fractionDigits: Int, signed: Bool = false) -> String {
+    localizedDecimal(
+        value, minimumFractionDigits: fractionDigits, maximumFractionDigits: fractionDigits, signed: signed)
 }
 
 func editableNumberText(_ value: Double, locale: Locale = .autoupdatingCurrent) -> String {
@@ -71,20 +66,10 @@ func parseEditableNumber(_ text: String, locale: Locale = .autoupdatingCurrent) 
     }
 
     var normalized = trimmed
-    if let decimalSeparator = formatter.decimalSeparator,
-        decimalSeparator != "."
-    {
-        normalized = normalized.replacingOccurrences(of: decimalSeparator, with: ".")
-    }
-    if let minusSign = formatter.minusSign,
-        minusSign != "-"
-    {
-        normalized = normalized.replacingOccurrences(of: minusSign, with: "-")
-    }
-    if let plusSign = formatter.plusSign,
-        plusSign != "+"
-    {
-        normalized = normalized.replacingOccurrences(of: plusSign, with: "+")
+    for (local, ascii) in [(formatter.decimalSeparator, "."), (formatter.minusSign, "-"), (formatter.plusSign, "+")] {
+        if let local, local != ascii {
+            normalized = normalized.replacingOccurrences(of: local, with: ascii)
+        }
     }
     var asciiNormalized = ""
     for scalar in normalized.unicodeScalars {
@@ -125,23 +110,14 @@ func quantized(_ value: Double, step: Double) -> Double {
     return (value * scale).rounded() / scale
 }
 
-public func localizedInteger(_ value: Int) -> String {
-    value.formatted(.number.locale(.autoupdatingCurrent))
-}
-
-public func localizedInteger(_ value: UInt32) -> String {
-    UInt64(value).formatted(.number.locale(.autoupdatingCurrent))
-}
-
-public func localizedInteger(_ value: UInt64) -> String {
-    value.formatted(.number.locale(.autoupdatingCurrent))
+public func localizedInteger<Value: BinaryInteger>(_ value: Value) -> String {
+    IntegerFormatStyle<Value>(locale: .autoupdatingCurrent).format(value)
 }
 
 public func localizedDecibels(_ value: Double, fractionDigits: Int = 1) -> String {
     let number = localizedDecimal(
         value,
-        minimumFractionDigits: fractionDigits,
-        maximumFractionDigits: fractionDigits,
+        fractionDigits: fractionDigits,
         signed: true
     )
     return localized("\(number) dB")
@@ -149,25 +125,20 @@ public func localizedDecibels(_ value: Double, fractionDigits: Int = 1) -> Strin
 
 public func localizedFrequency(_ value: Double) -> String {
     if value >= 1_000 {
-        let number = localizedDecimal(value / 1_000, minimumFractionDigits: 1, maximumFractionDigits: 1)
+        let number = localizedDecimal(value / 1_000, fractionDigits: 1)
         return localized("\(number) kHz")
     }
-    let number = localizedDecimal(value, minimumFractionDigits: 0, maximumFractionDigits: 0)
+    let number = localizedDecimal(value, fractionDigits: 0)
     return localized("\(number) Hz")
 }
 
-public func localizedFrameCount(_ value: Int) -> String {
-    let number = localizedInteger(value)
-    return value == 1 ? localized("\(number) frame") : localized("\(number) frames")
-}
-
-public func localizedFrameCount(_ value: UInt32) -> String {
+public func localizedFrameCount<Value: BinaryInteger>(_ value: Value) -> String {
     let number = localizedInteger(value)
     return value == 1 ? localized("\(number) frame") : localized("\(number) frames")
 }
 
 func localizedLatency(milliseconds: Double) -> String {
-    let number = localizedDecimal(milliseconds, minimumFractionDigits: 2, maximumFractionDigits: 2)
+    let number = localizedDecimal(milliseconds, fractionDigits: 2)
     return localized("\(number) ms")
 }
 
@@ -183,13 +154,13 @@ extension Double {
     var axisFrequencyLabel: String {
         if self >= 1_000 {
             return localized(
-                "\(localizedDecimal(self / 1_000, minimumFractionDigits: 0, maximumFractionDigits: 0)) kHz")
+                "\(localizedDecimal(self / 1_000, fractionDigits: 0)) kHz")
         }
-        return localized("\(localizedDecimal(self, minimumFractionDigits: 0, maximumFractionDigits: 0)) Hz")
+        return localized("\(localizedDecimal(self, fractionDigits: 0)) Hz")
     }
 
     var dbAxisLabel: String {
-        localizedDecimal(self, minimumFractionDigits: 0, maximumFractionDigits: 0, signed: self > 0)
+        localizedDecimal(self, fractionDigits: 0, signed: self > 0)
     }
 
     subscript(quantizedTo step: Double) -> Double {
@@ -203,6 +174,13 @@ extension Double {
 }
 
 extension FilterKind {
+    var usesGain: Bool {
+        switch self {
+        case .peak, .lowShelf, .highShelf: true
+        case .highPass, .lowPass: false
+        }
+    }
+
     var title: String {
         switch self {
         case .peak:

@@ -16,7 +16,7 @@ public struct SettingsView: View {
                     isPresented: $controller.isNewProfileSheetPresented, onDismiss: controller.newProfileSheetDidDismiss
                 ) {
                     NewProfileSheet(
-                        onCreate: controller.createProfile,
+                        onCreate: { controller.perform(.createProfile($0)) },
                         onImport: controller.requestImportFromNewProfileSheet
                     )
                 }
@@ -27,7 +27,7 @@ public struct SettingsView: View {
                     presenting: controller.profilePendingDeletion
                 ) { profile in
                     Button(localized("Delete"), role: .destructive) {
-                        controller.deleteProfile(profile.id)
+                        controller.perform(.deleteProfile(profile.id))
                     }
                 } message: { _ in
                     Text(
@@ -40,14 +40,7 @@ public struct SettingsView: View {
             SettingsWindowFocusBridge()
         }
         .sheet(isPresented: $controller.isImportSheetPresented) {
-            ProfileImportSheet(
-                route: $controller.importRoute,
-                currentProfile: controller.draftProfile,
-                isReadOnly: controller.isProfileStoreProtected,
-                onImport: controller.importProfile,
-                onImportParsedProfile: controller.importParsedProfile,
-                onChooseImportFiles: controller.chooseImportFiles
-            )
+            ProfileImportSheet(controller: controller)
         }
         .dismissalConfirmationDialog(localized("Discard unapplied changes?"), shouldPresent: controller.hasUnsavedDraft)
         {
@@ -79,7 +72,7 @@ public struct SettingsView: View {
         .onDisappear {
             controller.stopAnalyses()
             controller.cancelLibraryImport()
-            controller.stopMetricsPolling()
+            controller.perform(.stopMetricsPolling)
         }
         .onChange(of: controller.analysisSampleRate) {
             controller.refreshAnalyses()

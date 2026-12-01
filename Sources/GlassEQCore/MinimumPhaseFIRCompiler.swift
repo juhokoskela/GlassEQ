@@ -5,7 +5,6 @@ public enum MinimumPhaseFIRCompilerError: Error, Equatable, Sendable {
     case invalidSampleRate
     case insufficientPoints
     case invalidPoint
-    case invalidImpulseResponse
     case duplicateFrequency(Double)
     case transformSetupFailed
     case nonFiniteImpulseResponse
@@ -19,21 +18,8 @@ public enum MinimumPhaseFIRCompiler {
     public static func compile(
         points: [EQMagnitudePoint],
         sampleRate: Double,
-        maximumUsableFrequency: Double? = nil
-    ) throws -> [Float] {
-        try compile(
-            points: points,
-            sampleRate: sampleRate,
-            maximumUsableFrequency: maximumUsableFrequency,
-            cancellationCheck: {}
-        )
-    }
-
-    static func compile(
-        points: [EQMagnitudePoint],
-        sampleRate: Double,
-        maximumUsableFrequency: Double?,
-        cancellationCheck: @Sendable () throws -> Void
+        maximumUsableFrequency: Double? = nil,
+        cancellationCheck: @Sendable () throws -> Void = {}
     ) throws -> [Float] {
         try cancellationCheck()
         guard sampleRate.isFinite, sampleRate > 0 else {
@@ -48,10 +34,11 @@ public enum MinimumPhaseFIRCompiler {
             nyquistFrequency: nyquist
         )
         try cancellationCheck()
-        let transform = try ComplexDoubleDFT(length: tapCount)
+        let forward = try complexTransform(length: tapCount, direction: .forward)
+        let inverse = try complexTransform(length: tapCount, direction: .inverse, previous: forward)
         let halfCount = tapCount / 2
         var logMagnitudeReal = [Double](repeating: 0, count: tapCount)
-        var logMagnitudeImaginary = [Double](repeating: 0, count: tapCount)
+        let zeroImaginary = [Double](repeating: 0, count: tapCount)
 
         for bin in 0...halfCount {
             if bin.isMultiple(of: 256) {
@@ -69,15 +56,8 @@ public enum MinimumPhaseFIRCompiler {
             }
         }
 
-        var cepstrumReal = [Double](repeating: 0, count: tapCount)
-        var cepstrumImaginary = [Double](repeating: 0, count: tapCount)
         try cancellationCheck()
-        transform.inverse(
-            real: &logMagnitudeReal,
-            imaginary: &logMagnitudeImaginary,
-            outputReal: &cepstrumReal,
-            outputImaginary: &cepstrumImaginary
-        )
+        var cepstrumReal = inverse.transform(real: logMagnitudeReal, imaginary: zeroImaginary).real
         try cancellationCheck()
         let inverseScale = 1 / Double(tapCount)
         cepstrumReal[0] *= inverseScale
@@ -94,43 +74,22 @@ public enum MinimumPhaseFIRCompiler {
             }
             cepstrumReal[index] = 0
         }
-        for index in cepstrumImaginary.indices {
-            if index.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            cepstrumImaginary[index] = 0
-        }
-
-        var minimumPhaseLogReal = [Double](repeating: 0, count: tapCount)
-        var minimumPhaseLogImaginary = [Double](repeating: 0, count: tapCount)
         try cancellationCheck()
-        transform.forward(
-            real: &cepstrumReal,
-            imaginary: &cepstrumImaginary,
-            outputReal: &minimumPhaseLogReal,
-            outputImaginary: &minimumPhaseLogImaginary
-        )
+        var spectrum = forward.transform(real: cepstrumReal, imaginary: zeroImaginary)
         try cancellationCheck()
 
         for index in 0..<tapCount {
             if index.isMultiple(of: 256) {
                 try cancellationCheck()
             }
-            let amplitude = exp(minimumPhaseLogReal[index])
-            let phase = minimumPhaseLogImaginary[index]
-            minimumPhaseLogReal[index] = amplitude * cos(phase)
-            minimumPhaseLogImaginary[index] = amplitude * sin(phase)
+            let amplitude = exp(spectrum.real[index])
+            let phase = spectrum.imaginary[index]
+            spectrum.real[index] = amplitude * cos(phase)
+            spectrum.imaginary[index] = amplitude * sin(phase)
         }
 
-        var impulseReal = [Double](repeating: 0, count: tapCount)
-        var impulseImaginary = [Double](repeating: 0, count: tapCount)
         try cancellationCheck()
-        transform.inverse(
-            real: &minimumPhaseLogReal,
-            imaginary: &minimumPhaseLogImaginary,
-            outputReal: &impulseReal,
-            outputImaginary: &impulseImaginary
-        )
+        let impulseReal = inverse.transform(real: spectrum.real, imaginary: spectrum.imaginary).real
         try cancellationCheck()
 
         var impulse = [Float](repeating: 0, count: tapCount)
@@ -206,59 +165,29 @@ public enum MinimumPhaseFIRCompiler {
         while sampleCount < minimumSampleCount {
             sampleCount *= 2
         }
-        let transform = try ComplexDoubleDFT(length: sampleCount)
-        var inputReal = [Double](repeating: 0, count: sampleCount)
-        for index in impulseResponse.indices {
-            if index.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            let sample = Double(impulseResponse[index])
-            guard sample.isFinite else {
-                return .infinity
-            }
-            inputReal[index] = sample
-        }
-        var inputImaginary = [Double](repeating: 0, count: sampleCount)
-        var outputReal = [Double](repeating: 0, count: sampleCount)
-        var outputImaginary = [Double](repeating: 0, count: sampleCount)
-        try cancellationCheck()
-        transform.forward(
-            real: &inputReal,
-            imaginary: &inputImaginary,
-            outputReal: &outputReal,
-            outputImaginary: &outputImaginary
-        )
-        try cancellationCheck()
-
+        let transform = try complexTransform(length: sampleCount, direction: .forward)
+        guard
+            let spectrum = try impulseSpectrum(
+                impulseResponse, length: sampleCount, transform: transform, cancellationCheck: cancellationCheck
+            )
+        else { return .infinity }
         var sampledPeak = 0.0
-        for index in outputReal.indices {
+        for index in spectrum.real.indices {
             if index.isMultiple(of: 256) {
                 try cancellationCheck()
             }
-            sampledPeak = max(sampledPeak, hypot(outputReal[index], outputImaginary[index]))
+            sampledPeak = max(sampledPeak, hypot(spectrum.real[index], spectrum.imaginary[index]))
         }
 
         // Bernstein's inequality bounds the unsampled response of this finite
         // trigonometric polynomial from its nearest oversampled FFT bin.
-        let polynomialDegree = impulseResponse.count - 1
-        let samplingCorrection = cos(
-            Double.pi * Double(polynomialDegree) / Double(sampleCount)
-        )
+        let l1BoundDB = 20 * log10(max(spectrum.l1Norm, .leastNonzeroMagnitude))
+        let samplingCorrection = cos(Double.pi * Double(impulseResponse.count - 1) / Double(sampleCount))
         guard samplingCorrection.isFinite, samplingCorrection > 0 else {
-            return try coefficientL1UpperBoundDB(
-                impulseResponse,
-                cancellationCheck: cancellationCheck
-            )
+            return l1BoundDB
         }
-        let upperBound = sampledPeak / samplingCorrection
-        let sampledUpperBoundDB = 20 * log10(max(upperBound, .leastNonzeroMagnitude))
-        return min(
-            sampledUpperBoundDB,
-            try coefficientL1UpperBoundDB(
-                impulseResponse,
-                cancellationCheck: cancellationCheck
-            )
-        )
+        let sampledUpperBoundDB = 20 * log10(max(sampledPeak / samplingCorrection, .leastNonzeroMagnitude))
+        return min(sampledUpperBoundDB, l1BoundDB)
     }
 
     static func coefficientL1UpperBoundDB(
@@ -341,52 +270,28 @@ struct ImpulseResponseSpectrum: Sendable {
     private let transformLength: Int
     private let magnitudes: [Double]
 
-    init(
+    init?(
         impulseResponse: [Float],
         sampleRate: Double,
-        cancellationCheck: @Sendable () throws -> Void = {}
-    ) throws {
-        guard sampleRate.isFinite, sampleRate > 0 else {
-            throw MinimumPhaseFIRCompilerError.invalidSampleRate
-        }
-        guard !impulseResponse.isEmpty,
-            impulseResponse.count <= MinimumPhaseFIRCompiler.tapCount
-        else {
-            throw MinimumPhaseFIRCompilerError.invalidImpulseResponse
-        }
-
-        try cancellationCheck()
+        cancellationCheck: @Sendable () throws -> Void
+    ) rethrows {
         let transformLength = MinimumPhaseFIRCompiler.tapCount
-        let transform = try ComplexDoubleDFT(length: transformLength)
-        var inputReal = [Double](repeating: 0, count: transformLength)
-        for index in impulseResponse.indices {
-            if index.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            let sample = Double(impulseResponse[index])
-            guard sample.isFinite else {
-                throw MinimumPhaseFIRCompilerError.nonFiniteImpulseResponse
-            }
-            inputReal[index] = sample
-        }
-        var inputImaginary = [Double](repeating: 0, count: transformLength)
-        var outputReal = [Double](repeating: 0, count: transformLength)
-        var outputImaginary = [Double](repeating: 0, count: transformLength)
-        try cancellationCheck()
-        transform.forward(
-            real: &inputReal,
-            imaginary: &inputImaginary,
-            outputReal: &outputReal,
-            outputImaginary: &outputImaginary
-        )
-        try cancellationCheck()
+        guard sampleRate.isFinite, sampleRate > 0, !impulseResponse.isEmpty,
+            impulseResponse.count <= transformLength
+        else { return nil }
 
+        try cancellationCheck()
+        guard let transform = try? complexTransform(length: transformLength, direction: .forward),
+            let spectrum = try impulseSpectrum(
+                impulseResponse, length: transformLength, transform: transform, cancellationCheck: cancellationCheck
+            )
+        else { return nil }
         var magnitudes = [Double](repeating: 0, count: transformLength / 2 + 1)
         for index in magnitudes.indices {
             if index.isMultiple(of: 256) {
                 try cancellationCheck()
             }
-            magnitudes[index] = hypot(outputReal[index], outputImaginary[index])
+            magnitudes[index] = hypot(spectrum.real[index], spectrum.imaginary[index])
         }
 
         self.sampleRate = sampleRate
@@ -410,90 +315,35 @@ struct ImpulseResponseSpectrum: Sendable {
     }
 }
 
-private final class ComplexDoubleDFT {
-    private let forwardSetup: vDSP_DFT_SetupD
-    private let inverseSetup: vDSP_DFT_SetupD
-
-    init(length: Int) throws {
-        guard
-            let forwardSetup = vDSP_DFT_zop_CreateSetupD(
-                nil,
-                vDSP_Length(length),
-                .FORWARD
-            )
-        else {
-            throw MinimumPhaseFIRCompilerError.transformSetupFailed
-        }
-        guard
-            let inverseSetup = vDSP_DFT_zop_CreateSetupD(
-                forwardSetup,
-                vDSP_Length(length),
-                .INVERSE
-            )
-        else {
-            vDSP_DFT_DestroySetupD(forwardSetup)
-            throw MinimumPhaseFIRCompilerError.transformSetupFailed
-        }
-        self.forwardSetup = forwardSetup
-        self.inverseSetup = inverseSetup
+private func impulseSpectrum(
+    _ impulse: [Float], length: Int, transform: vDSP.DiscreteFourierTransform<Double>,
+    cancellationCheck: @Sendable () throws -> Void
+) rethrows -> (real: [Double], imaginary: [Double], l1Norm: Double)? {
+    var real = [Double](repeating: 0, count: length)
+    var l1Norm = 0.0
+    for index in impulse.indices {
+        if index.isMultiple(of: 256) { try cancellationCheck() }
+        let sample = Double(impulse[index])
+        guard sample.isFinite else { return nil }
+        real[index] = sample
+        l1Norm += abs(sample)
     }
+    try cancellationCheck()
+    let spectrum = transform.transform(real: real, imaginary: [Double](repeating: 0, count: length))
+    try cancellationCheck()
+    return (spectrum.real, spectrum.imaginary, l1Norm)
+}
 
-    deinit {
-        vDSP_DFT_DestroySetupD(forwardSetup)
-        vDSP_DFT_DestroySetupD(inverseSetup)
-    }
-
-    func forward(
-        real: inout [Double],
-        imaginary: inout [Double],
-        outputReal: inout [Double],
-        outputImaginary: inout [Double]
-    ) {
-        execute(
-            setup: forwardSetup,
-            real: &real,
-            imaginary: &imaginary,
-            outputReal: &outputReal,
-            outputImaginary: &outputImaginary
+private func complexTransform(
+    length: Int, direction: vDSP.FourierTransformDirection,
+    previous: vDSP.DiscreteFourierTransform<Double>? = nil
+) throws -> vDSP.DiscreteFourierTransform<Double> {
+    do {
+        return try vDSP.DiscreteFourierTransform(
+            previousDFT: previous, count: length, direction: direction, transformType: .complexComplex,
+            ofType: Double.self
         )
-    }
-
-    func inverse(
-        real: inout [Double],
-        imaginary: inout [Double],
-        outputReal: inout [Double],
-        outputImaginary: inout [Double]
-    ) {
-        execute(
-            setup: inverseSetup,
-            real: &real,
-            imaginary: &imaginary,
-            outputReal: &outputReal,
-            outputImaginary: &outputImaginary
-        )
-    }
-
-    private func execute(
-        setup: vDSP_DFT_SetupD,
-        real: inout [Double],
-        imaginary: inout [Double],
-        outputReal: inout [Double],
-        outputImaginary: inout [Double]
-    ) {
-        real.withUnsafeBufferPointer { realBuffer in
-            imaginary.withUnsafeBufferPointer { imaginaryBuffer in
-                outputReal.withUnsafeMutableBufferPointer { outputRealBuffer in
-                    outputImaginary.withUnsafeMutableBufferPointer { outputImaginaryBuffer in
-                        vDSP_DFT_ExecuteD(
-                            setup,
-                            realBuffer.baseAddress!,
-                            imaginaryBuffer.baseAddress!,
-                            outputRealBuffer.baseAddress!,
-                            outputImaginaryBuffer.baseAddress!
-                        )
-                    }
-                }
-            }
-        }
+    } catch {
+        throw MinimumPhaseFIRCompilerError.transformSetupFailed
     }
 }

@@ -19,14 +19,9 @@ public enum EQRouteFrequencyPolicy {
     }
 
     public static func inactiveEnabledFilterCount(profile: EQProfile, sampleRate: Double) -> Int {
-        let filters: [EQFilter]
-        switch profile.channelMode {
-        case .linked:
-            filters = profile.filters
-        case .stereo:
-            filters = profile.leftFilters + profile.rightFilters
+        profile.activeChannels.reduce(0) { count, channel in
+            count + profile[channel: channel].filters.count { $0.isEnabled && !supports($0, sampleRate: sampleRate) }
         }
-        return filters.count { $0.isEnabled && !supports($0, sampleRate: sampleRate) }
     }
 }
 
@@ -43,6 +38,13 @@ public struct BiquadCoefficients: Equatable, Sendable {
         self.b2 = b2
         self.a1 = a1
         self.a2 = a2
+    }
+
+    static func enabled(for filters: [EQFilter], sampleRate: Double, maximumUsableFrequency: Double? = nil) -> [Self] {
+        filters.compactMap { filter in
+            guard filter.isEnabled else { return nil }
+            return make(filter: filter, sampleRate: sampleRate, maximumUsableFrequency: maximumUsableFrequency)
+        }
     }
 
     public static let identity = BiquadCoefficients(b0: 1, b1: 0, b2: 0, a1: 0, a2: 0)
@@ -85,45 +87,27 @@ public struct BiquadCoefficients: Equatable, Sendable {
                 a1: -2 * cosOmega,
                 a2: 1 - alpha / amplitude
             )
-        case .lowShelf:
-            let sqrtA = sqrt(amplitude)
-            let twoSqrtAAlpha = 2 * sqrtA * alpha
+        case .lowShelf, .highShelf:
+            let sum = amplitude + 1
+            let difference = amplitude - 1
+            let low = (outer: sum - difference * cosOmega, middle: difference - sum * cosOmega)
+            let high = (outer: sum + difference * cosOmega, middle: -(difference + sum * cosOmega))
+            let (numerator, denominator) = filter.kind == .lowShelf ? (low, high) : (high, low)
+            let damping = 2 * sqrt(amplitude) * alpha
             raw = (
-                b0: amplitude * ((amplitude + 1) - (amplitude - 1) * cosOmega + twoSqrtAAlpha),
-                b1: 2 * amplitude * ((amplitude - 1) - (amplitude + 1) * cosOmega),
-                b2: amplitude * ((amplitude + 1) - (amplitude - 1) * cosOmega - twoSqrtAAlpha),
-                a0: (amplitude + 1) + (amplitude - 1) * cosOmega + twoSqrtAAlpha,
-                a1: -2 * ((amplitude - 1) + (amplitude + 1) * cosOmega),
-                a2: (amplitude + 1) + (amplitude - 1) * cosOmega - twoSqrtAAlpha
+                b0: amplitude * (numerator.outer + damping),
+                b1: 2 * amplitude * numerator.middle,
+                b2: amplitude * (numerator.outer - damping),
+                a0: denominator.outer + damping,
+                a1: 2 * denominator.middle,
+                a2: denominator.outer - damping
             )
-        case .highShelf:
-            let sqrtA = sqrt(amplitude)
-            let twoSqrtAAlpha = 2 * sqrtA * alpha
+        case .highPass, .lowPass:
+            let lowPass = filter.kind == .lowPass
+            let gain = lowPass ? 1 - cosOmega : 1 + cosOmega
             raw = (
-                b0: amplitude * ((amplitude + 1) + (amplitude - 1) * cosOmega + twoSqrtAAlpha),
-                b1: -2 * amplitude * ((amplitude - 1) + (amplitude + 1) * cosOmega),
-                b2: amplitude * ((amplitude + 1) + (amplitude - 1) * cosOmega - twoSqrtAAlpha),
-                a0: (amplitude + 1) - (amplitude - 1) * cosOmega + twoSqrtAAlpha,
-                a1: 2 * ((amplitude - 1) - (amplitude + 1) * cosOmega),
-                a2: (amplitude + 1) - (amplitude - 1) * cosOmega - twoSqrtAAlpha
-            )
-        case .highPass:
-            raw = (
-                b0: (1 + cosOmega) / 2,
-                b1: -(1 + cosOmega),
-                b2: (1 + cosOmega) / 2,
-                a0: 1 + alpha,
-                a1: -2 * cosOmega,
-                a2: 1 - alpha
-            )
-        case .lowPass:
-            raw = (
-                b0: (1 - cosOmega) / 2,
-                b1: 1 - cosOmega,
-                b2: (1 - cosOmega) / 2,
-                a0: 1 + alpha,
-                a1: -2 * cosOmega,
-                a2: 1 - alpha
+                b0: gain / 2, b1: lowPass ? gain : -gain, b2: gain / 2,
+                a0: 1 + alpha, a1: -2 * cosOmega, a2: 1 - alpha
             )
         }
 
@@ -254,7 +238,7 @@ public enum FrequencyResponse {
         sampleRate: Double
     ) -> Double {
         magnitudeDB(
-            for: enabledCoefficients(filters: filters, sampleRate: sampleRate),
+            for: BiquadCoefficients.enabled(for: filters, sampleRate: sampleRate),
             preampDB: preampDB,
             frequency: frequency,
             sampleRate: sampleRate
@@ -267,12 +251,10 @@ public enum FrequencyResponse {
         sampleRate: Double = 48_000,
         count: Int = 96
     ) -> [FrequencyResponsePoint] {
-        points(
-            for: enabledCoefficients(filters: filters, sampleRate: sampleRate),
-            preampDB: preampDB,
-            sampleRate: sampleRate,
-            count: count
-        )
+        let coefficients = BiquadCoefficients.enabled(for: filters, sampleRate: sampleRate)
+        return responsePoints(sampleRate: sampleRate, count: count) { frequency in
+            magnitudeDB(for: coefficients, preampDB: preampDB, frequency: frequency, sampleRate: sampleRate)
+        }
     }
 
     public static func peakMagnitudeDB(
@@ -288,7 +270,6 @@ public enum FrequencyResponse {
         )
     }
 
-    @_spi(GlassEQSettingsUI)
     public static func peakMagnitudeDB(
         for filters: [EQFilter],
         preampDB: Double,
@@ -296,7 +277,7 @@ public enum FrequencyResponse {
         cancellationCheck: @Sendable () throws -> Void
     ) rethrows -> Double {
         try cancellationCheck()
-        let coefficients = enabledCoefficients(filters: filters, sampleRate: sampleRate)
+        let coefficients = BiquadCoefficients.enabled(for: filters, sampleRate: sampleRate)
             .map(RenderBiquadCoefficients.init)
         guard coefficients.allSatisfy(\.isNumericallySafe) else {
             return .infinity
@@ -323,7 +304,6 @@ public enum FrequencyResponse {
         )
     }
 
-    @_spi(GlassEQSettingsUI)
     public static func points(
         for source: EQConvolutionSource?,
         preampDB: Double,
@@ -332,16 +312,11 @@ public enum FrequencyResponse {
         cancellationCheck: @Sendable () throws -> Void
     ) rethrows -> [FrequencyResponsePoint] {
         try cancellationCheck()
-        let lower = log10(20.0)
-        let upperFrequency = max(
-            20,
-            EQRouteFrequencyPolicy.maximumUsableFrequency(sampleRate: sampleRate)
-        )
-        let upper = log10(upperFrequency)
-        let frequencies = try (0..<max(count, 2)).map { index in
-            try cancellationCheck()
-            let fraction = Double(index) / Double(max(count - 1, 1))
-            return pow(10, lower + (upper - lower) * fraction)
+        func points(_ gain: (Double) throws -> Double) throws -> [FrequencyResponsePoint] {
+            try responsePoints(sampleRate: sampleRate, count: count) { frequency in
+                try cancellationCheck()
+                return preampDB + (try gain(frequency))
+            }
         }
 
         switch source {
@@ -349,51 +324,21 @@ public enum FrequencyResponse {
             let sortedPoints = curve.points.sorted { $0.frequency < $1.frequency }
             let adjustedPoints = MinimumPhaseFIRCompiler.routeAdjustedPoints(
                 sortedPoints,
-                maximumUsableFrequency: upperFrequency,
+                maximumUsableFrequency: max(20, EQRouteFrequencyPolicy.maximumUsableFrequency(sampleRate: sampleRate)),
                 nyquistFrequency: sampleRate / 2
             )
-            return frequencies.map { frequency in
-                FrequencyResponsePoint(
-                    frequency: frequency,
-                    magnitudeDB: preampDB
-                        + MinimumPhaseFIRCompiler.interpolatedGainDB(
-                            frequency: frequency,
-                            points: adjustedPoints
-                        )
-                )
-            }
+            return try points { MinimumPhaseFIRCompiler.interpolatedGainDB(frequency: $0, points: adjustedPoints) }
         case .impulseResponse(let impulse):
-            do {
-                let spectrum = try ImpulseResponseSpectrum(
-                    impulseResponse: impulse.samples,
-                    sampleRate: impulse.sampleRate,
-                    cancellationCheck: cancellationCheck
-                )
-                return try frequencies.map { frequency in
-                    try cancellationCheck()
-                    return FrequencyResponsePoint(
-                        frequency: frequency,
-                        magnitudeDB: preampDB + spectrum.magnitudeDB(at: frequency)
-                    )
-                }
-            } catch {
-                try cancellationCheck()
-                return try frequencies.map { frequency in
-                    FrequencyResponsePoint(
-                        frequency: frequency,
-                        magnitudeDB: preampDB
-                            + (try impulseResponseMagnitudeDB(
-                                impulse,
-                                frequency: frequency,
-                                cancellationCheck: cancellationCheck
-                            ))
-                    )
-                }
+            if let spectrum = try ImpulseResponseSpectrum(
+                impulseResponse: impulse.samples, sampleRate: impulse.sampleRate, cancellationCheck: cancellationCheck
+            ) {
+                return try points { spectrum.magnitudeDB(at: $0) }
+            }
+            return try points {
+                try impulseResponseMagnitudeDB(impulse, frequency: $0, cancellationCheck: cancellationCheck)
             }
         case nil:
-            return frequencies.map {
-                FrequencyResponsePoint(frequency: $0, magnitudeDB: preampDB)
-            }
+            return try points { _ in 0 }
         }
     }
 
@@ -422,15 +367,18 @@ public enum FrequencyResponse {
         preampDB: Double,
         sampleRate: Double = 48_000
     ) -> Double {
-        (try? peakMagnitudeDB(
-            for: source,
-            preampDB: preampDB,
-            sampleRate: sampleRate,
-            cancellationCheck: {}
-        )) ?? .infinity
+        do {
+            return try peakMagnitudeDB(
+                for: source,
+                preampDB: preampDB,
+                sampleRate: sampleRate,
+                cancellationCheck: {}
+            )
+        } catch {
+            return .infinity
+        }
     }
 
-    @_spi(GlassEQSettingsUI)
     public static func peakMagnitudeDB(
         for source: EQConvolutionSource?,
         preampDB: Double,
@@ -441,11 +389,11 @@ public enum FrequencyResponse {
         let maximumFrequency = EQRouteFrequencyPolicy.maximumUsableFrequency(
             sampleRate: sampleRate
         )
+        let samples: [Float]
         switch source {
         case .magnitudeCurve(let curve):
-            let impulse: [Float]
             do {
-                impulse = try MinimumPhaseFIRCompiler.compile(
+                samples = try MinimumPhaseFIRCompiler.compile(
                     points: curve.points,
                     sampleRate: sampleRate,
                     maximumUsableFrequency: maximumFrequency,
@@ -454,20 +402,12 @@ public enum FrequencyResponse {
             } catch is MinimumPhaseFIRCompilerError {
                 return .infinity
             }
-            let upperBoundDB = try convolutionPeakUpperBoundDB(
-                impulse,
-                cancellationCheck: cancellationCheck
-            )
-            return preampDB + upperBoundDB
         case .impulseResponse(let impulse):
-            let upperBoundDB = try convolutionPeakUpperBoundDB(
-                impulse.samples,
-                cancellationCheck: cancellationCheck
-            )
-            return preampDB + upperBoundDB
+            samples = impulse.samples
         case nil:
             return preampDB
         }
+        return preampDB + (try convolutionPeakUpperBoundDB(samples, cancellationCheck: cancellationCheck))
     }
 
     private static func convolutionPeakUpperBoundDB(
@@ -487,14 +427,6 @@ public enum FrequencyResponse {
         }
     }
 
-    private static func enabledCoefficients(filters: [EQFilter], sampleRate: Double) -> [BiquadCoefficients] {
-        Array(
-            filters.lazy
-                .filter(\.isEnabled)
-                .map { BiquadCoefficients.make(filter: $0, sampleRate: sampleRate) }
-        )
-    }
-
     private static func boundedPeakMagnitudeDB(
         for coefficients: [RenderBiquadCoefficients],
         cancellationCheck: @Sendable () throws -> Void
@@ -505,12 +437,11 @@ public enum FrequencyResponse {
         }
 
         let responses = coefficients.map(BiquadMagnitudeSquared.init)
-        var intervals = PeakSearchQueue(
+        func intervalForRange(_ lower: Double, _ upper: Double) -> PeakSearchInterval {
             PeakSearchInterval(
-                lower: 0,
-                upper: 1,
-                upperBoundDB: cascadeUpperBoundDB(responses, lower: 0, upper: 1)
-            ))
+                lower: lower, upper: upper, upperBoundDB: cascadeUpperBoundDB(responses, lower: lower, upper: upper))
+        }
+        var intervals = PeakSearchQueue(intervalForRange(0, 1))
         var bestMagnitudeDB =
             [0.0, 0.5, 1.0]
             .map { cascadeMagnitudeDB(responses, at: $0) }
@@ -540,26 +471,8 @@ public enum FrequencyResponse {
                 bestMagnitudeDB,
                 cascadeMagnitudeDB(responses, at: middle)
             )
-            intervals.insert(
-                PeakSearchInterval(
-                    lower: interval.lower,
-                    upper: middle,
-                    upperBoundDB: cascadeUpperBoundDB(
-                        responses,
-                        lower: interval.lower,
-                        upper: middle
-                    )
-                ))
-            intervals.insert(
-                PeakSearchInterval(
-                    lower: middle,
-                    upper: interval.upper,
-                    upperBoundDB: cascadeUpperBoundDB(
-                        responses,
-                        lower: middle,
-                        upper: interval.upper
-                    )
-                ))
+            intervals.insert(intervalForRange(interval.lower, middle))
+            intervals.insert(intervalForRange(middle, interval.upper))
         }
 
         try cancellationCheck()
@@ -604,29 +517,21 @@ public enum FrequencyResponse {
         }
     }
 
-    private static func points(
-        for coefficients: [BiquadCoefficients],
-        preampDB: Double,
-        sampleRate: Double,
-        count: Int
-    ) -> [FrequencyResponsePoint] {
+    private static func responsePoints(
+        sampleRate: Double, count: Int, magnitudeDB: (Double) throws -> Double
+    ) rethrows -> [FrequencyResponsePoint] {
         let lower = log10(20.0)
         let upperFrequency = max(
             20,
             EQRouteFrequencyPolicy.maximumUsableFrequency(sampleRate: sampleRate)
         )
         let upper = log10(upperFrequency)
-        return (0..<max(count, 2)).map { index in
+        return try (0..<max(count, 2)).map { index in
             let fraction = Double(index) / Double(max(count - 1, 1))
             let frequency = pow(10, lower + (upper - lower) * fraction)
             return FrequencyResponsePoint(
                 frequency: frequency,
-                magnitudeDB: magnitudeDB(
-                    for: coefficients,
-                    preampDB: preampDB,
-                    frequency: frequency,
-                    sampleRate: sampleRate
-                )
+                magnitudeDB: try magnitudeDB(frequency)
             )
         }
     }
@@ -698,6 +603,12 @@ private struct BiquadMagnitudeSquared {
         var pair: Double
         var difference: Double
 
+        init(_ c0: Double, _ c1: Double, _ c2: Double) {
+            sum = c0 + c1 + c2
+            pair = c0 + c2
+            difference = c0 - c2
+        }
+
         var polynomial: (constant: Double, linear: Double, quadratic: Double) {
             (
                 constant: sum * sum,
@@ -717,21 +628,8 @@ private struct BiquadMagnitudeSquared {
     private var denominator: Terms
 
     init(_ coefficients: RenderBiquadCoefficients) {
-        let b0 = Double(coefficients.b0)
-        let b1 = Double(coefficients.b1)
-        let b2 = Double(coefficients.b2)
-        let a1 = Double(coefficients.a1)
-        let a2 = Double(coefficients.a2)
-        self.numerator = Terms(
-            sum: b0 + b1 + b2,
-            pair: b0 + b2,
-            difference: b0 - b2
-        )
-        self.denominator = Terms(
-            sum: 1 + a1 + a2,
-            pair: 1 + a2,
-            difference: 1 - a2
-        )
+        numerator = Terms(Double(coefficients.b0), Double(coefficients.b1), Double(coefficients.b2))
+        denominator = Terms(1, Double(coefficients.a1), Double(coefficients.a2))
     }
 
     func ratio(at position: Double) -> Double {
@@ -792,55 +690,23 @@ private struct BiquadMagnitudeSquared {
 }
 
 public enum EQProfileAnalysis {
-    @_spi(GlassEQSettingsUI)
     public static func recommendedPreampDB(
         profile: EQProfile,
         sampleRate: Double = 48_000,
-        cancellationCheck: @Sendable () throws -> Void
+        cancellationCheck: @Sendable () throws -> Void = {}
     ) throws -> Double {
         try cancellationCheck()
-        let renderedPeaks: [Double]
-        let activePreampDB: Double
-        switch profile.channelMode {
-        case .linked:
-            activePreampDB = profile.preampDB
-            renderedPeaks = [
-                try peakMagnitudeDB(
-                    mode: profile.mode,
-                    filters: profile.filters,
-                    source: profile.convolution,
-                    preampDB: profile.preampDB,
-                    sampleRate: sampleRate,
-                    cancellationCheck: cancellationCheck
-                )
-            ]
-        case .stereo:
-            activePreampDB = max(profile.leftPreampDB, profile.rightPreampDB)
-            renderedPeaks = [
-                try peakMagnitudeDB(
-                    mode: profile.mode,
-                    filters: profile.leftFilters,
-                    source: profile.leftConvolution,
-                    preampDB: profile.leftPreampDB,
-                    sampleRate: sampleRate,
-                    cancellationCheck: cancellationCheck
-                ),
-                try peakMagnitudeDB(
-                    mode: profile.mode,
-                    filters: profile.rightFilters,
-                    source: profile.rightConvolution,
-                    preampDB: profile.rightPreampDB,
-                    sampleRate: sampleRate,
-                    cancellationCheck: cancellationCheck
-                ),
-            ]
+        let peaks = try profile.activeChannels.map { channel in
+            let settings = profile[channel: channel]
+            return try peakMagnitudeDB(
+                mode: profile.mode, filters: settings.filters, source: settings.convolution,
+                preampDB: settings.preampDB, sampleRate: sampleRate, cancellationCheck: cancellationCheck)
         }
         try cancellationCheck()
-        let requiredAttenuationDB = max((renderedPeaks.max() ?? 0) + 0.5, 0)
-        return activePreampDB - requiredAttenuationDB
+        return profile.activePreampDB - max((peaks.max() ?? 0) + 0.5, 0)
     }
 
-    private static func peakMagnitudeDB(
+    package static func peakMagnitudeDB(
         mode: EQMode,
         filters: [EQFilter],
         source: EQConvolutionSource?,

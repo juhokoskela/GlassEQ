@@ -1,5 +1,5 @@
 import Foundation
-@_spi(GlassEQSettingsUI) import GlassEQCore
+import GlassEQCore
 
 struct EQAnalysisSignature: Equatable, Sendable {
     static let defaultSampleRate = 48_000.0
@@ -7,29 +7,17 @@ struct EQAnalysisSignature: Equatable, Sendable {
     var sampleRate: Double
     var mode: EQMode
     var channelMode: EQChannelMode
-    var preampDB: Double
-    var filters: [EQFilter]
-    var leftPreampDB: Double
-    var leftFilters: [EQFilter]
-    var rightPreampDB: Double
-    var rightFilters: [EQFilter]
-    var convolution: EQConvolutionSource?
-    var leftConvolution: EQConvolutionSource?
-    var rightConvolution: EQConvolutionSource?
+    private let linked: EQChannelSettings
+    private let left: EQChannelSettings
+    private let right: EQChannelSettings
 
     init(profile: EQProfile, sampleRate: Double) {
         self.sampleRate = Self.effectiveSampleRate(sampleRate)
-        self.mode = profile.mode
-        self.channelMode = profile.channelMode
-        self.preampDB = profile.preampDB
-        self.filters = profile.filters
-        self.leftPreampDB = profile.leftPreampDB
-        self.leftFilters = profile.leftFilters
-        self.rightPreampDB = profile.rightPreampDB
-        self.rightFilters = profile.rightFilters
-        self.convolution = profile.convolution
-        self.leftConvolution = profile.leftConvolution
-        self.rightConvolution = profile.rightConvolution
+        mode = profile.mode
+        channelMode = profile.channelMode
+        linked = profile[channel: .linked]
+        left = profile[channel: .left]
+        right = profile[channel: .right]
     }
 
     static func effectiveSampleRate(_ sampleRate: Double) -> Double {
@@ -40,33 +28,37 @@ struct EQAnalysisSignature: Equatable, Sendable {
     }
 
     func hasSameResponseContent(as other: Self) -> Bool {
-        sampleRate == other.sampleRate
-            && mode == other.mode
-            && channelMode == other.channelMode
-            && filters == other.filters
-            && leftFilters == other.leftFilters
-            && rightFilters == other.rightFilters
-            && convolution == other.convolution
-            && leftConvolution == other.leftConvolution
-            && rightConvolution == other.rightConvolution
+        func matches(_ a: EQChannelSettings, _ b: EQChannelSettings) -> Bool {
+            a.filters == b.filters && a.convolution == b.convolution
+        }
+        return sampleRate == other.sampleRate && mode == other.mode && channelMode == other.channelMode
+            && matches(linked, other.linked) && matches(left, other.left) && matches(right, other.right)
     }
 }
 
 struct EQAnalysisSnapshot: Equatable, Sendable {
     var signature: EQAnalysisSignature
-    var channelMode: EQChannelMode
+    var channelMode: EQChannelMode { signature.channelMode }
     var recommendedPreampDB: Double?
     var maximumUsableFrequency: Double
     var inactiveEnabledFilterCount: Int
-    var linkedPoints: [FrequencyResponsePoint]
-    var leftPoints: [FrequencyResponsePoint]
-    var rightPoints: [FrequencyResponsePoint]
-    private var linkedSourcePeakDB: Double?
-    private var leftSourcePeakDB: Double?
-    private var rightSourcePeakDB: Double?
-    private var linkedSourcePoints: [FrequencyResponsePoint]
-    private var leftSourcePoints: [FrequencyResponsePoint]
-    private var rightSourcePoints: [FrequencyResponsePoint]
+    var linkedPoints: [FrequencyResponsePoint] { curves[.linked]?.points ?? [] }
+    var leftPoints: [FrequencyResponsePoint] { curves[.left]?.points ?? [] }
+    var rightPoints: [FrequencyResponsePoint] { curves[.right]?.points ?? [] }
+
+    private struct Curve: Equatable, Sendable {
+        let source: [FrequencyResponsePoint]
+        var points: [FrequencyResponsePoint] = []
+
+        mutating func applyPreamp(_ preampDB: Double) {
+            points = source.map {
+                FrequencyResponsePoint(frequency: $0.frequency, magnitudeDB: preampDB + $0.magnitudeDB)
+            }
+        }
+    }
+
+    private var curves: [EQProfileChannel: Curve] = [:]
+    private var sourcePeaks: [EQProfileChannel: Double]?
 
     @concurrent
     static func analyze(
@@ -93,27 +85,20 @@ struct EQAnalysisSnapshot: Equatable, Sendable {
         cancellationCheck: @Sendable () throws -> Void = { try Task.checkCancellation() }
     ) async throws -> Self {
         var result = self
-        for channel in profile.channelMode == .linked ? [EQProfileChannel.linked] : [.left, .right] {
+        var peaks: [EQProfileChannel: Double] = [:]
+        for channel in profile.activeChannels {
             let settings = profile[channel: channel]
-            let peak = try Self.sourcePeakMagnitudeDB(
+            peaks[channel] = try EQProfileAnalysis.peakMagnitudeDB(
                 mode: profile.mode,
                 filters: settings.filters,
                 source: settings.convolution,
+                preampDB: 0,
                 sampleRate: signature.sampleRate,
                 cancellationCheck: cancellationCheck
             )
-            switch channel {
-            case .linked: result.linkedSourcePeakDB = peak
-            case .left: result.leftSourcePeakDB = peak
-            case .right: result.rightSourcePeakDB = peak
-            }
         }
-        result.recommendedPreampDB = Self.recommendedPreampDB(
-            profile: profile,
-            linkedSourcePeakDB: result.linkedSourcePeakDB,
-            leftSourcePeakDB: result.leftSourcePeakDB,
-            rightSourcePeakDB: result.rightSourcePeakDB
-        )
+        result.sourcePeaks = peaks
+        result.updateHeadroom(for: profile)
         try cancellationCheck()
         return result
     }
@@ -126,7 +111,6 @@ struct EQAnalysisSnapshot: Equatable, Sendable {
         try cancellationCheck()
         let sampleRate = EQAnalysisSignature.effectiveSampleRate(sampleRate)
         self.signature = EQAnalysisSignature(profile: profile, sampleRate: sampleRate)
-        self.channelMode = profile.channelMode
         self.maximumUsableFrequency = EQRouteFrequencyPolicy.maximumUsableFrequency(
             sampleRate: sampleRate
         )
@@ -135,53 +119,16 @@ struct EQAnalysisSnapshot: Equatable, Sendable {
             sampleRate: sampleRate
         )
 
-        switch profile.channelMode {
-        case .linked:
-            let sourcePoints = try Self.responsePoints(
-                mode: profile.mode,
-                filters: profile.filters,
-                source: profile.convolution,
-                preampDB: 0,
-                sampleRate: sampleRate,
-                cancellationCheck: cancellationCheck
+        for channel in profile.activeChannels {
+            let settings = profile[channel: channel]
+            let points = try Self.responsePoints(
+                mode: profile.mode, filters: settings.filters, source: settings.convolution,
+                sampleRate: sampleRate, cancellationCheck: cancellationCheck
             )
-            self.linkedSourcePeakDB = nil
-            self.leftSourcePeakDB = nil
-            self.rightSourcePeakDB = nil
-            self.linkedSourcePoints = sourcePoints
-            self.leftSourcePoints = []
-            self.rightSourcePoints = []
-            self.linkedPoints = Self.applyingPreamp(profile.preampDB, to: sourcePoints)
-            self.leftPoints = []
-            self.rightPoints = []
-        case .stereo:
-            let leftSourcePoints = try Self.responsePoints(
-                mode: profile.mode,
-                filters: profile.leftFilters,
-                source: profile.leftConvolution,
-                preampDB: 0,
-                sampleRate: sampleRate,
-                cancellationCheck: cancellationCheck
-            )
-            let rightSourcePoints = try Self.responsePoints(
-                mode: profile.mode,
-                filters: profile.rightFilters,
-                source: profile.rightConvolution,
-                preampDB: 0,
-                sampleRate: sampleRate,
-                cancellationCheck: cancellationCheck
-            )
-            self.linkedSourcePeakDB = nil
-            self.leftSourcePeakDB = nil
-            self.rightSourcePeakDB = nil
-            self.linkedSourcePoints = []
-            self.leftSourcePoints = leftSourcePoints
-            self.rightSourcePoints = rightSourcePoints
-            self.linkedPoints = []
-            self.leftPoints = Self.applyingPreamp(profile.leftPreampDB, to: leftSourcePoints)
-            self.rightPoints = Self.applyingPreamp(profile.rightPreampDB, to: rightSourcePoints)
+            var curve = Curve(source: points)
+            curve.applyPreamp(settings.preampDB)
+            curves[channel] = curve
         }
-        self.recommendedPreampDB = nil
         try cancellationCheck()
     }
 
@@ -193,99 +140,30 @@ struct EQAnalysisSnapshot: Equatable, Sendable {
 
         var updated = self
         updated.signature = nextSignature
-        switch profile.channelMode {
-        case .linked:
-            updated.linkedPoints = Self.applyingPreamp(
-                profile.preampDB,
-                to: linkedSourcePoints
-            )
-        case .stereo:
-            updated.leftPoints = Self.applyingPreamp(
-                profile.leftPreampDB,
-                to: leftSourcePoints
-            )
-            updated.rightPoints = Self.applyingPreamp(
-                profile.rightPreampDB,
-                to: rightSourcePoints
-            )
+        for channel in profile.activeChannels {
+            updated.curves[channel]?.applyPreamp(profile[channel: channel].preampDB)
         }
-        updated.recommendedPreampDB = Self.recommendedPreampDB(
-            profile: profile,
-            linkedSourcePeakDB: linkedSourcePeakDB,
-            leftSourcePeakDB: leftSourcePeakDB,
-            rightSourcePeakDB: rightSourcePeakDB
-        )
+        updated.updateHeadroom(for: profile)
         return updated
     }
 
-    private static func sourcePeakMagnitudeDB(
-        mode: EQMode,
-        filters: [EQFilter],
-        source: EQConvolutionSource?,
-        sampleRate: Double,
-        cancellationCheck: @Sendable () throws -> Void
-    ) throws -> Double {
-        if mode == .convolution {
-            return try FrequencyResponse.peakMagnitudeDB(
-                for: source,
-                preampDB: 0,
-                sampleRate: sampleRate,
-                cancellationCheck: cancellationCheck
-            )
-        }
-        return try FrequencyResponse.peakMagnitudeDB(
-            for: filters,
-            preampDB: 0,
-            sampleRate: sampleRate,
-            cancellationCheck: cancellationCheck
-        )
-    }
-
-    private static func applyingPreamp(
-        _ preampDB: Double,
-        to points: [FrequencyResponsePoint]
-    ) -> [FrequencyResponsePoint] {
-        points.map {
-            FrequencyResponsePoint(
-                frequency: $0.frequency,
-                magnitudeDB: preampDB + $0.magnitudeDB
-            )
-        }
-    }
-
-    private static func recommendedPreampDB(
-        profile: EQProfile,
-        linkedSourcePeakDB: Double?,
-        leftSourcePeakDB: Double?,
-        rightSourcePeakDB: Double?
-    ) -> Double? {
-        let renderedPeakDB: Double
-        switch profile.channelMode {
-        case .linked:
-            guard let linkedSourcePeakDB else { return nil }
-            renderedPeakDB = profile.preampDB + linkedSourcePeakDB
-        case .stereo:
-            guard let leftSourcePeakDB, let rightSourcePeakDB else { return nil }
-            renderedPeakDB = max(
-                profile.leftPreampDB + leftSourcePeakDB,
-                profile.rightPreampDB + rightSourcePeakDB
-            )
-        }
-        return profile.activePreampDB - max(renderedPeakDB + 0.5, 0)
+    private mutating func updateHeadroom(for profile: EQProfile) {
+        recommendedPreampDB = sourcePeaks?.map { channel, peak in
+            profile[channel: channel].preampDB + peak
+        }.max().map { profile.activePreampDB - max($0 + 0.5, 0) }
     }
 
     private static func responsePoints(
         mode: EQMode,
         filters: [EQFilter],
         source: EQConvolutionSource?,
-        preampDB: Double,
         sampleRate: Double,
         cancellationCheck: @Sendable () throws -> Void
     ) rethrows -> [FrequencyResponsePoint] {
         if mode == .convolution {
             return try FrequencyResponse.points(
                 for: source,
-                preampDB: preampDB,
+                preampDB: 0,
                 sampleRate: sampleRate,
                 cancellationCheck: cancellationCheck
             )
@@ -293,7 +171,7 @@ struct EQAnalysisSnapshot: Equatable, Sendable {
         try cancellationCheck()
         let points = FrequencyResponse.points(
             for: filters,
-            preampDB: preampDB,
+            preampDB: 0,
             sampleRate: sampleRate
         )
         try cancellationCheck()
@@ -301,9 +179,7 @@ struct EQAnalysisSnapshot: Equatable, Sendable {
     }
 
     var hasOffScaleResponse: Bool {
-        [linkedPoints, leftPoints, rightPoints].contains { points in
-            points.contains { !PlotScale.magnitudeRange.contains($0.magnitudeDB) }
-        }
+        curves.values.contains { $0.points.contains { !PlotScale.magnitudeRange.contains($0.magnitudeDB) } }
     }
 
     func readout(at frequency: Double) -> String? {
@@ -338,12 +214,15 @@ struct EQAnalysisSnapshot: Equatable, Sendable {
         let curveSummary: String
         switch channelMode {
         case .linked:
+            let range = magnitudeRange(in: linkedPoints)
             curveSummary = localized(
-                "Linked curve from \(localizedDecibels(minMagnitude(in: linkedPoints))) to \(localizedDecibels(maxMagnitude(in: linkedPoints))); recommended preamp \(preamp)"
+                "Linked curve from \(localizedDecibels(range.lowerBound)) to \(localizedDecibels(range.upperBound)); recommended preamp \(preamp)"
             )
         case .stereo:
+            let left = magnitudeRange(in: leftPoints)
+            let right = magnitudeRange(in: rightPoints)
             curveSummary = localized(
-                "Left curve from \(localizedDecibels(minMagnitude(in: leftPoints))) to \(localizedDecibels(maxMagnitude(in: leftPoints))); right curve from \(localizedDecibels(minMagnitude(in: rightPoints))) to \(localizedDecibels(maxMagnitude(in: rightPoints))); recommended preamp \(preamp)"
+                "Left curve from \(localizedDecibels(left.lowerBound)) to \(localizedDecibels(left.upperBound)); right curve from \(localizedDecibels(right.lowerBound)) to \(localizedDecibels(right.upperBound)); recommended preamp \(preamp)"
             )
         }
         guard let inactiveFilterSummary else {
@@ -364,11 +243,8 @@ struct EQAnalysisSnapshot: Equatable, Sendable {
         return localized("\(count) enabled filters above \(ceiling) are inactive on this route")
     }
 
-    private func minMagnitude(in points: [FrequencyResponsePoint]) -> Double {
-        points.map(\.magnitudeDB).min() ?? 0
-    }
-
-    private func maxMagnitude(in points: [FrequencyResponsePoint]) -> Double {
-        points.map(\.magnitudeDB).max() ?? 0
+    private func magnitudeRange(in points: [FrequencyResponsePoint]) -> ClosedRange<Double> {
+        let magnitudes = points.map(\.magnitudeDB)
+        return (magnitudes.min() ?? 0)...(magnitudes.max() ?? 0)
     }
 }

@@ -1,10 +1,8 @@
 import Foundation
 @preconcurrency import UserNotifications
 
-private extension Notification.Name {
-    static let glassEQOpenOutputSettings = Notification.Name(
-        "com.glasseq.openOutputSettings"
-    )
+extension Notification.Name {
+    static let glassEQOpenOutputSettingsRequest = Notification.Name("com.glasseq.openOutputSettings")
 }
 
 @MainActor
@@ -206,37 +204,9 @@ final class AggregateBufferNotifier: NSObject,
         }
         await MainActor.run {
             NotificationCenter.default.post(
-                name: .glassEQOpenOutputSettings,
+                name: .glassEQOpenOutputSettingsRequest,
                 object: nil
             )
         }
-    }
-}
-
-@MainActor
-final class NoopAggregateBufferNotifier: AggregateBufferChangeNotifying {
-    func notifyBluetoothBufferDefault() {}
-
-    func notifyBufferIncrease(
-        outputName _: String,
-        previousFrameSize _: UInt32,
-        newFrameSize _: UInt32
-    ) {}
-
-    func notifyFixedBufferRebuild(
-        outputName _: String,
-        frameSize _: UInt32
-    ) {}
-
-    func notifyTemporaryBufferIncrease(
-        outputName _: String,
-        preferredFrameSize _: UInt32,
-        runtimeFrameSize _: UInt32
-    ) {}
-}
-
-extension Notification.Name {
-    static var glassEQOpenOutputSettingsRequest: Notification.Name {
-        .glassEQOpenOutputSettings
     }
 }

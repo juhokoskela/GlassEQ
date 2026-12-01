@@ -28,26 +28,16 @@ public struct EQTransitionRenderResult: ~Copyable, Sendable {
 
     @inline(__always)
     public func incomingBlendWeight(frameOffset: Int) -> Float {
-        guard let blendStartFrame,
-            blendFrameCount > 0
-        else {
-            return 0
-        }
-        if blendFrameCount == 1 {
-            return 1
-        }
-        let transitionFrame = min(
-            max(blendStartFrame + max(frameOffset, 0), 0),
-            blendFrameCount - 1
-        )
-        return Self.smoothstep(
-            Float(transitionFrame) / Float(blendFrameCount - 1)
-        )
+        guard let blendStartFrame, blendFrameCount > 0 else { return 0 }
+        let (frame, overflow) = blendStartFrame.addingReportingOverflow(max(frameOffset, 0))
+        return overflow ? 1 : Self.blendWeight(frame: frame, count: blendFrameCount)
     }
 
     @inline(__always)
-    static func smoothstep(_ progress: Float) -> Float {
-        progress * progress * (3 - 2 * progress)
+    fileprivate static func blendWeight(frame: Int, count: Int) -> Float {
+        guard count > 1, frame < count - 1 else { return 1 }
+        let progress = Float(max(frame, 0)) / Float(count - 1)
+        return progress * progress * (3 - 2 * progress)
     }
 }
 
@@ -180,71 +170,18 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
         guard availableFrames > 0 else {
             return EQTransitionRenderResult(programmeComparison: programmeComparisonSnapshot)
         }
-        guard channels == self.channelCount,
-            availableFrames * channels <= alternateSamples.count
-        else {
-            return processActiveProcessor(
-                samples,
-                frameCount: availableFrames,
-                channelCount: channels
-            )
+        if channels == self.channelCount, availableFrames * channels <= alternateSamples.count {
+            if comparisonPhase == .active {
+                return processProgrammeComparison(samples, frameCount: availableFrames, channelCount: channels)
+            }
+            if incomingProcessor != nil {
+                return processStandardTransition(samples, frameCount: availableFrames, channelCount: channels)
+            }
         }
-
-        if comparisonPhase == .active {
-            return processProgrammeComparison(
-                samples,
-                frameCount: availableFrames,
-                channelCount: channels
-            )
-        }
-        if incomingProcessor != nil {
-            return processStandardTransition(
-                samples,
-                frameCount: availableFrames,
-                channelCount: channels
-            )
-        }
-
-        return processActiveProcessor(
-            samples,
-            frameCount: availableFrames,
-            channelCount: channels
-        )
-    }
-
-    private mutating func processActiveProcessor(
-        _ samples: UnsafeMutableBufferPointer<Float>,
-        frameCount: Int,
-        channelCount: Int
-    ) -> EQTransitionRenderResult {
-        guard !activeProcessor.configuration.isBypassed else {
-            return EQTransitionRenderResult(
-                programmeComparison: programmeComparisonSnapshot
-            )
-        }
-        guard activeProcessor.configuration.usesConvolution else {
-            let saturated = activeProcessor.processInterleavedWithDiagnostics(
-                samples,
-                frameCount: frameCount,
-                channelCount: channelCount
-            )
-            return EQTransitionRenderResult(
-                saturatedSamples: saturated,
-                programmeComparison: programmeComparisonSnapshot
-            )
-        }
-
-        let diagnostics = activeProcessor.processInterleavedLinearlyWithDiagnostics(
-            samples,
-            frameCount: frameCount,
-            channelCount: channelCount
-        )
+        let rendered = activeProcessor.renderProtected(samples, frameCount: availableFrames, channelCount: channels)
         return EQTransitionRenderResult(
-            saturatedSamples: diagnostics.nonFiniteSamples
-                &+ Self.protect(samples, frameCount: frameCount, channelCount: channelCount),
-            programmeComparison: programmeComparisonSnapshot,
-            workTiming: diagnostics.workTiming
-        )
+            saturatedSamples: rendered.saturatedSamples, programmeComparison: programmeComparisonSnapshot,
+            workTiming: rendered.workTiming)
     }
 
     private mutating func processStandardTransition(
@@ -259,7 +196,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
                 start: alternateStorage.baseAddress,
                 count: sampleCount
             )
-            Self.copy(samples, into: alternate, sampleCount: sampleCount)
+            alternate.baseAddress!.update(from: samples.baseAddress!, count: sampleCount)
 
             let activeDiagnostics = activeProcessor.processInterleavedLinearlyWithDiagnostics(
                 samples,
@@ -280,7 +217,8 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             if warmupFramesRemaining > 0 {
                 warmupFramesRemaining = max(warmupFramesRemaining - frameCount, 0)
                 if !activeIsDry {
-                    saturated &+= Self.protect(samples, frameCount: frameCount, channelCount: channelCount)
+                    saturated &+= EQProcessor.protectInterleavedWithDiagnostics(
+                        samples, frameCount: frameCount, channelCount: channelCount)
                 }
                 result = EQTransitionRenderResult(
                     saturatedSamples: saturated,
@@ -291,19 +229,18 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
 
             // A bypass fade mixes transparent dry samples with the protected wet output.
             if incomingIsDry && !activeIsDry {
-                saturated &+= Self.protect(samples, frameCount: frameCount, channelCount: channelCount)
+                saturated &+= EQProcessor.protectInterleavedWithDiagnostics(
+                    samples, frameCount: frameCount, channelCount: channelCount)
             } else if activeIsDry && !incomingIsDry {
-                saturated &+= Self.protect(alternate, frameCount: frameCount, channelCount: channelCount)
+                saturated &+= EQProcessor.protectInterleavedWithDiagnostics(
+                    alternate, frameCount: frameCount, channelCount: channelCount)
             }
 
             let renderedBlendStartFrame = blendedFrames
-            let blendWindow = EQTransitionRenderResult(
-                blendStartFrame: renderedBlendStartFrame,
-                blendFrameCount: blendFrameCount
-            )
             var sampleIndex = 0
             for frame in 0..<frameCount {
-                let incomingWeight = blendWindow.incomingBlendWeight(frameOffset: frame)
+                let incomingWeight = EQTransitionRenderResult.blendWeight(
+                    frame: renderedBlendStartFrame + frame, count: blendFrameCount)
                 if incomingWeight == 1 {
                     for channel in 0..<channelCount {
                         samples[sampleIndex + channel] = alternate[sampleIndex + channel]
@@ -319,42 +256,24 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             }
             blendedFrames += frameCount
             if !activeIsDry && !incomingIsDry {
-                saturated &+= Self.protect(samples, frameCount: frameCount, channelCount: channelCount)
+                saturated &+= EQProcessor.protectInterleavedWithDiagnostics(
+                    samples, frameCount: frameCount, channelCount: channelCount)
             }
 
-            guard blendedFrames >= blendFrameCount,
-                incomingProcessor != nil
-            else {
-                result = EQTransitionRenderResult(
-                    saturatedSamples: saturated,
-                    blendStartFrame: renderedBlendStartFrame,
-                    blendFrameCount: blendFrameCount,
-                    workTiming: workTiming
-                )
-                return
-            }
-
+            result = EQTransitionRenderResult(
+                saturatedSamples: saturated, blendStartFrame: renderedBlendStartFrame,
+                blendFrameCount: blendFrameCount, workTiming: workTiming)
+            guard blendedFrames >= blendFrameCount else { return }
             var retiredProcessor = incomingProcessor.take()!
             swap(&activeProcessor, &retiredProcessor)
             blendedFrames = 0
-            if comparisonPhase == .entering {
-                comparisonPhase = .active
-                comparisonSelection = .equalized
-                comparisonSelectionStartWeight = 0
-                comparisonSelectionWeight = 0
-                comparisonSelectionBlendedFrames = blendFrameCount
-                comparisonExitGainStart = nil
-                comparisonExitGainBlendedFrames = 0
-                programmeLoudnessMatcher.reset()
-            }
-            result = EQTransitionRenderResult(
-                saturatedSamples: saturated,
-                completedTransition: true,
-                retiredProcessor: retiredProcessor,
-                blendStartFrame: renderedBlendStartFrame,
-                blendFrameCount: blendFrameCount,
-                workTiming: workTiming
-            )
+            result.completedTransition = true
+            result.retiredProcessor = consume retiredProcessor
+        }
+        if result.completedTransition, comparisonPhase == .entering {
+            comparisonPhase = .active
+            resetComparisonFades()
+            programmeLoudnessMatcher.reset()
         }
         result.programmeComparison = programmeComparisonSnapshot
         return result
@@ -401,33 +320,22 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
                     channelCount: channelCount
                 )
                 let selectionTarget: Float = comparisonSelection == .reference ? 1 : 0
-                let referenceWeight: Float
+                if comparisonSelectionBlendedFrames < blendFrameCount {
+                    let progress = EQTransitionRenderResult.blendWeight(
+                        frame: comparisonSelectionBlendedFrames, count: blendFrameCount)
+                    comparisonSelectionWeight =
+                        comparisonSelectionStartWeight + (selectionTarget - comparisonSelectionStartWeight) * progress
+                    comparisonSelectionBlendedFrames += 1
+                }
                 if comparisonSelectionBlendedFrames >= blendFrameCount {
                     comparisonSelectionWeight = selectionTarget
-                    referenceWeight = selectionTarget
-                } else {
-                    let progress =
-                        blendFrameCount == 1
-                        ? 1
-                        : EQTransitionRenderResult.smoothstep(
-                            Float(comparisonSelectionBlendedFrames)
-                                / Float(blendFrameCount - 1)
-                        )
-                    comparisonSelectionWeight =
-                        comparisonSelectionStartWeight
-                        + (selectionTarget - comparisonSelectionStartWeight) * progress
-                    comparisonSelectionBlendedFrames += 1
-                    if comparisonSelectionBlendedFrames >= blendFrameCount {
-                        comparisonSelectionWeight = selectionTarget
-                    }
-                    referenceWeight = comparisonSelectionWeight
                 }
                 for channel in 0..<channelCount {
                     let equalizedSample = samples[sampleIndex + channel] * match.equalized
                     let referenceSample = alternate[sampleIndex + channel] * match.reference
                     samples[sampleIndex + channel] =
                         equalizedSample
-                        + (referenceSample - equalizedSample) * referenceWeight
+                        + (referenceSample - equalizedSample) * comparisonSelectionWeight
                 }
                 sampleIndex += channelCount
             }
@@ -447,7 +355,8 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             result = EQTransitionRenderResult(
                 saturatedSamples: equalizedDiagnostics.nonFiniteSamples
                     &+ referenceNonFinite
-                    &+ Self.protect(samples, frameCount: frameCount, channelCount: channelCount),
+                    &+ EQProcessor.protectInterleavedWithDiagnostics(
+                        samples, frameCount: frameCount, channelCount: channelCount),
                 workTiming: equalizedDiagnostics.workTiming
             )
         }
@@ -471,16 +380,8 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
         )
         var sampleIndex = 0
         for frame in 0..<frameCount {
-            let transitionFrame = min(
-                comparisonExitGainBlendedFrames + frame,
-                blendFrameCount - 1
-            )
-            let progress =
-                blendFrameCount == 1
-                ? 1
-                : EQTransitionRenderResult.smoothstep(
-                    Float(transitionFrame) / Float(blendFrameCount - 1)
-                )
+            let progress = EQTransitionRenderResult.blendWeight(
+                frame: comparisonExitGainBlendedFrames + frame, count: blendFrameCount)
             let gain = gainStart + (1 - gainStart) * progress
             for channel in 0..<channelCount {
                 samples[sampleIndex + channel] *= gain
@@ -493,7 +394,8 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
         }
         return EQTransitionRenderResult(
             saturatedSamples: diagnostics.nonFiniteSamples
-                &+ Self.protect(samples, frameCount: frameCount, channelCount: channelCount),
+                &+ EQProcessor.protectInterleavedWithDiagnostics(
+                    samples, frameCount: frameCount, channelCount: channelCount),
             programmeComparison: programmeComparisonSnapshot,
             workTiming: diagnostics.workTiming
         )
@@ -501,13 +403,17 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
 
     private mutating func finishProgrammeComparison() {
         comparisonPhase = .inactive
+        resetComparisonFades()
+        beginStandardTransition()
+    }
+
+    private mutating func resetComparisonFades() {
         comparisonExitGainStart = nil
         comparisonExitGainBlendedFrames = 0
         comparisonSelection = .equalized
         comparisonSelectionStartWeight = 0
         comparisonSelectionWeight = 0
         comparisonSelectionBlendedFrames = blendFrameCount
-        beginStandardTransition()
     }
 
     private mutating func beginStandardTransition() {
@@ -516,27 +422,5 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             incomingProcessor?.requiredWarmupFrames ?? 0
         )
         blendedFrames = 0
-    }
-
-    private static func copy(
-        _ source: UnsafeMutableBufferPointer<Float>,
-        into destination: UnsafeMutableBufferPointer<Float>,
-        sampleCount: Int
-    ) {
-        for index in 0..<sampleCount {
-            destination[index] = source[index]
-        }
-    }
-
-    private static func protect(
-        _ samples: UnsafeMutableBufferPointer<Float>,
-        frameCount: Int,
-        channelCount: Int
-    ) -> UInt64 {
-        EQProcessor.protectInterleavedWithDiagnostics(
-            samples,
-            frameCount: frameCount,
-            channelCount: channelCount
-        )
     }
 }

@@ -1,4 +1,4 @@
-@testable @_spi(GlassEQSettingsUI) import GlassEQCore
+@testable import GlassEQCore
 import Foundation
 import Testing
 
@@ -57,6 +57,29 @@ struct EQCoreTests {
         #expect(
             abs(FrequencyResponse.peakMagnitudeDB(for: [disabled], preampDB: -3, sampleRate: 48_000) + 3)
                 < 0.000_000_001)
+    }
+
+    @Test
+    func frequencyResponseNonThrowingOverloadsCompileAndPreserveFailureSentinel() {
+        let filter = EQFilter(kind: .peak, frequency: 1_000, gainDB: 6, q: 1)
+        let filterPeak = FrequencyResponse.peakMagnitudeDB(for: [filter], preampDB: -1, sampleRate: 48_000)
+        #expect(filterPeak > 4.9 && filterPeak < 5.1)
+
+        let validCurve = EQConvolutionSource.magnitudeCurve(
+            MagnitudeCurveSource(points: [
+                EQMagnitudePoint(frequency: 20, gainDB: 0),
+                EQMagnitudePoint(frequency: 20_000, gainDB: 3),
+            ]))
+        let curvePoints = FrequencyResponse.points(for: validCurve, preampDB: 0, sampleRate: 48_000, count: 4)
+        #expect(curvePoints.count == 4)
+        let curvePeak = FrequencyResponse.peakMagnitudeDB(for: validCurve, preampDB: 0, sampleRate: 48_000)
+        #expect(curvePeak.isFinite && curvePeak > 2.9)
+
+        let invalidCurve = EQConvolutionSource.magnitudeCurve(
+            MagnitudeCurveSource(points: [
+                EQMagnitudePoint(frequency: 20, gainDB: 0)
+            ]))
+        #expect(FrequencyResponse.peakMagnitudeDB(for: invalidCurve, preampDB: 0, sampleRate: 48_000).isInfinite)
     }
 
     @Test
@@ -229,80 +252,18 @@ struct EQCoreTests {
         #expect(recommended > -12.6)
     }
 
-    @Test
-    func recommendedPreampBoundsNarrowLowFrequencyFloatPeak() throws {
-        let filter = EQFilter(kind: .peak, frequency: 10, gainDB: 12, q: 100)
-        let peak = FrequencyResponse.peakMagnitudeDB(
-            for: [filter],
-            preampDB: 0,
-            sampleRate: 48_000
-        )
-        let profile = EQProfile(
-            name: "Low narrow peak",
-            mode: .parametric,
-            filters: [filter]
-        )
-        let recommended = try testRecommendedPreampDB(
-            profile: profile,
-            sampleRate: 48_000
-        )
-
-        #expect(peak > 11.9)
-        #expect(peak < 12.1)
-        #expect(peak + recommended <= -0.49)
-    }
-
-    @Test
-    func recommendedPreampBoundsNarrowHighFrequencyFloatPeak() throws {
-        let filter = EQFilter(
-            kind: .peak,
-            frequency: 19_641.5878,
-            gainDB: 12,
-            q: 100
-        )
-        let peak = FrequencyResponse.peakMagnitudeDB(
-            for: [filter],
-            preampDB: 0,
-            sampleRate: 48_000
-        )
-        let profile = EQProfile(
-            name: "High narrow peak",
-            mode: .parametric,
-            filters: [filter]
-        )
-        let recommended = try testRecommendedPreampDB(
-            profile: profile,
-            sampleRate: 48_000
-        )
-
-        #expect(peak > 11.9)
-        #expect(peak < 12.1)
-        #expect(peak + recommended <= -0.49)
-    }
-
-    @Test
-    func recommendedPreampIncludesHighShelfResponseAboveGraphCeiling() throws {
-        let filter = EQFilter(
-            kind: .highShelf,
-            frequency: 18_000,
-            gainDB: 12,
-            q: 0.707
-        )
-
-        let peak = FrequencyResponse.peakMagnitudeDB(
-            for: [filter],
-            preampDB: 0,
-            sampleRate: 48_000
-        )
-        let profile = EQProfile(
-            name: "High shelf",
-            mode: .parametric,
-            filters: [filter]
-        )
-        let recommended = try testRecommendedPreampDB(
-            profile: profile,
-            sampleRate: 48_000
-        )
+    @Test(arguments: [
+        (FilterKind.peak, 10.0, 100.0),
+        (.peak, 19_641.5878, 100),
+        (.highShelf, 18_000, 0.707),
+    ])
+    func recommendedPreampBoundsNarrowPeaksAndHighShelfAboveGraphCeiling(kind: FilterKind, frequency: Double, q: Double)
+        throws
+    {
+        let filter = EQFilter(kind: kind, frequency: frequency, gainDB: 12, q: q)
+        let peak = FrequencyResponse.peakMagnitudeDB(for: [filter], preampDB: 0, sampleRate: 48_000)
+        let profile = EQProfile(name: "Headroom", mode: .parametric, filters: [filter])
+        let recommended = try testRecommendedPreampDB(profile: profile, sampleRate: 48_000)
 
         #expect(peak > 11.9)
         #expect(peak < 12.1)
@@ -389,11 +350,9 @@ struct EQCoreTests {
         #expect(response.count == 3)
     }
 
-    @Test
-    func impulseResponseRecommendationBoundsNarrowInterProbePeak() throws {
+    @Test(arguments: [(ImpulseResponseSource.maximumFrameCount, 4_041), (1_000, 37)])
+    func impulseResponseRecommendationBoundsNarrowInterProbePeak(frameCount: Int, frequencyBin: Int) throws {
         let sampleRate = 48_000.0
-        let frameCount = ImpulseResponseSource.maximumFrameCount
-        let frequencyBin = 4_041
         let frequency = sampleRate * Double(frequencyBin) / Double(frameCount)
         let targetMagnitude = pow(10, 12.0 / 20)
         let coefficientScale = 2 * targetMagnitude / Double(frameCount)
@@ -404,16 +363,7 @@ struct EQCoreTests {
                         2 * Double.pi * Double(frequencyBin * index) / Double(frameCount)
                     ))
         }
-        let profile = EQProfile(
-            name: "Narrow peak",
-            mode: .convolution,
-            filters: [],
-            convolution: .impulseResponse(
-                ImpulseResponseSource(
-                    sampleRate: sampleRate,
-                    samples: samples
-                ))
-        )
+        let profile = impulseProfile("Narrow peak", sampleRate: sampleRate, samples: samples)
 
         let renderedPeak = impulseMagnitudeDB(
             samples: samples,
@@ -425,49 +375,7 @@ struct EQCoreTests {
             sampleRate: sampleRate
         )
 
-        #expect(samples.count == ImpulseResponseSource.maximumFrameCount)
-        #expect(abs(renderedPeak - 12) < 0.001)
-        #expect(renderedPeak + recommended <= -0.49)
-        #expect(recommended > -12.8)
-        #expect(recommended < -12.5)
-    }
-
-    @Test
-    func importedImpulseRecommendationUsesCertifiedNonPowerOfTwoBound() throws {
-        let sampleRate = 48_000.0
-        let frameCount = 1_000
-        let frequencyBin = 37
-        let frequency = sampleRate * Double(frequencyBin) / Double(frameCount)
-        let targetMagnitude = pow(10, 12.0 / 20)
-        let coefficientScale = 2 * targetMagnitude / Double(frameCount)
-        let samples = (0..<frameCount).map { index in
-            Float(
-                coefficientScale
-                    * cos(
-                        2 * Double.pi * Double(frequencyBin * index) / Double(frameCount)
-                    ))
-        }
-        let profile = EQProfile(
-            name: "Non-power-of-two impulse",
-            mode: .convolution,
-            filters: [],
-            convolution: .impulseResponse(
-                ImpulseResponseSource(
-                    sampleRate: sampleRate,
-                    samples: samples
-                ))
-        )
-
-        let renderedPeak = impulseMagnitudeDB(
-            samples: samples,
-            frequency: frequency,
-            sampleRate: sampleRate
-        )
-        let recommended = try testRecommendedPreampDB(
-            profile: profile,
-            sampleRate: sampleRate
-        )
-
+        #expect(samples.count == frameCount)
         #expect(abs(renderedPeak - 12) < 0.001)
         #expect(renderedPeak + recommended <= -0.49)
         #expect(recommended > -12.8)
@@ -526,17 +434,7 @@ struct EQCoreTests {
             filters: [],
             convolution: .magnitudeCurve(curve)
         )
-        let impulse = try MinimumPhaseFIRCompiler.compile(
-            points: curve.points,
-            sampleRate: sampleRate,
-            maximumUsableFrequency: routeCeiling
-        )
-
-        let compiledPeak = impulseMagnitudeDB(
-            samples: impulse,
-            frequency: frequency,
-            sampleRate: sampleRate
-        )
+        let compiledPeak = try compiledGainDB(curve, at: frequency, sampleRate: sampleRate)
         let recommended = try testRecommendedPreampDB(
             profile: profile,
             sampleRate: sampleRate
@@ -559,7 +457,6 @@ struct EQCoreTests {
     @Test
     func responseCurveRecommendationBoundsRouteCeilingTransition() throws {
         let sampleRate = 16_000.0
-        let routeCeiling = EQRouteFrequencyPolicy.maximumUsableFrequency(sampleRate: sampleRate)
         let curve = MagnitudeCurveSource(points: [
             EQMagnitudePoint(frequency: 20, gainDB: 0),
             EQMagnitudePoint(frequency: 7_000, gainDB: 12),
@@ -572,17 +469,7 @@ struct EQCoreTests {
             filters: [],
             convolution: .magnitudeCurve(curve)
         )
-        let impulse = try MinimumPhaseFIRCompiler.compile(
-            points: curve.points,
-            sampleRate: sampleRate,
-            maximumUsableFrequency: routeCeiling
-        )
-
-        let compiledPeak = impulseMagnitudeDB(
-            samples: impulse,
-            frequency: 7_197.8,
-            sampleRate: sampleRate
-        )
+        let compiledPeak = try compiledGainDB(curve, at: 7_197.8, sampleRate: sampleRate)
         let recommended = try testRecommendedPreampDB(
             profile: profile,
             sampleRate: sampleRate
@@ -631,16 +518,7 @@ struct EQCoreTests {
     @Test
     func routeCeilingDoesNotAlterImportedImpulseResponse() throws {
         let samples: [Float] = [0.5, -0.25, 0.125, -0.0625]
-        let profile = EQProfile(
-            name: "Imported impulse",
-            mode: .convolution,
-            filters: [],
-            convolution: .impulseResponse(
-                ImpulseResponseSource(
-                    sampleRate: 16_000,
-                    samples: samples
-                ))
-        )
+        let profile = impulseProfile("Imported impulse", sampleRate: 16_000, samples: samples)
         let renderConfiguration = try EQRenderConfiguration.prepare(
             profile: profile,
             sampleRate: 16_000,
@@ -774,20 +652,9 @@ struct EQCoreTests {
                 EQFilter(kind: .peak, frequency: 72, gainDB: 3, q: 5),
             ]
         )
-        let sampleRate = 48_000.0
-        var runtimeSamples = makeStereoTestBlock(frameCount: 1_024, sampleRate: sampleRate)
-        var legacySamples = runtimeSamples
-        var processor = EQProcessor(
-            configuration: EQConfiguration(profile: profile, sampleRate: sampleRate, channelCount: 2))
-
-        processor.processInterleaved(&runtimeSamples, channelCount: 2)
-        legacyProcessInterleaved(&legacySamples, profile: profile, sampleRate: sampleRate, channelCount: 2)
-
-        let maxDelta =
-            zip(runtimeSamples, legacySamples)
-            .map { abs($0 - $1) }
-            .max() ?? 0
-        #expect(maxDelta < 0.000_5)
+        expectRuntimeMatchesLegacy(
+            profile: profile, samples: makeStereoTestBlock(frameCount: 1_024, sampleRate: 48_000),
+            sampleRate: 48_000, tolerance: 0.000_5)
     }
 
     @Test
@@ -799,22 +666,24 @@ struct EQCoreTests {
                 filter.gainDB = Double((index % 7) - 3)
                 return filter
             })
-        let sampleRate = 48_000.0
-        var runtimeSamples = [Float](repeating: 0, count: 2 * 512)
-        runtimeSamples[0] = 0.8
-        runtimeSamples[1] = -0.4
-        var legacySamples = runtimeSamples
+        var samples = [Float](repeating: 0, count: 2 * 512)
+        samples[0] = 0.8
+        samples[1] = -0.4
+        expectRuntimeMatchesLegacy(profile: profile, samples: samples, sampleRate: 48_000, tolerance: 0.000_05)
+    }
+
+    private func expectRuntimeMatchesLegacy(
+        profile: EQProfile, samples: [Float], sampleRate: Double, tolerance: Float,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        var runtimeSamples = samples
+        var legacySamples = samples
         var processor = EQProcessor(
             configuration: EQConfiguration(profile: profile, sampleRate: sampleRate, channelCount: 2))
-
         processor.processInterleaved(&runtimeSamples, channelCount: 2)
         legacyProcessInterleaved(&legacySamples, profile: profile, sampleRate: sampleRate, channelCount: 2)
-
-        let maxDelta =
-            zip(runtimeSamples, legacySamples)
-            .map { abs($0 - $1) }
-            .max() ?? 0
-        #expect(maxDelta < 0.000_05)
+        let maxDelta = zip(runtimeSamples, legacySamples).map { abs($0 - $1) }.max() ?? 0
+        #expect(maxDelta < tolerance, sourceLocation: sourceLocation)
     }
 
     @Test
@@ -968,10 +837,7 @@ struct EQCoreTests {
         #expect(keptBusyCandidate)
 
         var samples = [Float](repeating: 0.25, count: 8)
-        var result = EQTransitionRenderResult()
-        samples.withUnsafeMutableBufferPointer {
-            result = transition.processInterleavedWithDiagnostics($0, frameCount: 4, channelCount: 2)
-        }
+        var result = transition.render(&samples, channels: 2)
         #expect(result.completedTransition == true)
         var retired = result.retiredProcessor.take()
         let transferredRetiredProcessor = retired != nil && result.retiredProcessor == nil
@@ -983,44 +849,17 @@ struct EQCoreTests {
 
     @Test
     func wholeBankTransitionUsesSampleAccurateSmoothstepBlend() {
-        let active = EQProfile(name: "Active", mode: .parametric, filters: [])
-        let incoming = EQProfile(
-            name: "Incoming",
-            mode: .parametric,
-            preampDB: 6.020_599_913,
-            filters: []
-        )
-        var transition = RealtimeEQTransition(
-            activeProcessor: EQProcessor(
-                configuration: EQConfiguration(
-                    profile: active,
-                    sampleRate: 1_000,
-                    channelCount: 1
-                )),
-            maximumFrameCount: 4,
-            channelCount: 1,
-            sampleRate: 1_000,
-            warmupSeconds: 0,
-            blendSeconds: 0.004
-        )
-        var candidate: EQProcessor? = EQProcessor(
-            configuration: EQConfiguration(
-                profile: incoming,
-                sampleRate: 1_000,
-                channelCount: 1
-            ))
+        let active = EQProfile.flatParametric
+        let incoming = doubleGainProfile
+        var transition = monoTransition(
+            active, sampleRate: 1_000, maximumFrames: 4,
+            warmupSeconds: 0, blendSeconds: 0.004)
+        var candidate: EQProcessor? = monoProcessor(incoming, sampleRate: 1_000)
         let didBegin = transition.beginTransition(to: &candidate)
         #expect(didBegin)
         var samples = [Float](repeating: 0.25, count: 4)
 
-        var result = EQTransitionRenderResult()
-        samples.withUnsafeMutableBufferPointer {
-            result = transition.processInterleavedWithDiagnostics(
-                $0,
-                frameCount: 4,
-                channelCount: 1
-            )
-        }
+        let result = transition.render(&samples, channels: 1)
 
         #expect(abs(samples[0] - 0.25) < 0.000_001)
         #expect(abs(samples[1] - 0.314_814_8) < 0.000_001)
@@ -1034,44 +873,17 @@ struct EQCoreTests {
 
     @Test
     func wholeBankTransitionWarmsIncomingBankBeforeBlending() {
-        let active = EQProfile(name: "Active", mode: .parametric, filters: [])
-        let incoming = EQProfile(
-            name: "Incoming",
-            mode: .parametric,
-            preampDB: 6.020_599_913,
-            filters: []
-        )
-        var transition = RealtimeEQTransition(
-            activeProcessor: EQProcessor(
-                configuration: EQConfiguration(
-                    profile: active,
-                    sampleRate: 1_000,
-                    channelCount: 1
-                )),
-            maximumFrameCount: 4,
-            channelCount: 1,
-            sampleRate: 1_000,
-            warmupSeconds: 0.004,
-            blendSeconds: 0.004
-        )
-        var candidate: EQProcessor? = EQProcessor(
-            configuration: EQConfiguration(
-                profile: incoming,
-                sampleRate: 1_000,
-                channelCount: 1
-            ))
+        let active = EQProfile.flatParametric
+        let incoming = doubleGainProfile
+        var transition = monoTransition(
+            active, sampleRate: 1_000, maximumFrames: 4,
+            warmupSeconds: 0.004, blendSeconds: 0.004)
+        var candidate: EQProcessor? = monoProcessor(incoming, sampleRate: 1_000)
         let didBegin = transition.beginTransition(to: &candidate)
         #expect(didBegin)
         var warmup = [Float](repeating: 0.25, count: 4)
 
-        var warmupResult = EQTransitionRenderResult()
-        warmup.withUnsafeMutableBufferPointer {
-            warmupResult = transition.processInterleavedWithDiagnostics(
-                $0,
-                frameCount: 4,
-                channelCount: 1
-            )
-        }
+        let warmupResult = transition.render(&warmup, channels: 1)
 
         #expect(warmup == [0.25, 0.25, 0.25, 0.25])
         #expect(warmupResult.completedTransition == false)
@@ -1080,7 +892,7 @@ struct EQCoreTests {
 
     @Test
     func convolutionTransitionWarmsEntireImpulseHistoryBeforeBlending() throws {
-        let active = EQProfile(name: "Active", mode: .parametric, filters: [])
+        let active = EQProfile.flatParametric
         var incoming = EQProfile.flatConvolution
         incoming.preampDB = 6.020_599_913
         let incomingConfiguration = try EQRenderConfiguration.prepare(
@@ -1088,19 +900,9 @@ struct EQCoreTests {
             sampleRate: 48_000,
             channelCount: 1
         )
-        var transition = RealtimeEQTransition(
-            activeProcessor: EQProcessor(
-                configuration: EQConfiguration(
-                    profile: active,
-                    sampleRate: 48_000,
-                    channelCount: 1
-                )),
-            maximumFrameCount: 480,
-            channelCount: 1,
-            sampleRate: 48_000,
-            warmupSeconds: 0,
-            blendSeconds: 4.0 / 48_000
-        )
+        var transition = monoTransition(
+            active, sampleRate: 48_000, maximumFrames: 480,
+            warmupSeconds: 0, blendSeconds: 4.0 / 48_000)
         var candidate: EQProcessor? = EQProcessor(
             renderConfiguration: incomingConfiguration
         )
@@ -1115,14 +917,7 @@ struct EQCoreTests {
                 PreparedConvolutionKernel.tapCount - 1 - renderedFrames
             )
             var samples = [Float](repeating: 0.25, count: frameCount)
-            var result = EQTransitionRenderResult()
-            samples.withUnsafeMutableBufferPointer {
-                result = transition.processInterleavedWithDiagnostics(
-                    $0,
-                    frameCount: frameCount,
-                    channelCount: 1
-                )
-            }
+            let result = transition.render(&samples, channels: 1)
             #expect(samples.allSatisfy { abs($0 - 0.25) < 0.000_001 })
             #expect(result.completedTransition == false)
             #expect(result.workTiming.directHeadHostTicks > 0)
@@ -1135,14 +930,7 @@ struct EQCoreTests {
         #expect(observedTailCompletion)
 
         var blend = [Float](repeating: 0.25, count: 4)
-        var blendResult = EQTransitionRenderResult()
-        blend.withUnsafeMutableBufferPointer {
-            blendResult = transition.processInterleavedWithDiagnostics(
-                $0,
-                frameCount: 4,
-                channelCount: 1
-            )
-        }
+        let blendResult = transition.render(&blend, channels: 1)
         #expect(abs(blend[0] - 0.25) < 0.000_01)
         #expect(abs(blend[3] - 0.5) < 0.000_01)
         #expect(blendResult.completedTransition == true)
@@ -1150,7 +938,7 @@ struct EQCoreTests {
 
     @Test
     func wholeBankTransitionAllowsFilterTopologyChanges() {
-        let active = EQProfile(name: "Active", mode: .parametric, filters: [])
+        let active = EQProfile.flatParametric
         let incoming = EQProfile(
             name: "Incoming",
             mode: .parametric,
@@ -1159,38 +947,16 @@ struct EQCoreTests {
                 EQFilter(kind: .peak, frequency: 1_500, gainDB: -4, q: 2),
             ]
         )
-        var transition = RealtimeEQTransition(
-            activeProcessor: EQProcessor(
-                configuration: EQConfiguration(
-                    profile: active,
-                    sampleRate: 1_000,
-                    channelCount: 1
-                )),
-            maximumFrameCount: 4,
-            channelCount: 1,
-            sampleRate: 1_000,
-            warmupSeconds: 0,
-            blendSeconds: 0.004
-        )
+        var transition = monoTransition(
+            active, sampleRate: 1_000, maximumFrames: 4,
+            warmupSeconds: 0, blendSeconds: 0.004)
 
-        var candidate: EQProcessor? = EQProcessor(
-            configuration: EQConfiguration(
-                profile: incoming,
-                sampleRate: 1_000,
-                channelCount: 1
-            ))
+        var candidate: EQProcessor? = monoProcessor(incoming, sampleRate: 1_000)
         let didBegin = transition.beginTransition(to: &candidate)
         #expect(didBegin)
 
         var samples = [Float](repeating: 0.1, count: 4)
-        var result = EQTransitionRenderResult()
-        samples.withUnsafeMutableBufferPointer {
-            result = transition.processInterleavedWithDiagnostics(
-                $0,
-                frameCount: 4,
-                channelCount: 1
-            )
-        }
+        let result = transition.render(&samples, channels: 1)
 
         #expect(result.completedTransition == true)
         #expect(transition.isTransitioning == false)
@@ -1198,59 +964,25 @@ struct EQCoreTests {
 
     @Test
     func wholeBankTransitionCanBlendToBypass() {
-        let active = EQProfile(
-            name: "Active",
-            mode: .parametric,
-            preampDB: 6.020_599_913,
-            filters: []
-        )
+        let active = doubleGainProfile
         var bypassed = active
         bypassed.isBypassed = true
-        var transition = RealtimeEQTransition(
-            activeProcessor: EQProcessor(
-                configuration: EQConfiguration(
-                    profile: active,
-                    sampleRate: 1_000,
-                    channelCount: 1
-                )),
-            maximumFrameCount: 4,
-            channelCount: 1,
-            sampleRate: 1_000,
-            warmupSeconds: 0,
-            blendSeconds: 0.004
-        )
-        var candidate: EQProcessor? = EQProcessor(
-            configuration: EQConfiguration(
-                profile: bypassed,
-                sampleRate: 1_000,
-                channelCount: 1
-            ))
+        var transition = monoTransition(
+            active, sampleRate: 1_000, maximumFrames: 4,
+            warmupSeconds: 0, blendSeconds: 0.004)
+        var candidate: EQProcessor? = monoProcessor(bypassed, sampleRate: 1_000)
         let didBegin = transition.beginTransition(to: &candidate)
         #expect(didBegin)
         var samples = [Float](repeating: 0.25, count: 4)
 
-        var result = EQTransitionRenderResult()
-        samples.withUnsafeMutableBufferPointer {
-            result = transition.processInterleavedWithDiagnostics(
-                $0,
-                frameCount: 4,
-                channelCount: 1
-            )
-        }
+        let result = transition.render(&samples, channels: 1)
 
         #expect(abs(samples[0] - 0.5) < 0.000_001)
         #expect(abs(samples[3] - 0.25) < 0.000_001)
         #expect(result.completedTransition == true)
 
         var steadyState = [Float](repeating: 0.25, count: 4)
-        var steadyStateResult = EQTransitionRenderResult()
-        steadyState.withUnsafeMutableBufferPointer {
-            steadyStateResult = transition.processInterleavedWithDiagnostics(
-                $0,
-                frameCount: 4,
-                channelCount: 1
-            )
-        }
+        let steadyStateResult = transition.render(&steadyState, channels: 1)
         #expect(steadyState == [0.25, 0.25, 0.25, 0.25])
         #expect(steadyStateResult.completedTransition == false)
     }
@@ -1285,9 +1017,7 @@ struct EQCoreTests {
             #expect(began)
             func render(_ frames: Int) -> [Float] {
                 var samples = (0..<(frames * 2)).map { dryFrame[$0 % 2] }
-                samples.withUnsafeMutableBufferPointer {
-                    _ = transition.processInterleavedWithDiagnostics($0, frameCount: frames, channelCount: 2)
-                }
+                _ = transition.render(&samples, channels: 2)
                 return samples
             }
             let oldFrame = startsDry ? dryFrame : wetFrame
@@ -1311,17 +1041,10 @@ struct EQCoreTests {
         var dry = EQProfile.flatParametric
         dry.isBypassed = true
         let rate = 48_000.0
-        var transition = RealtimeEQTransition(
-            activeProcessor: EQProcessor(
-                configuration: EQConfiguration(
-                    profile: dry, sampleRate: rate, channelCount: 1
-                )),
-            maximumFrameCount: 4, channelCount: 1, sampleRate: rate,
-            warmupSeconds: 0, blendSeconds: 4 / rate
-        )
-        var candidate: EQProcessor? = EQProcessor(
-            configuration: EQConfiguration(profile: .flatParametric, sampleRate: rate, channelCount: 1)
-        )
+        var transition = monoTransition(
+            dry, sampleRate: rate, maximumFrames: 4,
+            warmupSeconds: 0, blendSeconds: 4 / rate)
+        var candidate: EQProcessor? = monoProcessor(.flatParametric, sampleRate: rate)
         let began = transition.beginTransition(to: &candidate)
         #expect(began)
         var samples: [Float] = [1, .nan, .infinity, -1]
@@ -1340,27 +1063,13 @@ struct EQCoreTests {
         var profile = EQProfile.flatConvolution
         profile.isBypassed = true
         var transition = RealtimeEQTransition(
-            activeProcessor: EQProcessor(
-                configuration: EQConfiguration(
-                    profile: profile,
-                    sampleRate: 48_000,
-                    channelCount: 1
-                )),
+            activeProcessor: monoProcessor(profile, sampleRate: 48_000),
             maximumFrameCount: 4,
             channelCount: 1,
             sampleRate: 48_000
         )
         var samples: [Float] = [1, -1, 0.99, -0.99]
-        let frameCount = samples.count
-
-        var result = EQTransitionRenderResult()
-        samples.withUnsafeMutableBufferPointer {
-            result = transition.processInterleavedWithDiagnostics(
-                $0,
-                frameCount: frameCount,
-                channelCount: 1
-            )
-        }
+        let result = transition.render(&samples, channels: 1)
 
         #expect(samples == [1, -1, 0.99, -0.99])
         #expect(result.saturatedSamples == 0)
@@ -1421,46 +1130,19 @@ struct EQCoreTests {
 
     @Test
     func programmeComparisonTransitionsIntoBothBranchesAndBackOut() {
-        let active = EQProfile(name: "Active", mode: .parametric, filters: [])
-        let equalized = EQProfile(
-            name: "Equalized",
-            mode: .parametric,
-            preampDB: 6.020_599_913,
-            filters: []
-        )
-        var transition = RealtimeEQTransition(
-            activeProcessor: EQProcessor(
-                configuration: EQConfiguration(
-                    profile: active,
-                    sampleRate: 48_000,
-                    channelCount: 1
-                )),
-            maximumFrameCount: 4,
-            channelCount: 1,
-            sampleRate: 48_000,
-            warmupSeconds: 0,
-            blendSeconds: 4.0 / 48_000
-        )
+        let active = EQProfile.flatParametric
+        let equalized = doubleGainProfile
+        var transition = monoTransition(
+            active, sampleRate: 48_000, maximumFrames: 4,
+            warmupSeconds: 0, blendSeconds: 4.0 / 48_000)
 
-        var equalizedCandidate: EQProcessor? = EQProcessor(
-            configuration: EQConfiguration(
-                profile: equalized,
-                sampleRate: 48_000,
-                channelCount: 1
-            ))
+        var equalizedCandidate: EQProcessor? = monoProcessor(equalized, sampleRate: 48_000)
         let didBeginComparison = transition.beginProgrammeComparison(
             equalizedProcessor: &equalizedCandidate
         )
         #expect(didBeginComparison)
         var entry = [Float](repeating: 0.25, count: 4)
-        var entryResult = EQTransitionRenderResult()
-        entry.withUnsafeMutableBufferPointer {
-            entryResult = transition.processInterleavedWithDiagnostics(
-                $0,
-                frameCount: 4,
-                channelCount: 1
-            )
-        }
+        let entryResult = transition.render(&entry, channels: 1)
         #expect(entryResult.completedTransition == true)
         #expect(entryResult.programmeComparison.isActive)
         #expect(abs(entry[0] - 0.25) < 0.000_001)
@@ -1468,43 +1150,18 @@ struct EQCoreTests {
 
         transition.setProgrammeComparisonSelection(.reference)
         var comparison = [Float](repeating: 0.25, count: 4)
-        var comparisonResult = EQTransitionRenderResult()
-        comparison.withUnsafeMutableBufferPointer {
-            comparisonResult = transition.processInterleavedWithDiagnostics(
-                $0,
-                frameCount: 4,
-                channelCount: 1
-            )
-        }
+        let comparisonResult = transition.render(&comparison, channels: 1)
         #expect(comparisonResult.programmeComparison.isActive)
         #expect(abs(comparison[0] - 0.5) < 0.000_001)
         #expect(abs(comparison[3] - 0.5) < 0.000_001)
 
-        var candidate: EQProcessor? = EQProcessor(
-            configuration: EQConfiguration(
-                profile: active,
-                sampleRate: 48_000,
-                channelCount: 1
-            ))
+        var candidate: EQProcessor? = monoProcessor(active, sampleRate: 48_000)
         let didBeginExit = transition.beginTransition(to: &candidate)
         #expect(didBeginExit)
         var exitSelection = [Float](repeating: 0.25, count: 4)
-        exitSelection.withUnsafeMutableBufferPointer {
-            _ = transition.processInterleavedWithDiagnostics(
-                $0,
-                frameCount: 4,
-                channelCount: 1
-            )
-        }
+        _ = transition.render(&exitSelection, channels: 1)
         var exitProfile = [Float](repeating: 0.25, count: 4)
-        var exitResult = EQTransitionRenderResult()
-        exitProfile.withUnsafeMutableBufferPointer {
-            exitResult = transition.processInterleavedWithDiagnostics(
-                $0,
-                frameCount: 4,
-                channelCount: 1
-            )
-        }
+        let exitResult = transition.render(&exitProfile, channels: 1)
         #expect(exitResult.completedTransition == true)
         let exitResultRetiredProcessorReturned = exitResult.retiredProcessor != nil
         #expect(exitResultRetiredProcessorReturned)
@@ -1527,14 +1184,10 @@ struct EQCoreTests {
         let began = transition.beginProgrammeComparison(equalizedProcessor: &candidate)
         #expect(began)
         var samples: [Float] = [0, 0]
-        samples.withUnsafeMutableBufferPointer {
-            _ = transition.processInterleavedWithDiagnostics($0, frameCount: 1, channelCount: 2)
-        }
+        _ = transition.render(&samples, channels: 2)
         transition.setProgrammeComparisonSelection(.reference)
         samples = [0.25, 0.375]
-        samples.withUnsafeMutableBufferPointer {
-            _ = transition.processInterleavedWithDiagnostics($0, frameCount: 1, channelCount: 2)
-        }
+        _ = transition.render(&samples, channels: 2)
         #expect(samples == [0.125, 0.375])
     }
 
@@ -1563,9 +1216,7 @@ struct EQCoreTests {
         #expect(began)
         func render(_ frameCount: Int, input: Float = 0) -> [Float] {
             var samples = [Float](repeating: input, count: frameCount * 2)
-            samples.withUnsafeMutableBufferPointer {
-                _ = transition.processInterleavedWithDiagnostics($0, frameCount: frameCount, channelCount: 2)
-            }
+            _ = transition.render(&samples, channels: 2)
             return samples
         }
         var warmup = PreparedConvolutionKernel.tapCount - 1
@@ -1590,31 +1241,16 @@ struct EQCoreTests {
     func programmeComparisonPublishesReadinessDuringSteadyStateRendering() {
         let sampleRate = 48_000.0
         let blockFrames = 4_800
-        let active = EQProfile(name: "Active", mode: .parametric, filters: [])
+        let active = EQProfile.flatParametric
         let equalized = EQProfile(
             name: "Equalized",
             mode: .parametric,
             filters: [EQFilter(kind: .peak, frequency: 1_000, gainDB: 6, q: 1)]
         )
-        var transition = RealtimeEQTransition(
-            activeProcessor: EQProcessor(
-                configuration: EQConfiguration(
-                    profile: active,
-                    sampleRate: sampleRate,
-                    channelCount: 1
-                )),
-            maximumFrameCount: blockFrames,
-            channelCount: 1,
-            sampleRate: sampleRate,
-            warmupSeconds: 0,
-            blendSeconds: Double(blockFrames) / sampleRate
-        )
-        var equalizedCandidate: EQProcessor? = EQProcessor(
-            configuration: EQConfiguration(
-                profile: equalized,
-                sampleRate: sampleRate,
-                channelCount: 1
-            ))
+        var transition = monoTransition(
+            active, sampleRate: sampleRate, maximumFrames: blockFrames,
+            warmupSeconds: 0, blendSeconds: Double(blockFrames) / sampleRate)
+        var equalizedCandidate: EQProcessor? = monoProcessor(equalized, sampleRate: sampleRate)
         let didBegin = transition.beginProgrammeComparison(
             equalizedProcessor: &equalizedCandidate
         )
@@ -1631,13 +1267,7 @@ struct EQCoreTests {
                             / sampleRate
                     )) * 0.1
             }
-            samples.withUnsafeMutableBufferPointer {
-                lastResult = transition.processInterleavedWithDiagnostics(
-                    $0,
-                    frameCount: blockFrames,
-                    channelCount: 1
-                )
-            }
+            lastResult = transition.render(&samples, channels: 1)
             lastOutputPeak = samples.map(abs).max() ?? 0
         }
 
@@ -1760,6 +1390,34 @@ struct EQCoreTests {
         #expect(decoded.outputMappings == store.outputMappings)
     }
 
+    private var doubleGainProfile: EQProfile {
+        EQProfile(name: "Double gain", mode: .parametric, preampDB: 6.020_599_913, filters: [])
+    }
+
+    private func monoProcessor(_ profile: EQProfile, sampleRate: Double) -> EQProcessor {
+        EQProcessor(configuration: EQConfiguration(profile: profile, sampleRate: sampleRate, channelCount: 1))
+    }
+
+    private func monoTransition(
+        _ profile: EQProfile, sampleRate: Double, maximumFrames: Int, warmupSeconds: Double, blendSeconds: Double
+    ) -> RealtimeEQTransition {
+        RealtimeEQTransition(
+            activeProcessor: monoProcessor(profile, sampleRate: sampleRate),
+            maximumFrameCount: maximumFrames, channelCount: 1, sampleRate: sampleRate,
+            warmupSeconds: warmupSeconds, blendSeconds: blendSeconds
+        )
+    }
+
+    private func compiledGainDB(_ curve: MagnitudeCurveSource, at frequency: Double, sampleRate: Double) throws
+        -> Double
+    {
+        let impulse = try MinimumPhaseFIRCompiler.compile(
+            points: curve.points, sampleRate: sampleRate,
+            maximumUsableFrequency: EQRouteFrequencyPolicy.maximumUsableFrequency(sampleRate: sampleRate)
+        )
+        return impulseMagnitudeDB(samples: impulse, frequency: frequency, sampleRate: sampleRate)
+    }
+
     private func testRecommendedPreampDB(
         profile: EQProfile,
         sampleRate: Double
@@ -1780,22 +1438,6 @@ struct EQCoreTests {
                 0.16 * sin(2 * Double.pi * 211 * time) - 0.05 * sin(2 * Double.pi * 6_300 * time))
         }
         return samples
-    }
-
-    private func impulseMagnitudeDB(
-        samples: [Float],
-        frequency: Double,
-        sampleRate: Double
-    ) -> Double {
-        let omega = 2 * Double.pi * frequency / sampleRate
-        var real = 0.0
-        var imaginary = 0.0
-        for (index, sample) in samples.enumerated() {
-            let phase = -omega * Double(index)
-            real += Double(sample) * cos(phase)
-            imaginary += Double(sample) * sin(phase)
-        }
-        return 20 * log10(max(hypot(real, imaginary), .leastNonzeroMagnitude))
     }
 
     private func legacyProcessInterleaved(
@@ -1841,5 +1483,16 @@ struct EQCoreTests {
             return -threshold + (1 - threshold) * tanh((value + threshold) / (1 - threshold))
         }
         return value
+    }
+}
+
+private extension RealtimeEQTransition {
+    mutating func render(_ samples: inout [Float], channels: Int) -> EQTransitionRenderResult {
+        let frames = samples.count / channels
+        var result = EQTransitionRenderResult()
+        samples.withUnsafeMutableBufferPointer {
+            result = processInterleavedWithDiagnostics($0, frameCount: frames, channelCount: channels)
+        }
+        return result
     }
 }
