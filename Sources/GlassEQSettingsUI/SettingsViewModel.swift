@@ -1,4 +1,5 @@
 import Foundation
+import GlassEQCore
 import GlassEQSettingsIPC
 import Observation
 
@@ -41,8 +42,11 @@ public final class GlassEQSettingsViewModel {
         profileSnapshotRevision += 1
     }
 
-    public func accept(runtimeState: SettingsRuntimeStateDTO) {
+    public func accept(runtimeState: SettingsRuntimeStateDTO, draftProfile: EQProfile? = nil) {
         snapshot.runtime = runtimeState
+        if let draftProfile {
+            snapshot.draftProfile = draftProfile
+        }
     }
 
     public func accept(metrics: SettingsAudioMetricsDTO) {

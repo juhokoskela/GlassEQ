@@ -478,18 +478,11 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     private static let headsetClockProbeDuration: TimeInterval = 0.5
     private static let headsetAggregateValidationDuration: TimeInterval = 0.75
 
-    struct StartupQualificationSnapshot {
-        var validCallbackStreak: UInt64
-        var observedCallbacks: UInt64
-        var rejectedCallbacks: UInt64
-    }
-
     struct AggregateStartupQualificationError: Error,
         LocalizedError,
         CustomStringConvertible
     {
         var expectedFrameCount: Int
-        var snapshot: StartupQualificationSnapshot
 
         var errorDescription: String? {
             "Core Audio did not deliver stable \(expectedFrameCount)-frame callbacks while starting the output."
@@ -515,7 +508,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         var channelCount: Int
     }
 
-    final class AggregateCallbackFrameExpectation: @unchecked Sendable {
+    final class AggregateCallbackFrameExpectation: Sendable {
         struct Validation {
             fileprivate var expectation: UInt64
             var isValid: Bool
@@ -524,7 +517,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         private static let streakMask = UInt64(UInt16.max)
         // One atomic transition changes the generation, applied size, and startup streak.
         private let state: Atomic<UInt64>
-        private let rejectedCallbacks = Atomic<UInt64>(0)
 
         init(frameCount: Int) {
             self.state = Atomic(
@@ -603,22 +595,15 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 isValid
                 ? min(currentStreak + 1, Self.streakMask)
                 : 0
-            let exchange = state.compareExchange(
+            _ = state.compareExchange(
                 expected: current,
                 desired: validation.expectation | nextStreak,
                 ordering: .acquiringAndReleasing
             )
-            if exchange.exchanged, !isValid {
-                rejectedCallbacks.wrappingAdd(1, ordering: .relaxed)
-            }
         }
 
         var validCallbackStreak: UInt64 {
             state.load(ordering: .acquiring) & Self.streakMask
-        }
-
-        var rejectedCallbackCount: UInt64 {
-            rejectedCallbacks.load(ordering: .acquiring)
         }
 
         private static func encodedState(
@@ -688,7 +673,10 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         }
     }
 
-    private final class PreparedDSPConfigBox: @unchecked Sendable {
+    // Heap-allocated manually via UnsafeMutablePointer<PreparedDSPConfigSlot> off the render thread
+    // and deinitialized/deallocated exclusively in releaseDSPConfigBox on non-realtime threads.
+    // Avoiding ARC class ownership ensures the audio thread can never retain, release, or destroy a slot.
+    private struct PreparedDSPConfigSlot: ~Copyable {
         let transitionID: UInt64
         var processor: EQProcessor?
         let startsComparison: Bool
@@ -776,7 +764,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         private let outputTimestampDiscontinuities = Atomic<UInt64>(0)
         private let pairedTimestampDiscontinuities = Atomic<UInt64>(0)
         private let qualifyingPairedTimestampDiscontinuities = Atomic<UInt64>(0)
-        private let renderCallbackObservations = Atomic<UInt64>(0)
         private let lastInputTimestampJumpMilliFrames = Atomic<Int64>(0)
         private let lastOutputTimestampJumpMilliFrames = Atomic<Int64>(0)
         private let lastInputHostIntervalErrorNanoseconds = Atomic<Int64>(0)
@@ -1031,7 +1018,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 outputFrameCount: outputFrameCount,
                 timestampsAreStable: timestampsAreStable
             )
-            renderCallbackObservations.wrappingAdd(1, ordering: .relaxed)
 
             updateMax(maxCaptureCallbackFrames, inputFrameCount)
             updateMax(maxPlaybackCallbackFrames, outputFrameCount)
@@ -1178,7 +1164,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         func waitForQualifiedStartup(
             minimumConsecutiveCallbacks: UInt64,
             timeout: TimeInterval
-        ) -> StartupQualificationSnapshot {
+        ) -> UInt64 {
             let deadline =
                 DispatchTime.now().uptimeNanoseconds
                 + UInt64(max(timeout, 0) * 1_000_000_000)
@@ -1188,11 +1174,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             {
                 Thread.sleep(forTimeInterval: 0.001)
             }
-            return StartupQualificationSnapshot(
-                validCallbackStreak: callbackFrameExpectation.validCallbackStreak,
-                observedCallbacks: renderCallbackObservations.load(ordering: .acquiring),
-                rejectedCallbacks: callbackFrameExpectation.rejectedCallbackCount
-            )
+            return callbackFrameExpectation.validCallbackStreak
         }
 
         func markStopping() {
@@ -1315,8 +1297,16 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             _ config: EQRenderConfiguration, startsComparison: Bool = false
         ) -> DSPTransitionProgress.Target {
             let target = nextDSPTransitionTarget()
-            let box = PreparedDSPConfigBox(config: config, transitionID: target.id, startsComparison: startsComparison)
-            publishPendingDSPConfigBox(box)
+            let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>.allocate(capacity: 1)
+            pointer.initialize(
+                to: PreparedDSPConfigSlot(config: config, transitionID: target.id, startsComparison: startsComparison))
+            let rawPointer = UInt(bitPattern: pointer)
+            let oldPointer = pendingDSPConfigPointer.exchange(
+                rawPointer,
+                ordering: .acquiringAndReleasing
+            )
+            publishedDSPTransition.store(target.id, ordering: .releasing)
+            releaseDSPConfigBox(oldPointer)
             return target
         }
 
@@ -1344,16 +1334,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             )
         }
 
-        private func publishPendingDSPConfigBox(_ box: PreparedDSPConfigBox) {
-            let rawPointer = UInt(bitPattern: Unmanaged.passRetained(box).toOpaque())
-            let oldPointer = pendingDSPConfigPointer.exchange(
-                rawPointer,
-                ordering: .acquiringAndReleasing
-            )
-            publishedDSPTransition.store(box.transitionID, ordering: .releasing)
-            releaseDSPConfigBox(oldPointer)
-        }
-
         private func nextDSPTransitionTarget() -> DSPTransitionProgress.Target {
             nextDSPTransitionID &+= 1
             return DSPTransitionProgress.Target(id: nextDSPTransitionID)
@@ -1368,14 +1348,11 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 ordering: .acquiringAndReleasing
             )
             while rawPointer != 0 {
-                guard let pointer = UnsafeRawPointer(bitPattern: rawPointer) else {
+                guard let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer) else {
                     return
                 }
-                let box = Unmanaged<PreparedDSPConfigBox>
-                    .fromOpaque(pointer)
-                    .takeUnretainedValue()
-                let nextPointer = box.nextRetiredPointer
-                box.nextRetiredPointer = 0
+                let nextPointer = pointer.pointee.nextRetiredPointer
+                pointer.pointee.nextRetiredPointer = 0
                 releaseDSPConfigBox(rawPointer)
                 rawPointer = nextPointer
             }
@@ -1392,23 +1369,20 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 ordering: .acquiringAndReleasing
             )
             guard rawPointer != 0,
-                let pointer = UnsafeRawPointer(bitPattern: rawPointer)
+                let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer)
             else {
                 return
             }
 
-            let box = Unmanaged<PreparedDSPConfigBox>
-                .fromOpaque(pointer)
-                .takeUnretainedValue()
-            guard box.processor != nil else {
+            guard pointer.pointee.processor != nil else {
                 pushRetiredDSPConfigBox(rawPointer)
                 return
             }
             let didBegin: Bool
-            if box.startsComparison {
-                didBegin = dspTransition.beginProgrammeComparison(equalizedProcessor: &box.processor)
+            if pointer.pointee.startsComparison {
+                didBegin = dspTransition.beginProgrammeComparison(equalizedProcessor: &pointer.pointee.processor)
             } else {
-                didBegin = dspTransition.beginTransition(to: &box.processor)
+                didBegin = dspTransition.beginTransition(to: &pointer.pointee.processor)
             }
             guard didBegin else {
                 pushRetiredDSPConfigBox(rawPointer)
@@ -1419,17 +1393,14 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
 
         private func finishDSPTransition(_ result: inout EQTransitionRenderResult) {
             guard result.completedTransition else { return }
-            // Every adopted bank retains its publication box until the retired processor returns.
+            // Every adopted bank retains its publication slot until the retired processor returns.
             precondition(activeDSPConfigPointer != 0)
-            let pointer = UnsafeRawPointer(bitPattern: activeDSPConfigPointer)!
             let rawPointer = activeDSPConfigPointer
             activeDSPConfigPointer = 0
-            let box = Unmanaged<PreparedDSPConfigBox>
-                .fromOpaque(pointer)
-                .takeUnretainedValue()
-            let transitionID = box.transitionID
-            box.retiredProcessor = result.retiredProcessor.take()
-            activeSystemSoundPreampGains = box.systemSoundPreampGains
+            let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer)!
+            let transitionID = pointer.pointee.transitionID
+            pointer.pointee.retiredProcessor = result.retiredProcessor.take()
+            activeSystemSoundPreampGains = pointer.pointee.systemSoundPreampGains
             pushRetiredDSPConfigBox(rawPointer)
             completedDSPTransitions.store(transitionID, ordering: .releasing)
         }
@@ -1451,14 +1422,11 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
 
         private func incomingSystemSoundPreampGains() -> (left: Float, right: Float)? {
             guard activeDSPConfigPointer != 0,
-                let pointer = UnsafeRawPointer(bitPattern: activeDSPConfigPointer)
+                let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: activeDSPConfigPointer)
             else {
                 return nil
             }
-            return Unmanaged<PreparedDSPConfigBox>
-                .fromOpaque(pointer)
-                .takeUnretainedValue()
-                .systemSoundPreampGains
+            return pointer.pointee.systemSoundPreampGains
         }
 
         private func prepareDSPAndOutputFade() {
@@ -1468,16 +1436,13 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
 
         private func pushRetiredDSPConfigBox(_ rawPointer: UInt) {
             guard rawPointer != 0,
-                let pointer = UnsafeRawPointer(bitPattern: rawPointer)
+                let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer)
             else {
                 return
             }
-            let box = Unmanaged<PreparedDSPConfigBox>
-                .fromOpaque(pointer)
-                .takeUnretainedValue()
             var head = retiredDSPConfigHeadPointer.load(ordering: .acquiring)
             while true {
-                box.nextRetiredPointer = head
+                pointer.pointee.nextRetiredPointer = head
                 let result = retiredDSPConfigHeadPointer.compareExchange(
                     expected: head,
                     desired: rawPointer,
@@ -1492,11 +1457,12 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
 
         private func releaseDSPConfigBox(_ rawPointer: UInt) {
             guard rawPointer != 0,
-                let pointer = UnsafeRawPointer(bitPattern: rawPointer)
+                let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer)
             else {
                 return
             }
-            Unmanaged<PreparedDSPConfigBox>.fromOpaque(pointer).release()
+            pointer.deinitialize(count: 1)
+            pointer.deallocate()
         }
 
         private func frameCount(_ buffers: UnsafeMutableAudioBufferListPointer) -> Int? {
@@ -2147,14 +2113,14 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     ) throws {
         func qualify(callbacks: UInt64) throws {
             let frameCount = Int(prepared.output.bufferFrameSize)
-            let snapshot = prepared.runtime.waitForQualifiedStartup(
+            let validCallbackStreak = prepared.runtime.waitForQualifiedStartup(
                 minimumConsecutiveCallbacks: callbacks,
                 timeout: Self.startupQualificationTimeout(
                     frameCount: frameCount, sampleRate: prepared.output.nominalSampleRate,
                     minimumConsecutiveCallbacks: callbacks))
             try Task.checkCancellation()
-            guard snapshot.validCallbackStreak >= callbacks else {
-                throw AggregateStartupQualificationError(expectedFrameCount: frameCount, snapshot: snapshot)
+            guard validCallbackStreak >= callbacks else {
+                throw AggregateStartupQualificationError(expectedFrameCount: frameCount)
             }
         }
         try qualify(callbacks: Self.startupQualificationCallbacks)
@@ -2267,6 +2233,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                     status: kAudioHardwareUnspecifiedError)
             }
             resources.ioProcID = proc
+            let tapInputChannelOffset = min(offsets.main, offsets.systemSounds)
             if physicalFirst {
                 try disableAllInputStreams(deviceID: device, ioProcID: proc)
                 try startAggregateIO(device: device, proc: proc, ordering: ordering)
@@ -2276,19 +2243,26 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 try waitUntilAggregateHasSubtaps(device, expectedTapIDs: [taps.main, taps.systemSounds])
                 try verifyPhysicalFirstAggregateComposition(
                     device, output: route.output, expectedTapUIDOrder: [uids.main, uids.systemSounds])
-                try waitUntilPhysicalFirstAggregateTapLayoutMatches(
-                    deviceID: device, physicalInputChannelCount: physicalChannels,
-                    mainTapChannelCount: counts.main, systemSoundTapChannelCount: counts.systemSounds,
-                    expectedTapInputChannelOffsets: offsets)
-            }
-
-            try configureInputStreamUsage(
-                deviceID: device, ioProcID: proc,
-                tapInputChannelOffset: min(offsets.main, offsets.systemSounds), tapChannelCount: tapChannels)
-            if physicalFirst {
+                let usage = try Self.waitForPhysicalFirstAggregateTapLayout(
+                    tapChannelOffset: tapInputChannelOffset,
+                    tapChannelCount: tapChannels,
+                    readStreamChannelCounts: {
+                        try CoreAudioDeviceQuery.streamChannelCounts(
+                            objectID: device,
+                            scope: kAudioDevicePropertyScopeInput
+                        )
+                    }
+                )
+                try applyInputStreamUsage(
+                    usage, deviceID: device, ioProcID: proc,
+                    failure: "Core Audio did not disable the aggregate's physical input streams.")
                 aggregate = try tuneAggregateBufferFrameSize(deviceID: device, targetFrameSize: targetFrameSize)
                 try Self.validatePlaybackCallbackCapacity(for: aggregate)
                 runtime.updateExpectedCallbackFrames(appliedFrameCount: aggregate.bufferFrameSize)
+            } else {
+                try configureInputStreamUsage(
+                    deviceID: device, ioProcID: proc,
+                    tapInputChannelOffset: tapInputChannelOffset, tapChannelCount: tapChannels)
             }
 
             var output = route.output
@@ -2699,42 +2673,15 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         throw lastError ?? timeoutError()
     }
 
-    private func waitUntilPhysicalFirstAggregateTapLayoutMatches(
-        deviceID: AudioObjectID,
-        physicalInputChannelCount: Int,
-        mainTapChannelCount: Int,
-        systemSoundTapChannelCount: Int,
-        expectedTapInputChannelOffsets: (main: Int, systemSounds: Int)
-    ) throws {
-        _ = try Self.waitForPhysicalFirstAggregateTapLayout(
-            physicalInputChannelCount: physicalInputChannelCount,
-            mainTapChannelCount: mainTapChannelCount,
-            systemSoundTapChannelCount: systemSoundTapChannelCount,
-            mainTapIndex: 0,
-            systemSoundTapIndex: 1,
-            expectedTapInputChannelOffsets: expectedTapInputChannelOffsets,
-            readStreamChannelCounts: {
-                try CoreAudioDeviceQuery.streamChannelCounts(
-                    objectID: deviceID,
-                    scope: kAudioDevicePropertyScopeInput
-                )
-            }
-        )
-    }
-
     static func waitForPhysicalFirstAggregateTapLayout(
-        physicalInputChannelCount: Int,
-        mainTapChannelCount: Int,
-        systemSoundTapChannelCount: Int,
-        mainTapIndex: Int,
-        systemSoundTapIndex: Int,
-        expectedTapInputChannelOffsets: (main: Int, systemSounds: Int),
+        tapChannelOffset: Int,
+        tapChannelCount: Int,
         timeout: Duration = .seconds(3),
         pollInterval: TimeInterval = 0.001,
         now: () -> ContinuousClock.Instant = { ContinuousClock.now },
         sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
         readStreamChannelCounts: () throws -> [Int]
-    ) throws -> (main: Int, systemSounds: Int) {
+    ) throws -> [UInt32] {
         try pollUntil(
             timeout: timeout, pollInterval: pollInterval, now: now, sleep: sleep,
             timeoutError: {
@@ -2742,28 +2689,11 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                     message: "The live aggregate tap layout does not match the prepared audio runtime.")
             }
         ) {
-            let streamChannelCounts = try readStreamChannelCounts()
-            let aggregateInputChannelCount = streamChannelCounts.reduce(0, +)
-            guard
-                let actualOffsets = tapInputChannelOffsets(
-                    physicalInputChannelCount: physicalInputChannelCount,
-                    aggregateInputChannelCount: aggregateInputChannelCount,
-                    mainTapChannelCount: mainTapChannelCount,
-                    systemSoundTapChannelCount: systemSoundTapChannelCount,
-                    mainTapIndex: mainTapIndex,
-                    systemSoundTapIndex: systemSoundTapIndex
-                ),
-                actualOffsets.main == expectedTapInputChannelOffsets.main,
-                actualOffsets.systemSounds == expectedTapInputChannelOffsets.systemSounds,
-                inputStreamUsage(
-                    streamChannelCounts: streamChannelCounts,
-                    tapChannelOffset: min(actualOffsets.main, actualOffsets.systemSounds),
-                    tapChannelCount: mainTapChannelCount + systemSoundTapChannelCount
-                ) != nil
-            else {
-                return nil
-            }
-            return actualOffsets
+            inputStreamUsage(
+                streamChannelCounts: try readStreamChannelCounts(),
+                tapChannelOffset: tapChannelOffset,
+                tapChannelCount: tapChannelCount
+            )
         }
     }
 
@@ -3439,12 +3369,14 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             }
             let gain = channel == 1 ? preampGains.right : preampGains.left
             let targetGain = channel == 1 ? targetPreampGains.right : targetPreampGains.left
+            let isBlending = incomingPreampGains != nil
+            let gainDelta = targetGain - gain
             for frame in 0..<min(frameCount, source.frameCount) {
-                let weight =
-                    incomingPreampGains == nil
-                    ? 0
-                    : transition.incomingBlendWeight(frameOffset: frame)
-                let additionalSample = source.data[frame * source.stride] * (gain + (targetGain - gain) * weight)
+                let effectiveGain =
+                    isBlending
+                    ? gain + gainDelta * transition.incomingBlendWeight(frameOffset: frame)
+                    : gain
+                let additionalSample = source.data[frame * source.stride] * effectiveGain
                 guard additionalSample != 0 else {
                     continue
                 }
@@ -3574,7 +3506,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         }
         let sourceRightChannel = min(1, sourceChannelCount - 1)
         var globalChannelOffset = 0
-        for bufferIndex in buffers.indices {
+        for bufferIndex in 0..<buffers.count {
             let bufferChannels = Int(buffers[bufferIndex].mNumberChannels)
             guard bufferChannels > 0,
                 let data = buffers[bufferIndex].mData?

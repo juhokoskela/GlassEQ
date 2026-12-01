@@ -4041,7 +4041,15 @@ struct GlassEQAppModelLifecycleTests {
 
     @Test
     func settingsLaunchValidationFailureTerminatesPartiallyStartedHelper() async throws {
-        let model = makeModel()
+        let output = makeOutput(name: "Validation Output")
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(
+            engine: engine, lookup: FakeDefaultOutputLookup(.success(output)), observers: observers, outputDelay: .zero
+        )
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        defer { model.stop() }
+        try model.startProgrammeComparison(profile: makeProfile(name: "Audition"))
         let launcher = SleepingSettingsHelperLauncher()
         let coordinator = makeSettingsCoordinator(
             model: model, launcher: launcher,
@@ -4061,6 +4069,7 @@ struct GlassEQAppModelLifecycleTests {
             }
         }
         #expect(!coordinator.hasActiveSessionResourcesForTesting)
+        #expect(model.programmeComparison.isActive)
         if case .inProcessFallback(let reason) = disposition {
             #expect(reason.contains("Intentional post-launch validation failure"))
         } else {
@@ -4189,7 +4198,7 @@ struct GlassEQAppModelLifecycleTests {
             messages.firstIndex { if case .response(_, "ready", _, _) = $0 { true } else { false } })
         let patch = try #require(
             messages.firstIndex { message in
-                guard case .event(_, .runtimeStateChanged(let runtime)) = message else { return false }
+                guard case .event(_, .runtimeStateChanged(let runtime, _)) = message else { return false }
                 return runtime.statusMessage == "Changed before ready"
             })
         let captured = try #require(
@@ -4230,7 +4239,7 @@ struct GlassEQAppModelLifecycleTests {
         var order: [String] = []
         for message in launcher.receivedAppMessages {
             switch message {
-            case .event(_, .runtimeStateChanged(let runtime)) where runtime.statusMessage == "Changed during import":
+            case .event(_, .runtimeStateChanged(let runtime, _)) where runtime.statusMessage == "Changed during import":
                 order.append("intervening patch")
             case .event(_, .snapshotChanged(let snapshot)):
                 order.append("library \(snapshot.profiles.count)")
@@ -4244,6 +4253,90 @@ struct GlassEQAppModelLifecycleTests {
         #expect(order == ["intervening patch", "library 2", "create", "library 3", "import"])
         #expect(model.selectedProfileID == model.profileStore.profiles.last?.id)
         coordinator.shutdown()
+    }
+
+    @Test
+    func switchingSavedOutputsUpdatesDraftWithoutResendingProfileLibrary() async throws {
+        let outputA = makeOutput(uid: "output-a", name: "DAC A", id: 1)
+        let outputB = makeOutput(uid: "output-b", name: "DAC B", id: 2)
+        let profileA = makeProfile(name: "Profile A")
+        let profileB = makeProfile(name: "Profile B")
+        let store = ProfileStore(
+            profiles: [profileA, profileB],
+            outputMappings: [
+                OutputDeviceProfileMapping(outputDeviceUID: outputA.uid, profileID: profileA.id),
+                OutputDeviceProfileMapping(outputDeviceUID: outputB.uid, profileID: profileB.id),
+            ],
+            fallbackProfileID: profileA.id
+        )
+        let engine = FakeAudioEngine()
+        let lookup = FakeDefaultOutputLookup(.success(outputA))
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(
+            store: store, engine: engine, lookup: lookup, observers: observers,
+            outputDelay: .zero)
+        await startOnOutput(outputA, model: model, engine: engine, observers: observers)
+        defer { model.stop() }
+        let launcher = ControllableSettingsHelperLauncher()
+        let coordinator = makeSettingsCoordinator(model: model, launcher: launcher)
+        model.settingsCoordinator = coordinator
+        _ = try await connectSettingsHelper(coordinator: coordinator, launcher: launcher)
+        let countAfterConnect = launcher.receivedAppMessages.count
+
+        lookup.result = .success(outputB)
+        observers.observers.last?.emit(.success(outputB))
+        #expect(await waitUntil { model.activeProfile.id == profileB.id })
+        #expect(
+            await waitUntil {
+                launcher.receivedAppMessages.dropFirst(countAfterConnect).contains {
+                    if case .event(_, .runtimeStateChanged(_, let draft)) = $0 {
+                        return draft?.id == profileB.id
+                    }
+                    return false
+                }
+            })
+        let postSwitchMessages = launcher.receivedAppMessages.dropFirst(countAfterConnect)
+        #expect(!postSwitchMessages.contains { if case .event(_, .snapshotChanged) = $0 { true } else { false } })
+        coordinator.shutdown()
+    }
+
+    @Test
+    func quitStopsAudioAndFinishesWithinBoundWhenSettingsHelperStopsReading() async throws {
+        let output = makeOutput(name: "Quit Output")
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let largeProfile = EQProfile(
+            name: "Large IR",
+            mode: .convolution,
+            filters: [],
+            convolution: .impulseResponse(
+                ImpulseResponseSource(sampleRate: 48_000, samples: Array(repeating: 0.25, count: 16_384)))
+        )
+        let store = ProfileStore(
+            profiles: [EQProfile.flatGraphic31, largeProfile], fallbackProfileID: EQProfile.flatGraphic31.id)
+        let model = makeModel(
+            store: store, engine: engine, lookup: FakeDefaultOutputLookup(.success(output)), observers: observers,
+            outputDelay: .zero)
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        let launcher = SleepingSettingsHelperLauncher()
+        let coordinator = makeSettingsCoordinator(
+            model: model, launcher: launcher,
+            validator: SettingsHelperLaunchValidator(
+                validatedExecutableURL: { _ in URL(fileURLWithPath: "/bin/sleep") },
+                validateRunningProcess: { _, _ in }
+            ))
+        model.settingsCoordinator = coordinator
+        #expect(coordinator.openSettings() == .helper)
+        let process = try #require(launcher.launchedProcesses.first)
+        defer { if process.isRunning { process.terminate() } }
+
+        let start = ContinuousClock.now
+        await model.cleanupForTerminationAndWait()
+        let elapsed = start.duration(to: .now)
+
+        #expect(engine.stopCallCount >= 1)
+        #expect(!process.isRunning)
+        #expect(elapsed < .seconds(5))
     }
 
     @Test
@@ -4395,6 +4488,19 @@ struct GlassEQAppModelLifecycleTests {
                 for: helperURL,
                 hostBundleURL: hostURL,
                 codeSigningValidator: mismatchedTeam
+            )
+        }
+
+        let missingIdentifier = FakeCodeSigningValidator(signatures: [
+            hostURL.standardizedFileURL.path: hostSignature,
+            helperURL.standardizedFileURL.path: SettingsCodeSignatureInfo(
+                signingIdentifier: nil, teamIdentifier: "TEAMID"),
+        ])
+        #expect(throws: SettingsCommandFailure.self) {
+            _ = try SettingsHelperVerifier.validatedExecutableURL(
+                for: helperURL,
+                hostBundleURL: hostURL,
+                codeSigningValidator: missingIdentifier
             )
         }
 
@@ -4952,10 +5058,15 @@ private struct FakeCodeSigningValidator: SettingsCodeSigningValidating {
     var signatures: [String: SettingsCodeSignatureInfo]
 
     func signatureInfo(for url: URL) throws -> SettingsCodeSignatureInfo {
-        guard let signature = signatures[url.standardizedFileURL.path] else {
-            throw SettingsCommandFailure(message: "Missing fake signature")
+        let normalized = url.resolvingSymlinksInPath().standardizedFileURL.path
+        if let signature = signatures[url.standardizedFileURL.path] ?? signatures[normalized]
+            ?? signatures.first(where: {
+                URL(fileURLWithPath: $0.key).resolvingSymlinksInPath().standardizedFileURL.path == normalized
+            })?.value
+        {
+            return signature
         }
-        return signature
+        throw SettingsCommandFailure(message: "Missing fake signature")
     }
 
     func signatureInfo(forProcessIdentifier processIdentifier: pid_t) throws -> SettingsCodeSignatureInfo {

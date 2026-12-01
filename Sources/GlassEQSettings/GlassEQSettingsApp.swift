@@ -419,8 +419,8 @@ final class SettingsPipeClient: SettingsPipeClientConnection {
         switch event {
         case .snapshotChanged(let snapshot):
             model.accept(snapshot: snapshot)
-        case .runtimeStateChanged(let runtime):
-            model.accept(runtimeState: runtime)
+        case .runtimeStateChanged(let runtime, let draftProfile):
+            model.accept(runtimeState: runtime, draftProfile: draftProfile)
         case .metricsChanged(let metrics):
             model.accept(metrics: metrics)
         case .commandFailed(let failure):

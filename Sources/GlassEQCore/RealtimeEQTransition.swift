@@ -26,6 +26,7 @@ public struct EQTransitionRenderResult: ~Copyable, Sendable {
         self.workTiming = workTiming
     }
 
+    @inlinable
     @inline(__always)
     public func incomingBlendWeight(frameOffset: Int) -> Float {
         guard let blendStartFrame, blendFrameCount > 0 else { return 0 }
@@ -33,8 +34,9 @@ public struct EQTransitionRenderResult: ~Copyable, Sendable {
         return overflow ? 1 : Self.blendWeight(frame: frame, count: blendFrameCount)
     }
 
+    @usableFromInline
     @inline(__always)
-    fileprivate static func blendWeight(frame: Int, count: Int) -> Float {
+    package static func blendWeight(frame: Int, count: Int) -> Float {
         guard count > 1, frame < count - 1 else { return 1 }
         let progress = Float(max(frame, 0)) / Float(count - 1)
         return progress * progress * (3 - 2 * progress)

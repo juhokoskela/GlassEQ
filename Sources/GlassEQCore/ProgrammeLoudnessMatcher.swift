@@ -29,9 +29,10 @@ struct ProgrammeLoudnessGains: Equatable, Sendable {
 struct RealtimeProgrammeLoudnessMatcher: Sendable {
     private static let gatingBlockSegmentCount = 4
     private static let minimumGatedBlockCount = 4
-    private static let absoluteGateEnergy = pow(10, (-70.0 + 0.691) / 10)
     private static let maximumAttenuationDB = -60.0
 
+    // Precomputed off the audio thread so the first gate never triggers lazy static initialization.
+    private let absoluteGateEnergy: Double
     private var equalizedWeighting: [KWeightingChannel]
     private var referenceWeighting: [KWeightingChannel]
     // Each vector holds equalized and reference values for the same programme window.
@@ -51,6 +52,7 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
         channelCount: Int,
         gainSmoothingSeconds: Double = 0.5
     ) {
+        self.absoluteGateEnergy = pow(10, (-70.0 + 0.691) / 10)
         let validSampleRate =
             sampleRate.isFinite && sampleRate > 0
             ? sampleRate
@@ -131,14 +133,18 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
             return
         }
 
+        // Borrow inline storage once as a span so the gate scan does not copy the 480-byte buffer.
+        let segments = segmentEnergy.span
+        let oldest = (segmentWriteIndex - storedSegmentCount + segments.count) % segments.count
+
         // Gate both branches with the same programme windows. Independent gates could compare
         // different passages and turn the matcher itself into an A/B bias.
         var absoluteGatedJointEnergy = 0.0
         var absoluteGatedBlockCount = 0
         for blockEnd in (Self.gatingBlockSegmentCount - 1)..<storedSegmentCount {
-            let block = blockEnergy(endingAt: blockEnd)
+            let block = Self.blockEnergy(endingAt: blockEnd, in: segments, oldest: oldest)
             let jointEnergy = max(block.x, block.y)
-            if jointEnergy >= Self.absoluteGateEnergy {
+            if jointEnergy >= absoluteGateEnergy {
                 absoluteGatedJointEnergy += jointEnergy
                 absoluteGatedBlockCount += 1
             }
@@ -151,11 +157,11 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
             absoluteGatedJointEnergy
             / Double(absoluteGatedBlockCount)
             * 0.1
-        let gate = max(Self.absoluteGateEnergy, relativeGate)
+        let gate = max(absoluteGateEnergy, relativeGate)
         var gatedEnergy = SIMD2<Double>.zero
         var gatedBlockCount = 0
         for blockEnd in (Self.gatingBlockSegmentCount - 1)..<storedSegmentCount {
-            let block = blockEnergy(endingAt: blockEnd)
+            let block = Self.blockEnergy(endingAt: blockEnd, in: segments, oldest: oldest)
             guard max(block.x, block.y) >= gate else {
                 continue
             }
@@ -177,20 +183,18 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
         targetGains = differenceDB > 0 ? SIMD2(attenuation, 1) : SIMD2(1, attenuation)
     }
 
-    private func blockEnergy(endingAt orderedEndIndex: Int) -> SIMD2<Double> {
+    private static func blockEnergy(
+        endingAt orderedEndIndex: Int,
+        in segments: Span<SIMD2<Double>>,
+        oldest: Int
+    ) -> SIMD2<Double> {
         var sum = SIMD2<Double>.zero
-        let first = orderedEndIndex - Self.gatingBlockSegmentCount + 1
+        let count = segments.count
+        let first = orderedEndIndex - gatingBlockSegmentCount + 1
         for orderedIndex in first...orderedEndIndex {
-            sum += segmentEnergy[segmentStorageIndex(forOrderedIndex: orderedIndex)]
+            sum += segments[(oldest + orderedIndex) % count]
         }
-        return sum / Double(Self.gatingBlockSegmentCount)
-    }
-
-    private func segmentStorageIndex(forOrderedIndex orderedIndex: Int) -> Int {
-        let oldest =
-            (segmentWriteIndex - storedSegmentCount + segmentEnergy.count)
-            % segmentEnergy.count
-        return (oldest + orderedIndex) % segmentEnergy.count
+        return sum / Double(gatingBlockSegmentCount)
     }
 
 }

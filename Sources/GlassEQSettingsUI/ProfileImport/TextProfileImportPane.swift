@@ -197,7 +197,13 @@ struct TextProfileImportPane: View {
             text = importedText
 
         case let .impulseResponse(profile, channels, sourceFileCount):
-            guard (1...2).contains(channels.count) else {
+            guard
+                let imported = ImportedImpulseResponse(
+                    profile: profile,
+                    channels: channels,
+                    sourceFileCount: sourceFileCount
+                )
+            else {
                 model.errorMessage =
                     ImpulseResponseWAVImportError
                     .unsupportedChannelCount(channels.count)
@@ -208,12 +214,8 @@ struct TextProfileImportPane: View {
             importedFilename =
                 sourceFileCount == 2
                 ? localized("2 files selected")
-                : channels[0].filename
-            importedImpulseResponse = ImportedImpulseResponse(
-                profile: profile,
-                channels: channels,
-                sourceFileCount: sourceFileCount
-            )
+                : imported.channels[0].filename
+            importedImpulseResponse = imported
 
         case let .stereoText(profile, leftFilename, rightFilename):
             profileName = profile.name

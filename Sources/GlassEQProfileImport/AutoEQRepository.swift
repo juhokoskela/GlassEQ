@@ -109,8 +109,13 @@ package enum AutoEQCatalogueParser {
         for raw in path.split(separator: "/", omittingEmptySubsequences: false) {
             directoryName = raw.removingPercentEncoding
             let component = directoryName ?? String(raw)
+            let hasForbiddenCharacter =
+                raw.contains("?") || raw.contains("#")
+                || component.contains("/") || component.contains("\\")
+                || component.contains("?") || component.contains("#")
+                || component.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
             guard !component.isEmpty, component.utf8.count <= maximumPathComponentUTF8Bytes,
-                component != ".", component != "..", !component.contains("/"), !component.contains("\\")
+                component != ".", component != "..", !hasForbiddenCharacter
             else { return nil }
             if source == nil { source = component }
             if form == nil {
@@ -173,7 +178,12 @@ package struct AutoEQRepositoryClient: Sendable {
         let path = entry.encodedResultPath
         guard let directoryName = AutoEQCatalogueParser.resultPath(path)?.directoryName,
             let filename = "\(directoryName) \(kind.rawValue)".addingPercentEncoding(withAllowedCharacters: allowed),
-            let url = URL(string: Self.resultRoot + path + "/" + filename)
+            let url = URL(string: Self.resultRoot + path + "/" + filename),
+            url.scheme == "https",
+            url.host == "raw.githubusercontent.com",
+            url.query == nil,
+            url.fragment == nil,
+            url.path.hasPrefix("/jaakkopasanen/AutoEq/master/results/")
         else { throw AutoEQRepositoryError.invalidResultPath(path) }
         return url
     }

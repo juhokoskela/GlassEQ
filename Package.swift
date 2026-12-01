@@ -22,8 +22,7 @@ let package = Package(
         .target(name: "GlassEQCore"),
         .target(
             name: "GlassEQAudio",
-            dependencies: ["GlassEQCore"],
-            linkerSettings: [.linkedFramework("AudioToolbox")]
+            dependencies: ["GlassEQCore"]
         ),
         .target(name: "GlassEQLicensing"),
         .target(
@@ -46,8 +45,7 @@ let package = Package(
             ],
             resources: [
                 .process("Resources")
-            ],
-            linkerSettings: [.linkedFramework("Security")]
+            ]
         ),
         .executableTarget(
             name: "GlassEQApp",

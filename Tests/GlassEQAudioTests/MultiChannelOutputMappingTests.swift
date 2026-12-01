@@ -175,12 +175,11 @@ struct MultiChannelOutputMappingTests {
         var snapshots: [[Int]] = [[], [], [2], [2, 2]]
         let probe = TapLayoutProbe()
 
-        let offsets = try probe.wait(physicalChannels: 0, timeout: .milliseconds(100)) {
+        let usage = try probe.wait(physicalChannels: 0, timeout: .milliseconds(100)) {
             snapshots.removeFirst()
         }
 
-        #expect(offsets.main == 0)
-        #expect(offsets.systemSounds == 2)
+        #expect(usage == [1, 1])
         #expect(probe.sleepCount == 3)
         #expect(snapshots.isEmpty)
     }
@@ -195,12 +194,11 @@ struct MultiChannelOutputMappingTests {
         ]
         let probe = TapLayoutProbe()
 
-        let offsets = try probe.wait(physicalChannels: 2, timeout: .milliseconds(100)) {
+        let usage = try probe.wait(physicalChannels: 2, timeout: .milliseconds(100)) {
             try sequence.removeFirst().get()
         }
 
-        #expect(offsets.main == 2)
-        #expect(offsets.systemSounds == 4)
+        #expect(usage == [0, 1, 1])
         #expect(sequence.isEmpty)
     }
 
@@ -570,11 +568,10 @@ private final class TapLayoutProbe {
 
     func wait(
         physicalChannels: Int, timeout: Duration, read: () throws -> [Int]
-    ) throws -> (main: Int, systemSounds: Int) {
+    ) throws -> [UInt32] {
         try SystemTapAudioEngine.waitForPhysicalFirstAggregateTapLayout(
-            physicalInputChannelCount: physicalChannels, mainTapChannelCount: 2, systemSoundTapChannelCount: 2,
-            mainTapIndex: 0, systemSoundTapIndex: 1,
-            expectedTapInputChannelOffsets: (main: physicalChannels, systemSounds: physicalChannels + 2),
+            tapChannelOffset: physicalChannels,
+            tapChannelCount: 4,
             timeout: timeout, pollInterval: 0.001,
             now: { now },
             sleep: { interval in

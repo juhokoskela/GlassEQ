@@ -427,9 +427,14 @@ public struct EQProcessor: ~Copyable, Sendable {
         }
         var sample = input
         let count = withUnsafeMutablePointer(to: &sample) { pointer in
-            processBiquadChannel(
-                UnsafeMutableBufferPointer(start: pointer, count: 1), frameCount: 1,
-                offset: 0, stride: 1, channel: prepared.channels[channel], protectOutput: true)
+            prepared.coefficients.withUnsafeBufferPointer { coefficients in
+                states.withUnsafeMutableBufferPointer { states in
+                    Self.processBiquadChannel(
+                        UnsafeMutableBufferPointer(start: pointer, count: 1), frameCount: 1,
+                        offset: 0, stride: 1, channel: prepared.channels[channel],
+                        coefficients: coefficients, states: states, protectOutput: true)
+                }
+            }
         }
         return (sample, count != 0)
     }
@@ -437,49 +442,54 @@ public struct EQProcessor: ~Copyable, Sendable {
     private mutating func processBiquads(
         _ samples: UnsafeMutableBufferPointer<Float>, frameCount: Int, channelCount: Int, protectOutput: Bool
     ) -> UInt64 {
-        var count: UInt64 = 0
-        for channel in 0..<min(channelCount, prepared.channels.count) {
-            count += processBiquadChannel(
-                samples, frameCount: frameCount, offset: channel, stride: channelCount,
-                channel: prepared.channels[channel], protectOutput: protectOutput)
-        }
-        return count
-    }
-
-    private mutating func processBiquadChannel(
-        _ samples: UnsafeMutableBufferPointer<Float>, frameCount: Int, offset: Int, stride: Int,
-        channel: RenderChannel, protectOutput: Bool
-    ) -> UInt64 {
-        prepared.coefficients.withUnsafeBufferPointer { coefficients in
+        let channels = min(channelCount, prepared.channels.count)
+        return prepared.coefficients.withUnsafeBufferPointer { coefficients in
             states.withUnsafeMutableBufferPointer { states in
                 var count: UInt64 = 0
-                var index = offset
-                for _ in 0..<frameCount {
-                    var value = samples[index] * channel.gain
-                    if protectOutput {
-                        for filter in channel.filters {
-                            value = states[filter].process(value, coefficients: coefficients[filter])
-                        }
-                        let protected = Self.saturate(value)
-                        value = protected.sample
-                        if protected.saturated { count += 1 }
-                    } else {
-                        var nonFinite = !value.isFinite
-                        if nonFinite { value = 0 }
-                        for filter in channel.filters {
-                            let result = states[filter].processWithDiagnostics(
-                                value, coefficients: coefficients[filter])
-                            value = result.sample
-                            nonFinite = nonFinite || result.encounteredNonFinite
-                        }
-                        if nonFinite { count += 1 }
-                    }
-                    samples[index] = value
-                    index += stride
+                for channel in 0..<channels {
+                    count += Self.processBiquadChannel(
+                        samples, frameCount: frameCount, offset: channel, stride: channelCount,
+                        channel: prepared.channels[channel],
+                        coefficients: coefficients, states: states, protectOutput: protectOutput)
                 }
                 return count
             }
         }
+    }
+
+    private static func processBiquadChannel(
+        _ samples: UnsafeMutableBufferPointer<Float>, frameCount: Int, offset: Int, stride: Int,
+        channel: RenderChannel,
+        coefficients: UnsafeBufferPointer<RenderBiquadCoefficients>,
+        states: UnsafeMutableBufferPointer<BiquadState>,
+        protectOutput: Bool
+    ) -> UInt64 {
+        var count: UInt64 = 0
+        var index = offset
+        for _ in 0..<frameCount {
+            var value = samples[index] * channel.gain
+            if protectOutput {
+                for filter in channel.filters {
+                    value = states[filter].process(value, coefficients: coefficients[filter])
+                }
+                let protected = Self.saturate(value)
+                value = protected.sample
+                if protected.saturated { count += 1 }
+            } else {
+                var nonFinite = !value.isFinite
+                if nonFinite { value = 0 }
+                for filter in channel.filters {
+                    let result = states[filter].processWithDiagnostics(
+                        value, coefficients: coefficients[filter])
+                    value = result.sample
+                    nonFinite = nonFinite || result.encounteredNonFinite
+                }
+                if nonFinite { count += 1 }
+            }
+            samples[index] = value
+            index += stride
+        }
+        return count
     }
 
     private mutating func processConvolutionInterleavedLinearly(
@@ -524,6 +534,7 @@ public struct EQProcessor: ~Copyable, Sendable {
         return diagnostics
     }
 
+    @inlinable
     package static func saturate(_ value: Float) -> (sample: Float, saturated: Bool) {
         guard value.isFinite else {
             return (0, true)

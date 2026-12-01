@@ -63,6 +63,8 @@ struct AutoEQRepositoryTests {
         let markdown = """
             - [\(longName)](./source/over-ear/long-name)
             - [Encoded separator](./source%2Fother/over-ear/model)
+            - [Fragment injection](./source/otherfile.txt#x)
+            - [Query injection](./source/over-ear/model?foo=bar)
             - [Valid](./source/over-ear/valid)
             """
 
@@ -97,6 +99,19 @@ struct AutoEQRepositoryTests {
             parametricURL.absoluteString.hasSuffix(
                 "/Sennheiser%20HD%2058X/Sennheiser%20HD%2058X%20ParametricEQ.txt"
             ))
+    }
+
+    @Test(arguments: [
+        "oratory1990/otherfile.txt#x",
+        "oratory1990/over-ear/Model?foo=bar",
+        "oratory1990/over-ear/Model%3Ffoo=bar",
+        "oratory1990/over-ear/Model%23frag",
+    ])
+    func autoEQProfileURLRejectsQueryAndFragmentInjection(path: String) {
+        let entry = AutoEQCatalogueEntry(name: "Injected", encodedResultPath: path, source: "oratory1990", form: nil)
+        #expect(throws: AutoEQRepositoryError.invalidResultPath(path)) {
+            _ = try AutoEQRepositoryClient.profileURL(for: entry, kind: .responseCurve)
+        }
     }
 
     @Test

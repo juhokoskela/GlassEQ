@@ -1380,9 +1380,7 @@ struct SettingsIPCTests {
 
     @Test
     func orderedMainActorDeliveryPreservesCallbackOrder() {
-        let delivery = SettingsPipeOrderedMainActorDelivery(
-            label: "com.glasseq.tests.settings-pipe-delivery.order"
-        )
+        let delivery = SettingsPipeOrderedMainActorDelivery()
         let recorder = RecordedEvents<String>()
         let events = ["messages-1", "failure", "messages-2", "eof"]
         for event in events {
@@ -1394,7 +1392,7 @@ struct SettingsIPCTests {
 
     @Test @MainActor
     func invalidatedDeliveryImmediatelyReleasesNewCallbacks() {
-        let delivery = SettingsPipeOrderedMainActorDelivery(label: "invalidated")
+        let delivery = SettingsPipeOrderedMainActorDelivery()
         delivery.invalidate()
         weak var retained: RecordedEvents<String>?
         do {
@@ -1447,7 +1445,7 @@ struct SettingsIPCTests {
 
     @Test
     @MainActor
-    func runtimeStateUpdateUpdatesRunningState() {
+    func runtimeStateUpdateUpdatesRunningState() throws {
         let model = GlassEQSettingsViewModel()
         var runtime = model.snapshot.runtime
 
@@ -1458,6 +1456,20 @@ struct SettingsIPCTests {
         runtime.isRunning = false
         model.accept(runtimeState: runtime)
         #expect(!model.snapshot.isRunning)
+
+        let revisionBeforeDraft = model.profileSnapshotRevision
+        let nextDraft = EQProfile(name: "Mapped Route", mode: .parametric, filters: [])
+        model.accept(runtimeState: runtime, draftProfile: nextDraft)
+        #expect(model.snapshot.draftProfile == nextDraft)
+        #expect(model.profileSnapshotRevision == revisionBeforeDraft)
+        let encoded = try roundTrip(
+            SettingsPipeMessage.event(
+                sessionToken: "token",
+                event: .runtimeStateChanged(runtime, draftProfile: nextDraft)
+            ))
+        #expect(
+            encoded
+                == .event(sessionToken: "token", event: .runtimeStateChanged(runtime, draftProfile: nextDraft)))
     }
 
     @Test

@@ -39,11 +39,11 @@ package struct ImportedImpulseResponse: Equatable, Sendable {
     package typealias Channel = SettingsImpulseResponseChannelDTO
 
     package var profile: EQProfile
-    package var channels: [Channel]
+    package private(set) var channels: [Channel]
     package var sourceFileCount: Int
 
-    package init(profile: EQProfile, channels: [Channel], sourceFileCount: Int) {
-        precondition((1...2).contains(channels.count))
+    package init?(profile: EQProfile, channels: [Channel], sourceFileCount: Int) {
+        guard (1...2).contains(channels.count) else { return nil }
         self.profile = profile
         self.channels = channels
         self.sourceFileCount = sourceFileCount
@@ -150,9 +150,14 @@ package enum ImpulseResponseWAVImporter {
             convolution: stereo ? nil : first, leftConvolution: first,
             rightConvolution: stereo ? try source(at: 1) : first
         )
-        return ImportedImpulseResponse(
-            profile: profile, channels: stereo ? [channel, channel] : [channel],
-            sourceFileCount: 1)
+        guard
+            let imported = ImportedImpulseResponse(
+                profile: profile, channels: stereo ? [channel, channel] : [channel],
+                sourceFileCount: 1)
+        else {
+            throw ImpulseResponseWAVImportError.unsupportedChannelCount(channelCount)
+        }
+        return imported
     }
 
     package static func loadStereoPair(
@@ -175,10 +180,15 @@ package enum ImpulseResponseWAVImporter {
         }
         let name = EQProfile.inferredStereoImportName(
             leftURL: leftURL, rightURL: rightURL, fallback: "Imported Stereo IR")
-        return ImportedImpulseResponse(
-            profile: EQProfile(name: name, left: left.profile, right: right.profile),
-            channels: [left.channels[0], right.channels[0]],
-            sourceFileCount: 2
-        )
+        guard
+            let imported = ImportedImpulseResponse(
+                profile: EQProfile(name: name, left: left.profile, right: right.profile),
+                channels: [left.channels[0], right.channels[0]],
+                sourceFileCount: 2
+            )
+        else {
+            throw ImpulseResponseWAVImportError.unsupportedChannelCount(2)
+        }
+        return imported
     }
 }

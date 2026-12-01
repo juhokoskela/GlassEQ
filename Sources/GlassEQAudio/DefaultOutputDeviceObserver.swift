@@ -231,7 +231,7 @@ public final class DefaultOutputDeviceObserver: @unchecked Sendable {
         removeOutputListeners()
 
         for (address, reason, name) in Self.outputProperties {
-            let immediate = Self.shouldRefreshImmediately(selector: address.mSelector)
+            let immediate = reason.requiresFreshAudioGraph
             let token = try addListener(objectID: outputID, address: address, name: name) { [weak self] _, _ in
                 guard let self, self.isStarted, self.observedOutputID == outputID else { return }
                 if immediate {

@@ -989,7 +989,7 @@ In both failures, `AudioHardwareAggregateDevice.setSubtaps(_:)` updated `aggrega
 - `preparePhysicalFirstCombinedAggregate` read `kAudioDevicePropertyStreamConfiguration` (`kAudioDevicePropertyScopeInput`) once immediately after checking `subtaps` and composition, observed 0 input channels instead of 4, and tore down the aggregate 1 ms before `RegisterIOContext` ran.
 - Earlier in the same session (`14:46:57`), physical-first startup on `BuiltInSpeakerDevice` succeeded because Apple Music already held the speaker device active (`count: 2 -> 1`), so `PauseIO` did not stop speaker hardware and finished in 2 ms.
 
-`preparePhysicalFirstCombinedAggregate` now waits for `kAudioDevicePropertyStreamConfiguration` (`kAudioDevicePropertyScopeInput`) to publish both the expected tap channel offsets and an isolatable input stream-usage mask (3 s bound, 1 ms poll, cancellation-aware) before configuring input stream usage.
+`prepareCombinedAggregate(physicalFirst: true)` (formerly `preparePhysicalFirstCombinedAggregate` when tested on `5dea0f2`) now waits for `kAudioDevicePropertyStreamConfiguration` (`kAudioDevicePropertyScopeInput`) to publish an isolatable input stream-usage mask matching the prepared tap offsets (3 s bound, 1 ms poll, cancellation-aware) before applying input stream usage.
 
 On the same machine and OS build with `BuiltInSpeakerDevice` idle:
 

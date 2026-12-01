@@ -47,6 +47,10 @@ struct ProcessSettingsHelperLauncher: SettingsHelperLaunching {
         process.standardError = helperError.fileHandleForWriting
         process.terminationHandler = terminationHandler
         try process.run()
+        // Close the parent's copies of the child-side endpoints so child exit unblocks writes via EPIPE.
+        try? helperInput.fileHandleForReading.close()
+        try? helperOutput.fileHandleForWriting.close()
+        try? helperError.fileHandleForWriting.close()
         return SettingsHelperLaunch(
             process: process,
             input: helperInput,
@@ -220,8 +224,18 @@ final class SettingsCoordinator {
         let process = launch.process
         let reader = launch.output.fileHandleForReading
         let errorReader = launch.error.fileHandleForReading
+        let writerHandle = launch.input.fileHandleForWriting
+        do {
+            try helperValidator.validateRunningProcess(process.processIdentifier, helperURL)
+        } catch {
+            try? reader.close()
+            try? errorReader.close()
+            try? writerHandle.close()
+            Task { await Self.terminateHelper(process) }
+            throw error
+        }
         let writer = SettingsPipeWritePump(
-            label: "com.glasseq.settings-coordinator.pipe-write", fileHandle: launch.input.fileHandleForWriting)
+            label: "com.glasseq.settings-coordinator.pipe-write", fileHandle: writerHandle)
         launchToken = token
         let readPump = makeReadPump(reader, sessionToken: token)
         errorReader.readabilityHandler = { _ = $0.availableData }
@@ -229,7 +243,6 @@ final class SettingsCoordinator {
             process: process, application: NSRunningApplication(processIdentifier: process.processIdentifier),
             reader: reader, errorReader: errorReader, readPump: readPump, writer: writer
         )
-        try helperValidator.validateRunningProcess(process.processIdentifier, helperURL)
         writePipeMessage(.bootstrap(sessionToken: token))
         focusSettings()
     }
@@ -422,13 +435,13 @@ final class SettingsCoordinator {
         let snapshot = model.settingsSnapshot()
         let previous = lastSentSnapshot
         lastSentSnapshot = snapshot
-        guard let previous, previous.profiles == snapshot.profiles, previous.draftProfile == snapshot.draftProfile
-        else {
+        guard let previous, previous.profiles == snapshot.profiles else {
             send(.snapshotChanged(snapshot))
             return
         }
-        if previous.runtime != snapshot.runtime {
-            send(.runtimeStateChanged(snapshot.runtime))
+        let changedDraft = previous.draftProfile == snapshot.draftProfile ? nil : snapshot.draftProfile
+        if previous.runtime != snapshot.runtime || changedDraft != nil {
+            send(.runtimeStateChanged(snapshot.runtime, draftProfile: changedDraft))
         }
         if previous.metrics != snapshot.metrics {
             send(.metricsChanged(snapshot.metrics))
@@ -505,7 +518,7 @@ final class SettingsCoordinator {
 
     @discardableResult
     private func cleanupSession(terminateHelper: Bool) -> Task<Void, Never>? {
-        let hadSession = launchToken != nil
+        let hadConnectedSession = connectionPhase != .waitingForReady || lastSentSnapshot != nil
         let processToTerminate = terminateHelper ? helper?.process : nil
         let writePumpToDrain = helper?.writer
         let commandTasksToCancel = commandTasks.values.map(\.task)
@@ -517,7 +530,7 @@ final class SettingsCoordinator {
         pendingSection = nil
         lastSentSnapshot = nil
         connectionPhase = .waitingForReady
-        if hadSession {
+        if hadConnectedSession {
             model?.cancelLibraryImport()
             model?.stopMetricsPolling()
             model?.stopProgrammeComparison()
@@ -527,15 +540,30 @@ final class SettingsCoordinator {
                 for task in commandTasksToCancel {
                     await task.value
                 }
-                if let writePumpToDrain {
-                    _ = await writePumpToDrain.drainAndClose()
+                let drainTask = writePumpToDrain.map { pump in
+                    Task { _ = await pump.drainAndClose() }
+                }
+                if let drainTask {
+                    await Self.waitBounded(drainTask, timeout: .milliseconds(250))
                 }
                 if let processToTerminate {
                     await Self.terminateHelper(processToTerminate)
                 }
+                if let drainTask {
+                    await Self.waitBounded(drainTask, timeout: .milliseconds(250))
+                }
             }
         }
         return nil
+    }
+
+    private nonisolated static func waitBounded(_ task: Task<Void, Never>, timeout: Duration) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await task.value }
+            group.addTask { try? await Task.sleep(for: timeout) }
+            await group.next()
+            group.cancelAll()
+        }
     }
 
     private nonisolated static func terminateHelper(_ process: Process) async {
@@ -576,8 +604,8 @@ enum SettingsHelperVerifier {
         fileManager: FileManager = .default,
         codeSigningValidator: any SettingsCodeSigningValidating = SecuritySettingsCodeSigningValidator()
     ) throws -> URL {
-        let standardizedHelperURL = helperURL.standardizedFileURL
-        let standardizedHostURL = hostBundleURL.standardizedFileURL
+        let standardizedHelperURL = helperURL.resolvingSymlinksInPath().standardizedFileURL
+        let standardizedHostURL = hostBundleURL.resolvingSymlinksInPath().standardizedFileURL
 
         guard fileManager.fileExists(atPath: standardizedHelperURL.path) else {
             throw SettingsCommandFailure(message: localized("GlassEQSettings.app was not found in the app bundle."))
@@ -587,6 +615,7 @@ enum SettingsHelperVerifier {
                 standardizedHostURL
                 .appendingPathComponent("Contents", isDirectory: true)
                 .appendingPathComponent("Helpers", isDirectory: true)
+                .resolvingSymlinksInPath()
                 .standardizedFileURL
             guard standardizedHelperURL.path.hasPrefix(helpersURL.path + "/") else {
                 throw SettingsCommandFailure(
@@ -615,9 +644,9 @@ enum SettingsHelperVerifier {
         processExecutableURL: (pid_t) -> URL? = runningExecutableURL(processIdentifier:),
         codeSigningValidator: any SettingsCodeSigningValidating = SecuritySettingsCodeSigningValidator()
     ) throws {
-        let standardizedExpectedHelperURL = expectedHelperURL.standardizedFileURL
-        let standardizedHostURL = hostBundleURL.standardizedFileURL
-        let resolvedBundleURL = runningBundleURL(processIdentifier)?.standardizedFileURL
+        let standardizedExpectedHelperURL = expectedHelperURL.resolvingSymlinksInPath().standardizedFileURL
+        let standardizedHostURL = hostBundleURL.resolvingSymlinksInPath().standardizedFileURL
+        let resolvedBundleURL = runningBundleURL(processIdentifier)?.resolvingSymlinksInPath().standardizedFileURL
         let bundleURL = resolvedBundleURL ?? standardizedExpectedHelperURL
 
         if let resolvedBundleURL,
@@ -647,10 +676,11 @@ enum SettingsHelperVerifier {
     }
 
     private static func validatedHelperExecutableURL(
-        at standardizedHelperURL: URL,
+        at helperURL: URL,
         fileManager: FileManager,
         invalidBundleMessage: String
     ) throws -> URL {
+        let standardizedHelperURL = helperURL.resolvingSymlinksInPath().standardizedFileURL
         guard fileManager.fileExists(atPath: standardizedHelperURL.path),
             let helperBundle = Bundle(url: standardizedHelperURL),
             helperBundle.bundleIdentifier == helperBundleIdentifier
@@ -664,6 +694,7 @@ enum SettingsHelperVerifier {
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("MacOS", isDirectory: true)
             .appendingPathComponent(executableName, isDirectory: false)
+            .resolvingSymlinksInPath()
             .standardizedFileURL
         guard executableURL.path.hasPrefix(standardizedHelperURL.path + "/"),
             fileManager.fileExists(atPath: executableURL.path)
@@ -678,7 +709,7 @@ enum SettingsHelperVerifier {
         _ signatures: [SettingsCodeSignatureInfo], hostURL: URL, validator: any SettingsCodeSigningValidating
     ) throws {
         for signature in signatures {
-            if let identifier = signature.signingIdentifier, identifier != helperBundleIdentifier {
+            guard signature.signingIdentifier == helperBundleIdentifier else {
                 throw SettingsCommandFailure(
                     message: localized("GlassEQSettings.app has an unexpected code-signing identifier."))
             }

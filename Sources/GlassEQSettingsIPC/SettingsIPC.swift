@@ -335,58 +335,6 @@ public struct SettingsSnapshotDTO: Codable, Equatable, Sendable {
         self.metrics = metrics
     }
 
-    public init(
-        profiles: [EQProfile],
-        selectedProfileID: UUID,
-        draftProfile: EQProfile,
-        activeProfileID: UUID,
-        activeProfileMatchesLibrary: Bool = true,
-        activeProfileName: String,
-        currentOutputName: String,
-        currentOutputUID: String,
-        currentOutputSampleRate: Double,
-        currentProcessingSampleRate: Double,
-        currentOutputChannelCount: Int,
-        currentOutputBufferFrameSize: UInt32,
-        currentOutputMappedProfileID: UUID?,
-        aggregateBuffer: SettingsAggregateBufferDTO = SettingsAggregateBufferDTO(),
-        fallbackProfileID: UUID,
-        statusMessage: String,
-        metrics: SettingsAudioMetricsDTO,
-        isRunning: Bool,
-        offersPlaybackHandback: Bool = false,
-        equalizer: SettingsEqualizerState = .unavailable,
-        programmeComparison: EQProgrammeComparisonSnapshot = EQProgrammeComparisonSnapshot(),
-        profileStoreProtection: SettingsProfileStoreProtectionDTO = .unprotected
-    ) {
-        self.init(
-            profiles: profiles,
-            draftProfile: draftProfile,
-            runtime: SettingsRuntimeStateDTO(
-                selectedProfileID: selectedProfileID,
-                activeProfileID: activeProfileID,
-                activeProfileMatchesLibrary: activeProfileMatchesLibrary,
-                activeProfileName: activeProfileName,
-                currentOutputName: currentOutputName,
-                currentOutputUID: currentOutputUID,
-                currentOutputSampleRate: currentOutputSampleRate,
-                currentProcessingSampleRate: currentProcessingSampleRate,
-                currentOutputChannelCount: currentOutputChannelCount,
-                currentOutputBufferFrameSize: currentOutputBufferFrameSize,
-                currentOutputMappedProfileID: currentOutputMappedProfileID,
-                aggregateBuffer: aggregateBuffer,
-                fallbackProfileID: fallbackProfileID,
-                statusMessage: statusMessage,
-                isRunning: isRunning,
-                offersPlaybackHandback: offersPlaybackHandback,
-                equalizer: equalizer,
-                programmeComparison: programmeComparison,
-                profileStoreProtection: profileStoreProtection
-            ),
-            metrics: metrics
-        )
-    }
-
     public subscript<Value>(dynamicMember keyPath: WritableKeyPath<SettingsRuntimeStateDTO, Value>) -> Value {
         get { runtime[keyPath: keyPath] }
         set { runtime[keyPath: keyPath] = newValue }
@@ -396,24 +344,25 @@ public struct SettingsSnapshotDTO: Codable, Equatable, Sendable {
         let profile = EQProfile.flatGraphic31
         return SettingsSnapshotDTO(
             profiles: [profile],
-            selectedProfileID: profile.id,
             draftProfile: profile,
-            activeProfileID: profile.id,
-            activeProfileName: profile.name,
-            currentOutputName: "No output",
-            currentOutputUID: "",
-            currentOutputSampleRate: 0,
-            currentProcessingSampleRate: 0,
-            currentOutputChannelCount: 0,
-            currentOutputBufferFrameSize: 0,
-            currentOutputMappedProfileID: nil,
-            aggregateBuffer: SettingsAggregateBufferDTO(),
-            fallbackProfileID: profile.id,
-            statusMessage: "Connecting to GlassEQ...",
-            metrics: SettingsAudioMetricsDTO(),
-            isRunning: false,
-            programmeComparison: EQProgrammeComparisonSnapshot(),
-            profileStoreProtection: .unprotected
+            runtime: SettingsRuntimeStateDTO(
+                selectedProfileID: profile.id,
+                activeProfileID: profile.id,
+                activeProfileName: profile.name,
+                currentOutputName: "No output",
+                currentOutputUID: "",
+                currentOutputSampleRate: 0,
+                currentProcessingSampleRate: 0,
+                currentOutputChannelCount: 0,
+                currentOutputBufferFrameSize: 0,
+                currentOutputMappedProfileID: nil,
+                aggregateBuffer: SettingsAggregateBufferDTO(),
+                fallbackProfileID: profile.id,
+                statusMessage: "Connecting to GlassEQ...",
+                isRunning: false,
+                programmeComparison: EQProgrammeComparisonSnapshot(),
+                profileStoreProtection: .unprotected
+            )
         )
     }
 }
@@ -557,7 +506,7 @@ public struct SettingsCommandFailure: Codable, Equatable, Error, LocalizedError,
 
 public enum SettingsEvent: Codable, Equatable, Sendable {
     case snapshotChanged(SettingsSnapshotDTO)
-    case runtimeStateChanged(SettingsRuntimeStateDTO)
+    case runtimeStateChanged(SettingsRuntimeStateDTO, draftProfile: EQProfile? = nil)
     case metricsChanged(SettingsAudioMetricsDTO)
     case commandFailed(SettingsCommandFailure)
     case focusRequested
@@ -710,7 +659,7 @@ public final class SettingsPipeReadPump: @unchecked Sendable {
         receive: @escaping @MainActor (Result<[SettingsPipeMessage], any Error>) -> Void,
         endOfFile: @escaping @MainActor () -> Void
     ) {
-        let delivery = SettingsPipeOrderedMainActorDelivery(label: label)
+        let delivery = SettingsPipeOrderedMainActorDelivery()
         self.init(
             label: label,
             onMessages: { result in
@@ -748,7 +697,7 @@ public final class SettingsPipeReadPump: @unchecked Sendable {
 public final class SettingsPipeOrderedMainActorDelivery: Sendable {
     private let isActive = Mutex(true)
 
-    public init(label _: String) {}
+    public init() {}
 
     public func enqueue(_ operation: @escaping @MainActor () -> Void) {
         guard isActive.withLock({ $0 }) else { return }

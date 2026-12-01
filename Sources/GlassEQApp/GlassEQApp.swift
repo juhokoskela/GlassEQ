@@ -6,6 +6,7 @@ import GlassEQLicensing
 import GlassEQSettingsIPC
 import GlassEQSettingsUI
 import SwiftUI
+import Synchronization
 
 private enum GlassEQWindowID {
     static let inProcessSettings = "in-process-settings"
@@ -605,33 +606,36 @@ final class GlassEQAppModel {
         var failedAttempts: [FailedEngineProfileAttempt]
     }
 
-    private final class ConfirmedEngineProfileState: @unchecked Sendable {
-        private let lock = NSLock()
-        private var confirmation: EQProfile?
-        private var failedAttempts: [FailedEngineProfileAttempt] = []
+    private final class ConfirmedEngineProfileState: Sendable {
+        private struct State: Sendable {
+            var confirmation: EQProfile?
+            var failedAttempts: [FailedEngineProfileAttempt] = []
+        }
+
+        private let state = Mutex(State())
 
         func reconciliation(
             after failedAttempt: FailedEngineProfileAttempt?, fallback: EQProfile?
         ) -> EngineProfileReconciliation? {
-            lock.withLock {
-                if let failedAttempt { failedAttempts.append(failedAttempt) }
-                guard let confirmation = confirmation ?? fallback else { return nil }
-                return EngineProfileReconciliation(confirmation: confirmation, failedAttempts: failedAttempts)
+            state.withLock { state in
+                if let failedAttempt { state.failedAttempts.append(failedAttempt) }
+                guard let confirmation = state.confirmation ?? fallback else { return nil }
+                return EngineProfileReconciliation(confirmation: confirmation, failedAttempts: state.failedAttempts)
             }
         }
 
         func recordCancelledAttempt(_ failedAttempt: FailedEngineProfileAttempt?) {
-            if let failedAttempt { lock.withLock { failedAttempts.append(failedAttempt) } }
+            if let failedAttempt { state.withLock { $0.failedAttempts.append(failedAttempt) } }
         }
 
         func activeProfileID() -> UUID? {
-            lock.withLock { confirmation?.id }
+            state.withLock { $0.confirmation?.id }
         }
 
         func confirm(_ confirmation: EQProfile?) {
-            lock.withLock {
-                self.confirmation = confirmation
-                failedAttempts = []
+            state.withLock { state in
+                state.confirmation = confirmation
+                state.failedAttempts = []
             }
         }
 
@@ -639,11 +643,11 @@ final class GlassEQAppModel {
             guard let lastAppliedID = reconciliation.failedAttempts.last?.id else {
                 return
             }
-            lock.withLock {
-                guard let lastAppliedIndex = failedAttempts.firstIndex(where: { $0.id == lastAppliedID }) else {
+            state.withLock { state in
+                guard let lastAppliedIndex = state.failedAttempts.firstIndex(where: { $0.id == lastAppliedID }) else {
                     return
                 }
-                failedAttempts.removeFirst(lastAppliedIndex + 1)
+                state.failedAttempts.removeFirst(lastAppliedIndex + 1)
             }
         }
     }
@@ -850,27 +854,29 @@ final class GlassEQAppModel {
     func settingsSnapshot() -> SettingsSnapshot {
         SettingsSnapshot(
             profiles: profileStore.profiles,
-            selectedProfileID: selectedProfileID,
             draftProfile: draftProfile,
-            activeProfileID: activeProfile.id,
-            activeProfileMatchesLibrary: profileStore.profiles.contains(activeProfile),
-            activeProfileName: activeProfile.name,
-            currentOutputName: currentOutputName,
-            currentOutputUID: processingWasStopped ? "" : currentOutputUID,
-            currentOutputSampleRate: currentOutputSampleRate,
-            currentProcessingSampleRate: processingSampleRateForSettings(),
-            currentOutputChannelCount: currentOutputChannelCount,
-            currentOutputBufferFrameSize: currentOutputBufferFrameSize,
-            currentOutputMappedProfileID: currentOutputMappedProfileID,
-            aggregateBuffer: aggregateBufferSnapshot(),
-            fallbackProfileID: profileStore.fallbackProfileID,
-            statusMessage: statusMessage,
-            metrics: settingsMetricsSnapshot(),
-            isRunning: isRunning,
-            offersPlaybackHandback: retryPlayback == .muted,
-            equalizer: settingsEqualizerState,
-            programmeComparison: programmeComparison,
-            profileStoreProtection: profileStoreProtectionSnapshot()
+            runtime: SettingsRuntimeStateDTO(
+                selectedProfileID: selectedProfileID,
+                activeProfileID: activeProfile.id,
+                activeProfileMatchesLibrary: profileStore.profiles.contains(activeProfile),
+                activeProfileName: activeProfile.name,
+                currentOutputName: currentOutputName,
+                currentOutputUID: processingWasStopped ? "" : currentOutputUID,
+                currentOutputSampleRate: currentOutputSampleRate,
+                currentProcessingSampleRate: processingSampleRateForSettings(),
+                currentOutputChannelCount: currentOutputChannelCount,
+                currentOutputBufferFrameSize: currentOutputBufferFrameSize,
+                currentOutputMappedProfileID: currentOutputMappedProfileID,
+                aggregateBuffer: aggregateBufferSnapshot(),
+                fallbackProfileID: profileStore.fallbackProfileID,
+                statusMessage: statusMessage,
+                isRunning: isRunning,
+                offersPlaybackHandback: retryPlayback == .muted,
+                equalizer: settingsEqualizerState,
+                programmeComparison: programmeComparison,
+                profileStoreProtection: profileStoreProtectionSnapshot()
+            ),
+            metrics: settingsMetricsSnapshot()
         )
     }
 
@@ -3697,10 +3703,10 @@ final class GlassEQAppModel {
         stopAudioCoordination(resetWatchdog: false)
         onboardingAudioCaptureState = .idle
         notifyModelDidChange()
-        await settingsCoordinator.shutdownAndWait()
-        // The engine stop is queued before the Keychain checkpoint so a slow Security call can
-        // never delay the return to dry playback.
+        // Queue the engine stop before awaiting Settings helper cleanup or the Keychain checkpoint
+        // so neither a stalled helper pipe nor a slow Security call can delay returning to dry playback.
         let stopTask = enqueueEngineStop()
+        await settingsCoordinator.shutdownAndWait()
         if case let .provider(provider) = licensing {
             await finishLicenseOperationBeforeTermination()
             await provider.checkpoint()

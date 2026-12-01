@@ -138,6 +138,18 @@ final class ImpulseResponseWAVImporterTests {
         #expect(try requireImpulse(imported.profile.rightConvolution).samples == left.samples)
     }
 
+    @Test(arguments: [0, 3])
+    func importedImpulseResponseRejectsInvalidChannelCountsWithoutTrapping(channelCount: Int) {
+        let channel = SettingsImpulseResponseChannelDTO(
+            filename: "ir.wav", frameCount: 4, sampleRate: 48_000)
+        let imported = ImportedImpulseResponse(
+            profile: .flatConvolution,
+            channels: Array(repeating: channel, count: channelCount),
+            sourceFileCount: 1
+        )
+        #expect(imported == nil)
+    }
+
     @Test(arguments: [
         (
             [[Float(1)], [0.5]], 48_000.0,

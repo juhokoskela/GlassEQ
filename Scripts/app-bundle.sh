@@ -24,7 +24,7 @@ derive_app_paths() {
 }
 
 copy_spm_resources() {
-    local bundle="$1" destination="$2" warn_missing="${3:-1}"
+    local bundle="$1" destination="$2"
     local copied=0 resource
 
     for resource in "$BUILD_BIN_DIR/$bundle".{resources,bundle}; do
@@ -33,7 +33,7 @@ copy_spm_resources() {
         copied=1
     done
 
-    if [[ "$copied" == 0 && "$warn_missing" == 1 ]]; then
+    if [[ "$copied" == 0 ]]; then
         echo "warning: SwiftPM resource bundle was not found next to $APP_NAME" >&2
     fi
 }
@@ -67,7 +67,6 @@ assemble_app() {
         cp "$ICON_FILE" "$SETTINGS_RESOURCES_DIR/GlassEQ.icns"
     fi
     copy_spm_resources GlassEQ_GlassEQApp "$RESOURCES_DIR"
-    copy_spm_resources GlassEQSettings_GlassEQSettings "$SETTINGS_RESOURCES_DIR" 0
     local destination
     for destination in "$RESOURCES_DIR" "$SETTINGS_RESOURCES_DIR"; do
         copy_spm_resources GlassEQ_GlassEQSettingsUI "$destination"
