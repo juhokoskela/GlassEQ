@@ -112,10 +112,7 @@ struct EQAnalysisCacheTests {
     func controllerSelectionAndRoutePatchRefreshTheCache() async throws {
         let first = profile("First", gain: 2)
         let second = profile("Second", gain: -4)
-        var snapshot = SettingsSnapshotDTO.disconnected
-        snapshot.profiles = [first, second]
-        snapshot.selectedProfileID = first.id
-        snapshot.draftProfile = first
+        var snapshot = profileSnapshot([first, second], selected: first)
         snapshot.currentProcessingSampleRate = 48_000
         let model = GlassEQSettingsViewModel(snapshot: snapshot)
         let controller = SettingsController(model: model)
@@ -125,7 +122,9 @@ struct EQAnalysisCacheTests {
         #expect(
             controller.analysisCache.analysis(for: controller.draftProfile, sampleRate: controller.analysisSampleRate)?
                 .recommendedPreampDB != nil)
-        model.accept(patch: SettingsSnapshotPatchDTO(currentProcessingSampleRate: 96_000))
+        var runtime = model.snapshot.runtime
+        runtime.currentProcessingSampleRate = 96_000
+        model.accept(runtimeState: runtime)
         controller.refreshAnalyses()
         await controller.analysisCache.waitForPendingAnalyses()
         #expect(controller.analysisCache.analysis(for: second, sampleRate: 96_000)?.signature.sampleRate == 96_000)

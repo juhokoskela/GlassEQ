@@ -4,7 +4,6 @@ import SwiftUI
 public extension Color {
     static let macOSSystemGreen = Color(nsColor: .systemGreen)
     static let macOSSystemRed = Color(nsColor: .systemRed)
-    static let macOSSystemYellow = Color(nsColor: .systemYellow)
     static let macOSSystemOrange = Color(nsColor: .systemOrange)
     static let macOSWindowBackground = Color(nsColor: .windowBackgroundColor)
     static let macOSControlBackground = Color(nsColor: .controlBackgroundColor)
@@ -38,18 +37,6 @@ struct IconButtonLabel: View {
     var body: some View {
         Image(systemName: systemImage)
             .frame(width: size, height: size)
-            .contentShape(.rect)
-    }
-}
-
-// Text-and-icon button label sized to match the icon buttons beside it.
-struct ActionButtonLabel: View {
-    var title: String
-    var systemImage: String
-
-    var body: some View {
-        Label(title, systemImage: systemImage)
-            .frame(minHeight: 28)
             .contentShape(.rect)
     }
 }

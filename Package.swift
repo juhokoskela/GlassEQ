@@ -19,26 +19,12 @@ let package = Package(
         .executable(name: "GlassEQDiagnostics", targets: ["GlassEQDiagnostics"]),
     ],
     targets: [
-        .target(
-            name: "GlassEQCore",
-            linkerSettings: [
-                .linkedFramework("Accelerate")
-            ]
-        ),
+        .target(name: "GlassEQCore"),
         .target(
             name: "GlassEQAudio",
-            dependencies: ["GlassEQCore"],
-            linkerSettings: [
-                .linkedFramework("CoreAudio"),
-                .linkedFramework("AudioToolbox"),
-            ]
+            dependencies: ["GlassEQCore"]
         ),
-        .target(
-            name: "GlassEQLicensing",
-            linkerSettings: [
-                .linkedFramework("Security")
-            ]
-        ),
+        .target(name: "GlassEQLicensing"),
         .target(
             name: "GlassEQSettingsIPC",
             dependencies: ["GlassEQCore"]
@@ -48,9 +34,6 @@ let package = Package(
             dependencies: [
                 "GlassEQCore",
                 "GlassEQSettingsIPC",
-            ],
-            linkerSettings: [
-                .linkedFramework("AVFAudio")
             ]
         ),
         .target(
@@ -62,11 +45,6 @@ let package = Package(
             ],
             resources: [
                 .process("Resources")
-            ],
-            linkerSettings: [
-                .linkedFramework("SwiftUI"),
-                .linkedFramework("AppKit"),
-                .linkedFramework("Security"),
             ]
         ),
         .executableTarget(
@@ -83,12 +61,6 @@ let package = Package(
             ],
             resources: [
                 .process("Resources")
-            ],
-            linkerSettings: [
-                .linkedFramework("SwiftUI"),
-                .linkedFramework("AppKit"),
-                .linkedFramework("Security"),
-                .linkedFramework("UserNotifications"),
             ]
         ),
         .executableTarget(
@@ -99,10 +71,6 @@ let package = Package(
             ],
             exclude: [
                 "Info.plist"
-            ],
-            linkerSettings: [
-                .linkedFramework("SwiftUI"),
-                .linkedFramework("AppKit"),
             ]
         ),
         .executableTarget(

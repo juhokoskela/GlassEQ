@@ -23,17 +23,6 @@ struct AppBuildInfo {
 
     static let current = AppBuildInfo(infoDictionary: Bundle.main.infoDictionary ?? [:])
 
-    /// The compact form in the menu bar popover.
-    var displayVersion: String {
-        if let releaseLabel {
-            return releaseLabel
-        }
-        guard let version else {
-            return localized("Source build")
-        }
-        return "v\(version)\(build.map { " (\($0))" } ?? "")"
-    }
-
     /// The long form in the About window: marketing version, build number, and release label.
     var versionLine: String {
         guard let version else {

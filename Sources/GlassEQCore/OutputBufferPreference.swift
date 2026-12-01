@@ -43,6 +43,16 @@ public enum AggregateBufferMode: String, CaseIterable, Codable, Identifiable, Se
     case frames128
 
     public var id: String { rawValue }
+
+    package var fixedFrameSize: UInt32? {
+        switch self {
+        case .automatic: nil
+        case .frames16: 16
+        case .frames32: 32
+        case .frames64: 64
+        case .frames128: 128
+        }
+    }
 }
 
 public struct OutputBufferPreference: Codable, Equatable, Sendable {

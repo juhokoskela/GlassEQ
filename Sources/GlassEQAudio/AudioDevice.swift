@@ -93,10 +93,9 @@ public enum CoreAudioDeviceQuery {
     static let maxChannelCount = AggregateAudioRouteFingerprint.maximumChannelCount
 
     public static func defaultOutputDevice() throws -> AudioOutputDevice {
-        let deviceID = try getAudioObjectIDProperty(
+        let deviceID = try getUInt32Property(
             objectID: AudioObjectID(kAudioObjectSystemObject),
-            selector: kAudioHardwarePropertyDefaultOutputDevice,
-            scope: kAudioObjectPropertyScopeGlobal
+            selector: kAudioHardwarePropertyDefaultOutputDevice
         )
         guard deviceID != kAudioObjectUnknown else {
             throw AudioDeviceAvailabilityError.noDefaultOutput
@@ -118,45 +117,23 @@ public enum CoreAudioDeviceQuery {
         guard try isDeviceAlive(id: id) else {
             throw AudioDeviceAvailabilityError.outputDeviceNotAlive(id)
         }
-        let uid = try getStringProperty(
-            objectID: id,
-            selector: kAudioDevicePropertyDeviceUID,
-            scope: kAudioObjectPropertyScopeGlobal
-        )
+        let uid = try getStringProperty(objectID: id, selector: kAudioDevicePropertyDeviceUID)
         // Some devices report names with trailing spaces, which show up as gaps before punctuation.
-        let name = try getStringProperty(
-            objectID: id,
-            selector: kAudioObjectPropertyName,
-            scope: kAudioObjectPropertyScopeGlobal
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = try getStringProperty(objectID: id, selector: kAudioObjectPropertyName)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let sampleRate = try validatedSampleRate(
-            getFloat64Property(
-                objectID: id,
-                selector: kAudioDevicePropertyNominalSampleRate,
-                scope: kAudioObjectPropertyScopeGlobal
-            ),
+            readProperty(objectID: id, selector: kAudioDevicePropertyNominalSampleRate, initialValue: Float64(0)),
             objectID: id
         )
-        let outputChannelCount = try getChannelCount(
-            objectID: id,
-            scope: kAudioDevicePropertyScopeOutput
-        )
+        let outputChannelCount = try getChannelCount(objectID: id, scope: kAudioDevicePropertyScopeOutput)
         guard outputChannelCount > 0 else {
             throw AudioDeviceAvailabilityError.outputDeviceHasNoOutputChannels(id)
         }
         let bufferFrameSize = try validatedBufferFrameSize(
-            getUInt32Property(
-                objectID: id,
-                selector: kAudioDevicePropertyBufferFrameSize,
-                scope: kAudioObjectPropertyScopeGlobal
-            ),
+            getUInt32Property(objectID: id, selector: kAudioDevicePropertyBufferFrameSize),
             objectID: id
         )
-        let transportType = try? getUInt32Property(
-            objectID: id,
-            selector: kAudioDevicePropertyTransportType,
-            scope: kAudioObjectPropertyScopeGlobal
-        )
+        let transportType = try? getUInt32Property(objectID: id, selector: kAudioDevicePropertyTransportType)
 
         return AudioOutputDevice(
             id: id,
@@ -169,173 +146,65 @@ public enum CoreAudioDeviceQuery {
         )
     }
 
-    static func outputDevice(uid: String) throws -> AudioOutputDevice? {
-        do {
-            return try restorationOutputDevice(uid: uid)
-        } catch AudioDeviceAvailabilityError.outputDeviceNotAlive, AudioDeviceAvailabilityError
-            .outputDeviceHasNoOutputChannels
-        {
-            return nil
-        }
-    }
-
-    static func restorationOutputDevice(uid targetUID: String) throws -> AudioOutputDevice? {
-        guard !targetUID.isEmpty else {
-            return nil
-        }
-
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        var deviceID = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        let status = withUnsafePointer(to: targetUID as CFString) { uid in
-            AudioObjectGetPropertyData(
-                system, &address, UInt32(MemoryLayout<CFString>.size), uid, &size, &deviceID
-            )
-        }
-        let operation = "AudioObjectGetPropertyData(translate device UID)"
-        try checkOSStatus(status, operation: operation)
-        try validatePropertySize(
-            actual: size, expected: UInt32(MemoryLayout<AudioObjectID>.size), operation: operation, objectID: system)
-        // HAL returns the unknown ID only when this UID is absent. Other lookup failures
-        // must not reset the restoration journal's one-write-per-attachment guard.
-        guard deviceID != kAudioObjectUnknown else { return nil }
-        let output = try outputDevice(id: deviceID)
-        guard output.uid == targetUID else {
-            throw CoreAudioError(operation: operation, status: kAudioHardwareBadObjectError)
-        }
-        return output
-    }
-
     public static func bufferFrameSizeRangeValue(objectID: AudioObjectID) throws -> AudioBufferFrameSizeRange {
         let range = try bufferFrameSizeRange(objectID: objectID)
         return try validatedBufferFrameSizeRange(range, objectID: objectID)
     }
 
     public static func isDeviceAlive(id: AudioObjectID) throws -> Bool {
-        try getUInt32Property(
-            objectID: id,
-            selector: kAudioDevicePropertyDeviceIsAlive,
-            scope: kAudioObjectPropertyScopeGlobal
-        ) != 0
+        try getUInt32Property(objectID: id, selector: kAudioDevicePropertyDeviceIsAlive) != 0
     }
 
     public static func bufferFrameSizeRange(objectID: AudioObjectID) throws -> AudioValueRange {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyBufferFrameSizeRange,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
+        try readProperty(
+            objectID: objectID, selector: kAudioDevicePropertyBufferFrameSizeRange,
+            initialValue: AudioValueRange(), name: "buffer frame size range"
         )
-        var value = AudioValueRange()
-        var size = UInt32(MemoryLayout<AudioValueRange>.size)
-        try checkOSStatus(
-            AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, &value),
-            operation: "AudioObjectGetPropertyData(buffer frame size range)"
-        )
-        try validatePropertySize(
-            actual: size,
-            expected: UInt32(MemoryLayout<AudioValueRange>.size),
-            operation: "AudioObjectGetPropertyData(buffer frame size range)",
-            objectID: objectID
-        )
-        return value
     }
 
     public static func setBufferFrameSize(_ frameSize: UInt32, objectID: AudioObjectID) throws {
-        _ = try validatedBufferFrameSize(frameSize, objectID: objectID)
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyBufferFrameSize,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var value = frameSize
-        let size = UInt32(MemoryLayout<UInt32>.size)
-        try checkOSStatus(
-            AudioObjectSetPropertyData(objectID, &address, 0, nil, size, &value),
-            operation: "AudioObjectSetPropertyData(buffer frame size)"
-        )
+        var address = PropertyAddress(kAudioDevicePropertyBufferFrameSize)
+        let value = try validatedBufferFrameSize(frameSize, objectID: objectID)
+        try withUnsafePointer(to: value) { pointer in
+            try checkOSStatus(
+                AudioObjectSetPropertyData(objectID, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), pointer),
+                operation: "AudioObjectSetPropertyData(buffer frame size)")
+        }
     }
 
-    public static func setNominalSampleRate(_ sampleRate: Double, objectID: AudioObjectID) throws {
-        _ = try validatedSampleRate(sampleRate, objectID: objectID)
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyNominalSampleRate,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var value = sampleRate
-        let size = UInt32(MemoryLayout<Float64>.size)
-        try checkOSStatus(
-            AudioObjectSetPropertyData(objectID, &address, 0, nil, size, &value),
-            operation: "AudioObjectSetPropertyData(nominal sample rate)"
-        )
-    }
-
-    static func getAudioObjectIDProperty(
-        objectID: AudioObjectID,
-        selector: AudioObjectPropertySelector,
-        scope: AudioObjectPropertyScope,
-        element: AudioObjectPropertyElement = kAudioObjectPropertyElementMain
-    ) throws -> AudioObjectID {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: scope,
-            mElement: element
-        )
-        var value = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        try checkOSStatus(
-            AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, &value),
-            operation: "AudioObjectGetPropertyData(\(selector))"
-        )
-        try validatePropertySize(
-            actual: size,
-            expected: UInt32(MemoryLayout<AudioObjectID>.size),
-            operation: "AudioObjectGetPropertyData(\(selector))",
-            objectID: objectID
-        )
+    static func readProperty<T: BitwiseCopyable>(
+        objectID: AudioObjectID, selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
+        initialValue: T, name: String? = nil
+    ) throws -> T {
+        var address = PropertyAddress(selector, scope: scope)
+        var value = initialValue
+        let expected = UInt32(MemoryLayout<T>.size)
+        var size = expected
+        let operation = "AudioObjectGetPropertyData(\(name ?? String(selector)))"
+        try checkOSStatus(AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, &value), operation: operation)
+        try validatePropertySize(actual: size, expected: expected, operation: operation, objectID: objectID)
         return value
     }
 
-    static func audioDeviceIDs() throws -> [AudioObjectID] {
-        try audioObjectIDs(
-            objectID: AudioObjectID(kAudioObjectSystemObject),
-            selector: kAudioHardwarePropertyDevices,
-            scope: kAudioObjectPropertyScopeGlobal,
-            description: "devices"
-        )
-    }
-
-    private static func audioObjectIDs(
-        objectID: AudioObjectID,
-        selector: AudioObjectPropertySelector,
-        scope: AudioObjectPropertyScope,
-        description: String
-    ) throws -> [AudioObjectID] {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: scope,
-            mElement: kAudioObjectPropertyElementMain
-        )
+    private static func audioDeviceIDs() throws -> [AudioObjectID] {
+        let objectID = AudioObjectID(kAudioObjectSystemObject)
+        var address = PropertyAddress(kAudioHardwarePropertyDevices)
         var size = UInt32(0)
         try checkOSStatus(
             AudioObjectGetPropertyDataSize(objectID, &address, 0, nil, &size),
-            operation: "AudioObjectGetPropertyDataSize(\(description))"
+            operation: "AudioObjectGetPropertyDataSize(devices)"
         )
         guard size % UInt32(MemoryLayout<AudioObjectID>.size) == 0 else {
             throw AudioDeviceAvailabilityError.invalidDeviceMetadata(
                 objectID,
-                "\(description) returned \(size) bytes; expected a multiple of \(MemoryLayout<AudioObjectID>.size)"
+                "devices returned \(size) bytes; expected a multiple of \(MemoryLayout<AudioObjectID>.size)"
             )
         }
         guard size <= maxStreamConfigurationBytes else {
             throw AudioDeviceAvailabilityError.invalidDeviceMetadata(
                 objectID,
-                "\(description) is too large (\(size) bytes)"
+                "devices is too large (\(size) bytes)"
             )
         }
 
@@ -355,121 +224,49 @@ public enum CoreAudioDeviceQuery {
                     &size,
                     buffer.baseAddress!
                 ),
-                operation: "AudioObjectGetPropertyData(\(description))"
+                operation: "AudioObjectGetPropertyData(devices)"
             )
         }
         return deviceIDs.filter { $0 != kAudioObjectUnknown }
     }
 
-    static func getFloat64Property(
-        objectID: AudioObjectID,
-        selector: AudioObjectPropertySelector,
-        scope: AudioObjectPropertyScope,
-        element: AudioObjectPropertyElement = kAudioObjectPropertyElementMain
-    ) throws -> Float64 {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: scope,
-            mElement: element
-        )
-        var value = Float64(0)
-        var size = UInt32(MemoryLayout<Float64>.size)
-        try checkOSStatus(
-            AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, &value),
-            operation: "AudioObjectGetPropertyData(\(selector))"
-        )
-        try validatePropertySize(
-            actual: size,
-            expected: UInt32(MemoryLayout<Float64>.size),
-            operation: "AudioObjectGetPropertyData(\(selector))",
-            objectID: objectID
-        )
-        return value
-    }
-
     static func getUInt32Property(
-        objectID: AudioObjectID,
-        selector: AudioObjectPropertySelector,
-        scope: AudioObjectPropertyScope,
-        element: AudioObjectPropertyElement = kAudioObjectPropertyElementMain
+        objectID: AudioObjectID, selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
     ) throws -> UInt32 {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: scope,
-            mElement: element
-        )
-        var value = UInt32(0)
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        try checkOSStatus(
-            AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, &value),
-            operation: "AudioObjectGetPropertyData(\(selector))"
-        )
-        try validatePropertySize(
-            actual: size,
-            expected: UInt32(MemoryLayout<UInt32>.size),
-            operation: "AudioObjectGetPropertyData(\(selector))",
-            objectID: objectID
-        )
-        return value
+        try readProperty(objectID: objectID, selector: selector, scope: scope, initialValue: UInt32(0))
     }
 
     static func getStringProperty(
         objectID: AudioObjectID,
         selector: AudioObjectPropertySelector,
-        scope: AudioObjectPropertyScope,
-        element: AudioObjectPropertyElement = kAudioObjectPropertyElementMain
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
     ) throws -> String {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: scope,
-            mElement: element
-        )
-        let pointer = UnsafeMutablePointer<CFString?>.allocate(capacity: 1)
-        pointer.initialize(to: nil)
-        defer {
-            pointer.deinitialize(count: 1)
-            pointer.deallocate()
+        var address = PropertyAddress(selector, scope: scope)
+        var raw: Unmanaged<CFString>?
+        let expected = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var size = expected
+        let operation = "AudioObjectGetPropertyData(\(selector))"
+        try withUnsafeMutablePointer(to: &raw) { pointer in
+            try checkOSStatus(
+                AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, UnsafeMutableRawPointer(pointer)),
+                operation: operation)
         }
-        var size = UInt32(MemoryLayout<CFString?>.size)
-        try checkOSStatus(
-            AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, UnsafeMutableRawPointer(pointer)),
-            operation: "AudioObjectGetPropertyData(\(selector))"
-        )
-        try validatePropertySize(
-            actual: size,
-            expected: UInt32(MemoryLayout<CFString?>.size),
-            operation: "AudioObjectGetPropertyData(\(selector))",
-            objectID: objectID
-        )
-        let value = pointer.pointee
-        guard let value else {
+        try validatePropertySize(actual: size, expected: expected, operation: operation, objectID: objectID)
+        guard let raw else {
             throw CoreAudioError(
                 operation: "AudioObjectGetPropertyData(\(selector)) nil", status: kAudioHardwareBadObjectError)
         }
-        return value as String
+        return raw.takeRetainedValue() as String
     }
 
     /// The device's preferred stereo pair as raw 1-based channel numbers; callers sanitize
     /// (the HAL reports zeros when the pair was never configured).
     static func preferredStereoChannels(objectID: AudioObjectID) throws -> (left: UInt32, right: UInt32) {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyPreferredChannelsForStereo,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var channels: (UInt32, UInt32) = (0, 0)
-        var size = UInt32(MemoryLayout<(UInt32, UInt32)>.size)
-        try checkOSStatus(
-            AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, &channels),
-            operation: "AudioObjectGetPropertyData(preferred stereo channels)"
-        )
-        try validatePropertySize(
-            actual: size,
-            expected: UInt32(MemoryLayout<(UInt32, UInt32)>.size),
-            operation: "AudioObjectGetPropertyData(preferred stereo channels)",
-            objectID: objectID
-        )
-        return (left: channels.0, right: channels.1)
+        try readProperty(
+            objectID: objectID, selector: kAudioDevicePropertyPreferredChannelsForStereo,
+            scope: kAudioDevicePropertyScopeOutput, initialValue: (UInt32(0), UInt32(0)),
+            name: "preferred stereo channels")
     }
 
     static func getChannelCount(
@@ -483,11 +280,7 @@ public enum CoreAudioDeviceQuery {
         objectID: AudioObjectID,
         scope: AudioObjectPropertyScope
     ) throws -> [Int] {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreamConfiguration,
-            mScope: scope,
-            mElement: kAudioObjectPropertyElementMain
-        )
+        var address = PropertyAddress(kAudioDevicePropertyStreamConfiguration, scope: scope)
         var size = UInt32(0)
         try checkOSStatus(
             AudioObjectGetPropertyDataSize(objectID, &address, 0, nil, &size),
@@ -613,25 +406,6 @@ public enum CoreAudioDeviceQuery {
             minimum: UInt32(roundedMinimum),
             maximum: UInt32(roundedMaximum)
         )
-    }
-
-    static func checkedSampleCount(frames: Int, channels: Int, objectID: AudioObjectID) throws -> Int {
-        guard frames >= 0, channels > 0, channels <= maxChannelCount else {
-            throw AudioDeviceAvailabilityError.invalidDeviceMetadata(
-                objectID,
-                "invalid frame/channel count \(frames)x\(channels)"
-            )
-        }
-        let (count, overflow) = frames.multipliedReportingOverflow(by: channels)
-        guard !overflow,
-            count <= Int(maxBufferFrameSize) * maxChannelCount
-        else {
-            throw AudioDeviceAvailabilityError.invalidDeviceMetadata(
-                objectID,
-                "frame/channel count \(frames)x\(channels) is too large"
-            )
-        }
-        return count
     }
 
     static func validateAudioBufferListStorage(

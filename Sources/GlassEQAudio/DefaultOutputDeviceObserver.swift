@@ -124,16 +124,8 @@ public final class DefaultOutputDeviceObserver: @unchecked Sendable {
     public func startAsync(sendInitialValue: Bool = true) async throws {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [weak self] in
-                guard let self else {
-                    continuation.resume()
-                    return
-                }
-                do {
-                    try self.startOnQueue(sendInitialValue: sendInitialValue)
-                    continuation.resume()
-                } catch {
-                    continuation.resume(throwing: error)
-                }
+                continuation.resume(
+                    with: Result { if let self { try self.startOnQueue(sendInitialValue: sendInitialValue) } })
             }
         }
     }
@@ -168,10 +160,14 @@ public final class DefaultOutputDeviceObserver: @unchecked Sendable {
             return
         }
 
-        try addSystemListener(
-            selector: kAudioHardwarePropertyDefaultOutputDevice,
-            operation: "AudioObjectAddPropertyListenerBlock(default output)"
-        )
+        let listener = try addListener(
+            objectID: AudioObjectID(kAudioObjectSystemObject),
+            address: PropertyAddress(kAudioHardwarePropertyDefaultOutputDevice),
+            name: "default output"
+        ) { [weak self] _, _ in
+            self?.scheduleRefreshObservedOutput(reason: .defaultOutputDevice)
+        }
+        systemListeners.append(listener)
         isStarted = true
 
         refreshObservedOutput(sendChange: sendInitialValue, reason: .initial)
@@ -212,148 +208,57 @@ public final class DefaultOutputDeviceObserver: @unchecked Sendable {
         }
     }
 
-    private func scheduleRefreshObservedOutput(
-        sendChange: Bool,
-        reason: DefaultOutputDeviceChangeReason
-    ) {
-        guard isStarted else {
-            return
-        }
+    private func scheduleRefreshObservedOutput(reason: DefaultOutputDeviceChangeReason) {
+        guard isStarted else { return }
         refreshCoalescer.schedule { [weak self] in
-            guard let self,
-                self.isStarted
-            else {
-                return
-            }
-            self.refreshObservedOutput(
-                sendChange: sendChange,
-                reason: reason
-            )
+            self?.refreshObservedOutput(sendChange: true, reason: reason)
         }
     }
 
-    private func observeOutputChanges(for outputID: AudioObjectID) throws {
-        guard outputID != observedOutputID || outputListeners.isEmpty else {
-            return
-        }
+    private static let outputProperties:
+        [(address: AudioObjectPropertyAddress, reason: DefaultOutputDeviceChangeReason, name: String)] = [
+            (PropertyAddress(kAudioDevicePropertyNominalSampleRate), .nominalSampleRate, "output sample rate"),
+            (PropertyAddress(kAudioDevicePropertyBufferFrameSize), .bufferFrameSize, "output buffer frame size"),
+            (
+                PropertyAddress(kAudioDevicePropertyStreamConfiguration, scope: kAudioDevicePropertyScopeOutput),
+                .streamConfiguration, "output stream configuration"
+            ),
+            (PropertyAddress(kAudioDevicePropertyDeviceIsAlive), .deviceAlive, "output alive"),
+        ]
 
+    private func observeOutputChanges(for outputID: AudioObjectID) throws {
+        guard outputID != observedOutputID || outputListeners.isEmpty else { return }
         removeOutputListeners()
 
-        try addOutputListener(
-            outputID: outputID,
-            selector: kAudioDevicePropertyNominalSampleRate,
-            scope: kAudioObjectPropertyScopeGlobal,
-            operation: "AudioObjectAddPropertyListenerBlock(output sample rate)"
-        )
-        try addOutputListener(
-            outputID: outputID,
-            selector: kAudioDevicePropertyBufferFrameSize,
-            scope: kAudioObjectPropertyScopeGlobal,
-            operation: "AudioObjectAddPropertyListenerBlock(output buffer frame size)"
-        )
-        try addOutputListener(
-            outputID: outputID,
-            selector: kAudioDevicePropertyStreamConfiguration,
-            scope: kAudioDevicePropertyScopeOutput,
-            operation: "AudioObjectAddPropertyListenerBlock(output stream configuration)"
-        )
-        try addOutputListener(
-            outputID: outputID,
-            selector: kAudioDevicePropertyDeviceIsAlive,
-            scope: kAudioObjectPropertyScopeGlobal,
-            operation: "AudioObjectAddPropertyListenerBlock(output alive)"
-        )
+        for (address, reason, name) in Self.outputProperties {
+            let immediate = reason.requiresFreshAudioGraph
+            let token = try addListener(objectID: outputID, address: address, name: name) { [weak self] _, _ in
+                guard let self, self.isStarted, self.observedOutputID == outputID else { return }
+                if immediate {
+                    self.refreshObservedOutput(sendChange: true, reason: reason)
+                    self.scheduleRefreshObservedOutput(reason: .settled)
+                } else {
+                    self.scheduleRefreshObservedOutput(reason: reason)
+                }
+            }
+            outputListeners.append(token)
+        }
         observedOutputID = outputID
     }
 
-    private func addSystemListener(selector: AudioObjectPropertySelector, operation: String) throws {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            self?.scheduleRefreshObservedOutput(
-                sendChange: true,
-                reason: .defaultOutputDevice
-            )
-        }
+    private func addListener(
+        objectID: AudioObjectID, address: AudioObjectPropertyAddress, name: String,
+        listener: @escaping AudioObjectPropertyListenerBlock
+    ) throws -> ListenerToken {
+        var address = address
         try checkOSStatus(
-            AudioObjectAddPropertyListenerBlock(
-                AudioObjectID(kAudioObjectSystemObject),
-                &address,
-                queue,
-                listener
-            ),
-            operation: operation
-        )
-        systemListeners.append(
-            ListenerToken(objectID: AudioObjectID(kAudioObjectSystemObject), address: address, listener: listener))
-    }
-
-    private func addOutputListener(
-        outputID: AudioObjectID,
-        selector: AudioObjectPropertySelector,
-        scope: AudioObjectPropertyScope,
-        operation: String
-    ) throws {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: scope,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            guard let self,
-                self.isStarted,
-                self.observedOutputID == outputID
-            else {
-                return
-            }
-
-            let reason = Self.changeReason(for: selector)
-            if Self.shouldRefreshImmediately(selector: selector) {
-                self.refreshObservedOutput(
-                    sendChange: true,
-                    reason: reason
-                )
-                self.scheduleRefreshObservedOutput(sendChange: true, reason: .settled)
-                return
-            }
-            self.scheduleRefreshObservedOutput(sendChange: true, reason: reason)
-        }
-        try checkOSStatus(
-            AudioObjectAddPropertyListenerBlock(
-                outputID,
-                &address,
-                queue,
-                listener
-            ),
-            operation: operation
-        )
-        outputListeners.append(ListenerToken(objectID: outputID, address: address, listener: listener))
+            AudioObjectAddPropertyListenerBlock(objectID, &address, queue, listener),
+            operation: "AudioObjectAddPropertyListenerBlock(\(name))")
+        return ListenerToken(objectID: objectID, address: address, listener: listener)
     }
 
     static func shouldRefreshImmediately(selector: AudioObjectPropertySelector) -> Bool {
-        selector == kAudioDevicePropertyNominalSampleRate
-            || selector == kAudioDevicePropertyStreamConfiguration
-            || selector == kAudioDevicePropertyDeviceIsAlive
-    }
-
-    static func changeReason(
-        for selector: AudioObjectPropertySelector
-    ) -> DefaultOutputDeviceChangeReason {
-        switch selector {
-        case kAudioDevicePropertyNominalSampleRate:
-            .nominalSampleRate
-        case kAudioDevicePropertyBufferFrameSize:
-            .bufferFrameSize
-        case kAudioDevicePropertyStreamConfiguration:
-            .streamConfiguration
-        case kAudioDevicePropertyDeviceIsAlive:
-            .deviceAlive
-        default:
-            .settled
-        }
+        outputProperties.first { $0.address.mSelector == selector }?.reason.requiresFreshAudioGraph == true
     }
 
     private func removeOutputListeners() {

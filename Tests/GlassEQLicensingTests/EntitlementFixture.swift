@@ -23,12 +23,19 @@ struct EntitlementFixture: Sendable {
         ])
     }
 
-    func verify(_ token: String) throws -> VerifiedEntitlement {
+    var monthlyTerms: MonthlyTerms {
+        MonthlyTerms(
+            billingState: .active, billingPeriodEnd: billingPeriodEnd, recoveryUntil: recoveryUntil,
+            refreshAfter: refreshAfter, expiresAt: expiresAt
+        )
+    }
+
+    func verify(_ token: String, installationID: UUID? = nil, highestAcceptedRevision: Int64? = nil) throws
+        -> VerifiedEntitlement
+    {
         try verifier.verify(
-            token,
-            installationID: installationID,
-            highestAcceptedRevision: nil,
-            effectiveTime: issuedAt
+            token, installationID: installationID ?? self.installationID,
+            highestAcceptedRevision: highestAcceptedRevision, effectiveTime: issuedAt
         )
     }
 
@@ -85,6 +92,17 @@ struct EntitlementFixture: Sendable {
             expiresAt: expiresAt + shift,
             installationID: installationID
         )
+    }
+
+    func activationResponse(
+        _ plan: EntitlementPlan, installationID: UUID? = nil, token: String = "gea_new"
+    ) throws -> ActivationResponse {
+        let payload =
+            switch plan {
+            case .monthly: monthlyPayload(installationID: installationID)
+            case .perpetualV1: perpetualPayload(installationID: installationID)
+            }
+        return ActivationResponse(activationToken: token, entitlement: try sign(payload: payload))
     }
 
     func monthlyActivationState(

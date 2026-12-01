@@ -18,209 +18,72 @@ struct MultiChannelOutputMappingTests {
         #expect(SystemTapAudioEngine.playbackStereoPair(preferredChannels: nil, outputChannelCount: 1) == (0, 0))
     }
 
-    @Test
-    func deviceTapUsesStreamContainingBothPlaybackChannels() {
+    @Test(arguments: [
+        ([2], (0, 1), 0),
+        ([2, 2, 2], (2, 3), 1),
+        ([2, 2, 1], (4, 4), 2),
+    ])
+    func deviceTapUsesStreamContainingBothPlaybackChannels(streams: [Int], channels: (Int, Int), index: Int) {
         #expect(
-            SystemTapAudioEngine.tapOutputStreamIndex(
-                streamChannelCounts: [2],
-                playbackChannels: (0, 1)
-            ) == 0)
-        #expect(
-            SystemTapAudioEngine.tapOutputStreamIndex(
-                streamChannelCounts: [2, 2, 2],
-                playbackChannels: (2, 3)
-            ) == 1)
-        #expect(
-            SystemTapAudioEngine.tapOutputStreamIndex(
-                streamChannelCounts: [2, 2, 1],
-                playbackChannels: (4, 4)
-            ) == 2)
-    }
-
-    @Test
-    func deviceTapRejectsPlaybackChannelsThatCannotShareAStream() {
-        #expect(
-            SystemTapAudioEngine.tapOutputStreamIndex(
-                streamChannelCounts: [2, 2, 2],
-                playbackChannels: (1, 2)
-            ) == nil)
-        #expect(
-            SystemTapAudioEngine.tapOutputStreamIndex(
-                streamChannelCounts: [2, 0, 2],
-                playbackChannels: (0, 1)
-            ) == nil)
-        #expect(
-            SystemTapAudioEngine.tapOutputStreamIndex(
-                streamChannelCounts: [],
-                playbackChannels: (0, 1)
-            ) == nil)
-        #expect(
-            SystemTapAudioEngine.tapOutputStreamIndex(
-                streamChannelCounts: [6],
-                playbackChannels: (2, 3)
-            ) == nil)
-    }
-
-    @Test
-    func playbackChannelPairEncodingRoundTripsAndClamps() {
-        #expect(
-            SystemTapAudioEngine.decodedPlaybackChannelPair(
-                SystemTapAudioEngine.encodedPlaybackChannelPair(left: 0, right: 1)
-            ) == (0, 1))
-        #expect(
-            SystemTapAudioEngine.decodedPlaybackChannelPair(
-                SystemTapAudioEngine.encodedPlaybackChannelPair(left: 2, right: 3)
-            ) == (2, 3))
-        #expect(
-            SystemTapAudioEngine.decodedPlaybackChannelPair(
-                SystemTapAudioEngine.encodedPlaybackChannelPair(left: 255, right: 255)
-            ) == (255, 255))
-        #expect(
-            SystemTapAudioEngine.decodedPlaybackChannelPair(
-                SystemTapAudioEngine.encodedPlaybackChannelPair(left: -5, right: 999)
-            ) == (0, 255))
-    }
-
-    @Test
-    func stereoSourceMapsToFirstPairOfInterleavedSixChannelBuffer() {
-        let written = mappedCopy(
-            source: [1, 2, 3, 4],
-            sourceChannelCount: 2,
-            channelLayout: [6],
-            frames: 3,
-            destinationFrameOffset: 1,
-            frameCount: 2
+            SystemTapAudioEngine.tapOutputStreamIndex(streamChannelCounts: streams, playbackChannels: channels) == index
         )
-
-        #expect(
-            written == [
-                [
-                    -1, -1, -1, -1, -1, -1,
-                    1, 2, 0, 0, 0, 0,
-                    3, 4, 0, 0, 0, 0,
-                ]
-            ])
     }
 
-    @Test
-    func stereoSourceMapsToPreferredPairOfInterleavedSixChannelBuffer() {
-        let written = mappedCopy(
-            source: [1, 2, 3, 4],
-            sourceChannelCount: 2,
-            channelLayout: [6],
-            frames: 2,
-            pair: (2, 3)
-        )
-
+    @Test(arguments: [
+        ([2, 2, 2], (1, 2)),
+        ([2, 0, 2], (0, 1)),
+        ([], (0, 1)),
+        ([6], (2, 3)),
+    ])
+    func deviceTapRejectsPlaybackChannelsThatCannotShareAStream(streams: [Int], channels: (Int, Int)) {
         #expect(
-            written == [
-                [
-                    0, 0, 1, 2, 0, 0,
-                    0, 0, 3, 4, 0, 0,
-                ]
-            ])
+            SystemTapAudioEngine.tapOutputStreamIndex(streamChannelCounts: streams, playbackChannels: channels) == nil)
     }
 
-    @Test
-    func stereoSourceMapsIntoMiddleStreamOfMultiStreamLayout() {
-        let written = mappedCopy(
-            source: [1, 2, 3, 4],
-            sourceChannelCount: 2,
-            channelLayout: [2, 2, 2],
-            frames: 2,
-            pair: (2, 3)
-        )
-
-        #expect(
-            written == [
-                [0, 0, 0, 0],
-                [1, 2, 3, 4],
-                [0, 0, 0, 0],
-            ])
+    @Test(arguments: [
+        ((0, 1), (0, 1)),
+        ((2, 3), (2, 3)),
+        ((255, 255), (255, 255)),
+        ((-5, 999), (0, 255)),
+    ])
+    func playbackChannelPairEncodingRoundTripsAndClamps(input: (Int, Int), expected: (Int, Int)) {
+        let encoded = SystemTapAudioEngine.encodedPlaybackChannelPair(left: input.0, right: input.1)
+        #expect(SystemTapAudioEngine.decodedPlaybackChannelPair(encoded) == expected)
     }
 
-    @Test
-    func stereoSourcePairCanSpanStreamBoundaries() {
+    @Test(
+        arguments: [
+            ([1, 2, 3, 4], 2, [6], 3, 1, 2, (0, 1), [[-1, -1, -1, -1, -1, -1, 1, 2, 0, 0, 0, 0, 3, 4, 0, 0, 0, 0]]),
+            ([1, 2, 3, 4], 2, [6], 2, 0, 2, (2, 3), [[0, 0, 1, 2, 0, 0, 0, 0, 3, 4, 0, 0]]),
+            ([1, 2, 3, 4], 2, [2, 2, 2], 2, 0, 2, (2, 3), [[0, 0, 0, 0], [1, 2, 3, 4], [0, 0, 0, 0]]),
+            ([1, 2, 3, 4], 2, [2, 2, 2], 2, 0, 2, (1, 2), [[0, 1, 0, 3], [2, 0, 4, 0], [0, 0, 0, 0]]),
+            ([5, 6], 1, [6], 2, 0, 2, (2, 3), [[0, 0, 5, 5, 0, 0, 0, 0, 6, 6, 0, 0]]),
+            ([1, 2, 3, 4], 2, [2, 2], 2, 0, 2, (4, 5), [[0, 0, 0, 0], [0, 0, 0, 0]]),
+            ([1, 2, 3, 4], 2, [2], 2, 0, 2, (1, 0), [[2, 1, 4, 3]]),
+            ([1, 2, 3, 4], 2, [2], 2, 0, 2, (0, 1), [[1, 2, 3, 4]]),
+        ] as [([Float], Int, [Int], Int, Int, Int, (Int, Int), [[Float]])])
+    func mappedCopyRoutesStereoAndMonoSourcesAcrossLayouts(
+        source: [Float], sourceChannels: Int, layout: [Int], frames: Int,
+        offset: Int, frameCount: Int, pair: (Int, Int), expected: [[Float]]
+    ) {
         let written = mappedCopy(
-            source: [1, 2, 3, 4],
-            sourceChannelCount: 2,
-            channelLayout: [2, 2, 2],
-            frames: 2,
-            pair: (1, 2)
+            source: source, sourceChannelCount: sourceChannels, channelLayout: layout,
+            frames: frames, destinationFrameOffset: offset, frameCount: frameCount, pair: pair
         )
-
-        #expect(
-            written == [
-                [0, 1, 0, 3],
-                [2, 0, 4, 0],
-                [0, 0, 0, 0],
-            ])
-    }
-
-    @Test
-    func monoSourceFeedsBothPairChannelsOnly() {
-        let written = mappedCopy(
-            source: [5, 6],
-            sourceChannelCount: 1,
-            channelLayout: [6],
-            frames: 2,
-            pair: (2, 3)
-        )
-
-        #expect(
-            written == [
-                [
-                    0, 0, 5, 5, 0, 0,
-                    0, 0, 6, 6, 0, 0,
-                ]
-            ])
-    }
-
-    @Test
-    func pairBeyondDeviceBuffersProducesSilenceWithoutCrashing() {
-        let written = mappedCopy(
-            source: [1, 2, 3, 4],
-            sourceChannelCount: 2,
-            channelLayout: [2, 2],
-            frames: 2,
-            pair: (4, 5)
-        )
-
-        #expect(
-            written == [
-                [0, 0, 0, 0],
-                [0, 0, 0, 0],
-            ])
+        #expect(written == expected)
     }
 
     @Test
     func chunkedMappedWritesTileWithoutOverwritingEachOther() {
         let written = withMappedBuffers(channelLayout: [6], frames: 4) { buffers in
-            let firstChunk: [Float] = [1, 2, 3, 4]
-            let secondChunk: [Float] = [5, 6, 7, 8]
-            firstChunk.withUnsafeBufferPointer { source in
-                SystemTapAudioEngine.copyInterleavedSamples(
-                    source,
-                    sourceFrameOffset: 0,
-                    destinationFrameOffset: 0,
-                    frameCount: 2,
-                    sourceChannelCount: 2,
-                    destinationLeftChannel: 0,
-                    destinationRightChannel: 1,
-                    to: buffers
-                )
-            }
-            secondChunk.withUnsafeBufferPointer { source in
-                SystemTapAudioEngine.copyInterleavedSamples(
-                    source,
-                    sourceFrameOffset: 0,
-                    destinationFrameOffset: 2,
-                    frameCount: 2,
-                    sourceChannelCount: 2,
-                    destinationLeftChannel: 0,
-                    destinationRightChannel: 1,
-                    to: buffers
-                )
+            for (offset, chunk) in [(0, [Float]([1, 2, 3, 4])), (2, [5, 6, 7, 8])] {
+                chunk.withUnsafeBufferPointer { source in
+                    SystemTapAudioEngine.copyInterleavedSamples(
+                        source, sourceFrameOffset: 0, destinationFrameOffset: offset,
+                        frameCount: 2, sourceChannelCount: 2,
+                        destinationLeftChannel: 0, destinationRightChannel: 1, to: buffers
+                    )
+                }
             }
         }
 
@@ -233,32 +96,6 @@ struct MultiChannelOutputMappingTests {
                     7, 8, 0, 0, 0, 0,
                 ]
             ])
-    }
-
-    @Test
-    func reversedPairSwapsChannelsOnStereoDevice() {
-        let written = mappedCopy(
-            source: [1, 2, 3, 4],
-            sourceChannelCount: 2,
-            channelLayout: [2],
-            frames: 2,
-            pair: (1, 0)
-        )
-
-        #expect(written == [[2, 1, 4, 3]])
-    }
-
-    @Test
-    func identityPairKeepsStereoFastPathBehavior() {
-        let written = mappedCopy(
-            source: [1, 2, 3, 4],
-            sourceChannelCount: 2,
-            channelLayout: [2],
-            frames: 2,
-            pair: (0, 1)
-        )
-
-        #expect(written == [[1, 2, 3, 4]])
     }
 
     @Test
@@ -311,48 +148,109 @@ struct MultiChannelOutputMappingTests {
             ) == nil)
     }
 
-    @Test
-    func inputStreamUsageEnablesOnlyTapStreams() {
+    @Test(arguments: [
+        ([2, 2], 2, 2, [UInt32(0), 1]),
+        ([2], 0, 2, [1]),
+        ([2, 2, 2], 2, 4, [0, 1, 1]),
+    ])
+    func inputStreamUsageEnablesOnlyTapStreams(streams: [Int], offset: Int, channels: Int, usage: [UInt32]) {
         #expect(
             SystemTapAudioEngine.inputStreamUsage(
-                streamChannelCounts: [2, 2],
-                tapChannelOffset: 2,
-                tapChannelCount: 2
-            ) == [0, 1])
+                streamChannelCounts: streams, tapChannelOffset: offset, tapChannelCount: channels) == usage)
+    }
+
+    @Test(arguments: [
+        ([4], 2, 2),
+        ([2, 2], 2, 1),
+        ([2, 0, 2], 2, 2),
+    ])
+    func inputStreamUsageRejectsLayoutsThatCannotIsolateTheTap(streams: [Int], offset: Int, channels: Int) {
         #expect(
             SystemTapAudioEngine.inputStreamUsage(
-                streamChannelCounts: [2],
-                tapChannelOffset: 0,
-                tapChannelCount: 2
-            ) == [1])
-        #expect(
-            SystemTapAudioEngine.inputStreamUsage(
-                streamChannelCounts: [2, 2, 2],
-                tapChannelOffset: 2,
-                tapChannelCount: 4
-            ) == [0, 1, 1])
+                streamChannelCounts: streams, tapChannelOffset: offset, tapChannelCount: channels) == nil)
     }
 
     @Test
-    func inputStreamUsageRejectsLayoutsThatCannotIsolateTheTap() {
+    func physicalFirstTapLayoutWaitRetriesUntilDelayedTapStreamsPublish() throws {
+        var snapshots: [[Int]] = [[], [], [2], [2, 2]]
+        let probe = TapLayoutProbe()
+
+        let usage = try probe.wait(physicalChannels: 0, timeout: .milliseconds(100)) {
+            snapshots.removeFirst()
+        }
+
+        #expect(usage == [1, 1])
+        #expect(probe.sleepCount == 3)
+        #expect(snapshots.isEmpty)
+    }
+
+    @Test
+    func physicalFirstTapLayoutWaitHandlesDuplexAndTransientReadErrors() throws {
+        var sequence: [Result<[Int], CoreAudioError>] = [
+            .success([2]),
+            .failure(CoreAudioError(operation: "stream configuration", status: kAudioHardwareBadObjectError)),
+            .success([2, 2]),
+            .success([2, 2, 2]),
+        ]
+        let probe = TapLayoutProbe()
+
+        let usage = try probe.wait(physicalChannels: 2, timeout: .milliseconds(100)) {
+            try sequence.removeFirst().get()
+        }
+
+        #expect(usage == [0, 1, 1])
+        #expect(sequence.isEmpty)
+    }
+
+    @Test
+    func physicalFirstTapLayoutWaitThrowsLayoutMismatchWhenStreamsNeverMatch() {
+        var attempts = 0
+        let probe = TapLayoutProbe()
+        let error = #expect(throws: (any Error).self) {
+            _ = try probe.wait(physicalChannels: 0, timeout: .milliseconds(3)) {
+                attempts += 1
+                if attempts == 1 {
+                    throw CoreAudioError(operation: "transient", status: kAudioHardwareNotRunningError)
+                }
+                return []
+            }
+        }
         #expect(
-            SystemTapAudioEngine.inputStreamUsage(
-                streamChannelCounts: [4],
-                tapChannelOffset: 2,
-                tapChannelCount: 2
-            ) == nil)
-        #expect(
-            SystemTapAudioEngine.inputStreamUsage(
-                streamChannelCounts: [2, 2],
-                tapChannelOffset: 2,
-                tapChannelCount: 1
-            ) == nil)
-        #expect(
-            SystemTapAudioEngine.inputStreamUsage(
-                streamChannelCounts: [2, 0, 2],
-                tapChannelOffset: 2,
-                tapChannelCount: 2
-            ) == nil)
+            error?.localizedDescription
+                == "The live aggregate tap layout does not match the prepared audio runtime.")
+        #expect(attempts == 4)
+    }
+
+    @Test
+    func physicalFirstTapLayoutWaitRethrowsPersistentReadErrorOnTimeout() {
+        let probe = TapLayoutProbe()
+        let expectedError = CoreAudioError(
+            operation: "AudioObjectGetPropertyData(stream configuration)",
+            status: kAudioHardwareBadObjectError
+        )
+        let error = #expect(throws: CoreAudioError.self) {
+            _ = try probe.wait(physicalChannels: 0, timeout: .milliseconds(2)) {
+                throw expectedError
+            }
+        }
+        #expect(error?.status == expectedError.status)
+        #expect(error?.operation == expectedError.operation)
+    }
+
+    @Test
+    func physicalFirstTapLayoutWaitStopsImmediatelyOnCancellation() async {
+        let readCount = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            var reads = 0
+            #expect(throws: CancellationError.self) {
+                _ = try TapLayoutProbe().wait(physicalChannels: 0, timeout: .seconds(1)) {
+                    reads += 1
+                    return []
+                }
+            }
+            return reads
+        }.value
+        #expect(readCount == 0)
     }
 
     @Test
@@ -459,7 +357,7 @@ struct MultiChannelOutputMappingTests {
             inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
             expectedCallbackFrames: frames, maxCallbackFrames: frames
         )
-        runtime.activate()
+        runtime.setOutputMuted(false)
         _ = withMappedBuffers(channelLayout: [2, 1, 1], frames: frames, prefill: 0.25) { input in
             let output = withMappedBuffers(channelLayout: [2], frames: frames) { buffers in
                 func render() {
@@ -594,6 +492,23 @@ struct MultiChannelOutputMappingTests {
         }
     }
 
+    private func withInputBuffers(
+        _ input: [Float], layout: [Int], frames: Int, _ body: (UnsafeMutableAudioBufferListPointer) -> Void
+    ) {
+        _ = withMappedBuffers(channelLayout: layout, frames: frames) { buffers in
+            var offset = 0
+            input.withUnsafeBufferPointer { source in
+                for index in buffers.indices {
+                    let count = layout[index] * frames
+                    buffers[index].mData?.assumingMemoryBound(to: Float.self).update(
+                        from: source.baseAddress!.advanced(by: offset), count: count)
+                    offset += count
+                }
+            }
+            body(buffers)
+        }
+    }
+
     private func copiedInput(
         input: [Float],
         inputChannelLayout: [Int],
@@ -601,19 +516,8 @@ struct MultiChannelOutputMappingTests {
         channelCount: Int,
         sourceChannelOffset: Int
     ) -> [Float] {
-        var inputOffset = 0
         var samples = Array(repeating: Float.zero, count: frameCount * channelCount)
-        _ = withMappedBuffers(channelLayout: inputChannelLayout, frames: frameCount) { buffers in
-            for bufferIndex in buffers.indices {
-                let sampleCount = inputChannelLayout[bufferIndex] * frameCount
-                input.withUnsafeBufferPointer { source in
-                    buffers[bufferIndex].mData?.assumingMemoryBound(to: Float.self).update(
-                        from: source.baseAddress!.advanced(by: inputOffset),
-                        count: sampleCount
-                    )
-                }
-                inputOffset += sampleCount
-            }
+        withInputBuffers(input, layout: inputChannelLayout, frames: frameCount) { buffers in
             samples.withUnsafeMutableBufferPointer { destination in
                 SystemTapAudioEngine.copyInputSamples(
                     from: buffers,
@@ -638,20 +542,9 @@ struct MultiChannelOutputMappingTests {
         incomingPreampGains: (left: Float, right: Float)? = nil,
         transition: borrowing EQTransitionRenderResult = EQTransitionRenderResult()
     ) -> (samples: [Float], saturated: UInt64) {
-        var inputOffset = 0
         var samples = samples
         var saturated: UInt64 = 0
-        _ = withMappedBuffers(channelLayout: inputChannelLayout, frames: frameCount) { buffers in
-            for bufferIndex in buffers.indices {
-                let sampleCount = inputChannelLayout[bufferIndex] * frameCount
-                input.withUnsafeBufferPointer { source in
-                    buffers[bufferIndex].mData?.assumingMemoryBound(to: Float.self).update(
-                        from: source.baseAddress!.advanced(by: inputOffset),
-                        count: sampleCount
-                    )
-                }
-                inputOffset += sampleCount
-            }
+        withInputBuffers(input, layout: inputChannelLayout, frames: frameCount) { buffers in
             samples.withUnsafeMutableBufferPointer { destination in
                 saturated = SystemTapAudioEngine.mixInputSamples(
                     from: buffers,
@@ -666,5 +559,26 @@ struct MultiChannelOutputMappingTests {
             }
         }
         return (samples, saturated)
+    }
+}
+
+private final class TapLayoutProbe {
+    private var now = ContinuousClock.now
+    private(set) var sleepCount = 0
+
+    func wait(
+        physicalChannels: Int, timeout: Duration, read: () throws -> [Int]
+    ) throws -> [UInt32] {
+        try SystemTapAudioEngine.waitForPhysicalFirstAggregateTapLayout(
+            tapChannelOffset: physicalChannels,
+            tapChannelCount: 4,
+            timeout: timeout, pollInterval: 0.001,
+            now: { now },
+            sleep: { interval in
+                now = now.advanced(by: .seconds(interval))
+                sleepCount += 1
+            },
+            readStreamChannelCounts: read
+        )
     }
 }

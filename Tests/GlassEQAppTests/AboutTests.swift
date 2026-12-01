@@ -24,7 +24,6 @@ struct AppBuildInfoTests {
             "NSHumanReadableCopyright": "Copyright © 2026 Juho Koskela",
         ])
 
-        #expect(info.displayVersion == "beta-0.9.3")
         #expect(info.versionLine == "Version 0.9.3 (15) · beta-0.9.3")
         #expect(info.copyright == "Copyright © 2026 Juho Koskela")
     }
@@ -37,7 +36,6 @@ struct AppBuildInfoTests {
             "GlassEQReleaseLabel": "",
         ])
 
-        #expect(info.displayVersion == "v1.0 (20)")
         #expect(info.versionLine == "Version 1.0 (20)")
         #expect(info.releaseLabel == nil)
     }
@@ -46,7 +44,6 @@ struct AppBuildInfoTests {
     func bundlelessRunIsReportedAsASourceBuild() {
         let info = AppBuildInfo(infoDictionary: [:])
 
-        #expect(info.displayVersion == "Source build")
         #expect(info.versionLine == "Source build without version information")
         #expect(info.copyright == nil)
     }

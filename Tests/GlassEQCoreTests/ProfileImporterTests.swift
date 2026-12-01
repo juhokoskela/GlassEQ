@@ -33,10 +33,7 @@ struct ProfileImporterTests {
         #expect(profile.mode == .convolution)
         #expect(profile.preampDB == -6.2)
         #expect(profile.filters.isEmpty)
-        guard case .magnitudeCurve(let curve) = profile.convolution else {
-            Issue.record("Expected a magnitude-curve convolution source")
-            return
-        }
+        let curve = try requireCurve(profile.convolution)
         #expect(curve.synthesisVersion == MinimumPhaseFIRCompiler.synthesisVersion)
         #expect(curve.points.map(\.frequency) == [20, 100, 1_000, 20_000])
         #expect(curve.points.map(\.gainDB) == [-0.2, 3.5, -2.1, 0.4])
@@ -48,43 +45,36 @@ struct ProfileImporterTests {
             "GraphicEQ: 1000 -2; 20 1; 20000 0"
         )
 
-        guard case .magnitudeCurve(let curve) = profile.convolution else {
-            Issue.record("Expected a magnitude-curve convolution source")
-            return
-        }
-        #expect(curve.points.map(\.frequency) == [20, 1_000, 20_000])
+        #expect(try requireCurve(profile.convolution).points.map(\.frequency) == [20, 1_000, 20_000])
     }
 
-    @Test
-    func rejectsDuplicateGraphicEQFrequencies() throws {
-        #expect(
-            throws: ProfileImportError.duplicateMagnitudeFrequency(
-                line: 1,
-                frequency: 100
-            )
-        ) {
-            _ = try EQProfileTextImporter.importAutoEQ(
-                "GraphicEQ: 20 0; 100 1; 100 -1"
-            )
-        }
-    }
-
-    @Test
-    func rejectsMixedGraphicEQAndFilterDirectives() throws {
-        let text = """
-            Preamp: -4 dB
-            GraphicEQ: 20 0; 1000 3; 20000 0
-            Filter 1: ON PK Fc 1000 Hz Gain -2 dB Q 1
-            """
-
-        #expect(
-            throws: ProfileImportError.mixedEqualizerAPOFormats(
-                graphicEQLine: 2,
-                filterLine: 3
-            )
-        ) {
-            _ = try EQProfileTextImporter.importAutoEQ(text)
-        }
+    @Test(arguments: [
+        ("GraphicEQ: 20 0; 100 1; 100 -1", ProfileImportError.duplicateMagnitudeFrequency(line: 1, frequency: 100)),
+        (
+            "Preamp: -4 dB\nGraphicEQ: 20 0; 1000 3; 20000 0\nFilter 1: ON PK Fc 1000 Hz Gain -2 dB Q 1",
+            .mixedEqualizerAPOFormats(graphicEQLine: 2, filterLine: 3)
+        ),
+        (
+            "Filter 1: ON PK Fc 2000 Hz Gain 3 dB Q 1\nFilter 2: ON BP Fc 1000 Hz Gain 6 dB Q 1",
+            .unsupportedEqualizerAPOFilter(line: 2, kind: "BP")
+        ),
+        ("Filter 1: ON PK Fc 2000 Hz Gain 3 dB Q 1\nFilter 2: ON", .unsupportedEqualizerAPOFilter(line: 2, kind: nil)),
+        (
+            "Filter 1: ON PK Fc 1000 Hz Gain 6 dB BW Oct 1",
+            .unsupportedFilterParameters(line: 1, format: "EqualizerAPO", parameters: "BW Oct")
+        ),
+        (
+            "Channel: C\nFilter 1: ON PK Fc 1000 Hz Gain 2 dB Q 1",
+            .unsupportedEqualizerAPOChannel(line: 1, selectors: "C")
+        ),
+        (
+            "GraphicEQ: 20 0; 20000 0\nChannel: L\nGraphicEQ: 20 1; 20000 1",
+            .multipleEqualizerAPOGraphicEQ(line: 3, channel: "left")
+        ),
+        ("Filter 1: ON PK 45.0 Hz Gain -4.5 dB Q 3.20", .missingNumber(line: 1, field: "frequency")),
+    ])
+    func rejectsInvalidEqualizerAPODirectives(text: String, expected: ProfileImportError) {
+        #expect(throws: expected) { try EQProfileTextImporter.importAutoEQ(text) }
     }
 
     @Test
@@ -105,47 +95,23 @@ struct ProfileImporterTests {
         #expect(profile.preampDB == -4)
         #expect(profile.leftPreampDB == -9)
         #expect(profile.rightPreampDB == -4)
-        guard case .magnitudeCurve = profile.leftConvolution,
-            case .magnitudeCurve = profile.rightConvolution
-        else {
-            Issue.record("Expected separate magnitude curves")
-            return
-        }
+        _ = try requireCurve(profile.leftConvolution)
+        _ = try requireCurve(profile.rightConvolution)
     }
 
-    @Test
-    func rejectsEmptyGraphicEQOnOneStereoChannelAtItsDeclaration() {
+    @Test(arguments: [("", 0), (" 100 1", 1)])
+    func rejectsInsufficientGraphicEQOnOneStereoChannelAtItsDeclaration(points: String, count: Int) {
         let text = """
             Channel: L
             GraphicEQ: 100 1; 200 2
             Channel: R
-            GraphicEQ:
+            GraphicEQ:\(points)
             """
 
         #expect(
             throws: ProfileImportError.insufficientMagnitudePoints(
                 line: 4,
-                count: 0,
-                minimum: 2
-            )
-        ) {
-            _ = try EQProfileTextImporter.importAutoEQ(text)
-        }
-    }
-
-    @Test
-    func rejectsSinglePointGraphicEQOnOneStereoChannelAtItsDeclaration() {
-        let text = """
-            Channel: L
-            GraphicEQ: 100 1; 200 2
-            Channel: R
-            GraphicEQ: 100 1
-            """
-
-        #expect(
-            throws: ProfileImportError.insufficientMagnitudePoints(
-                line: 4,
-                count: 1,
+                count: count,
                 minimum: 2
             )
         ) {
@@ -163,12 +129,16 @@ struct ProfileImporterTests {
         let profile = try EQProfileTextImporter.importAutoEQ(text)
 
         #expect(profile.mode == .convolution)
-        guard case .magnitudeCurve(let curve) = profile.convolution else {
-            Issue.record("Expected a magnitude-curve convolution source")
-            return
-        }
+        let curve = try requireCurve(profile.convolution)
         #expect(curve.points.map(\.frequency) == [20, 1_000, 20_000])
         #expect(curve.points.map(\.gainDB) == [0, 3, 0])
+    }
+
+    private func requireCurve(
+        _ source: EQConvolutionSource?, sourceLocation: SourceLocation = #_sourceLocation
+    ) throws -> MagnitudeCurveSource {
+        let curve: MagnitudeCurveSource? = if case .magnitudeCurve(let value) = source { value } else { nil }
+        return try #require(curve, sourceLocation: sourceLocation)
     }
 
     @Test
@@ -205,14 +175,10 @@ struct ProfileImporterTests {
         #expect(imported.preampDB == 0)
         #expect(imported.leftPreampDB == -5)
         #expect(imported.rightPreampDB == -6)
-        guard case .magnitudeCurve(let importedLeft) = imported.leftConvolution,
-            case .magnitudeCurve(let importedRight) = imported.rightConvolution,
-            case .magnitudeCurve(let expectedLeft) = left,
-            case .magnitudeCurve(let expectedRight) = right
-        else {
-            Issue.record("Expected stereo magnitude curves")
-            return
-        }
+        let importedLeft = try requireCurve(imported.leftConvolution)
+        let importedRight = try requireCurve(imported.rightConvolution)
+        let expectedLeft = try requireCurve(left)
+        let expectedRight = try requireCurve(right)
         #expect(importedLeft.points.map(\.frequency) == expectedLeft.points.map(\.frequency))
         #expect(importedLeft.points.map(\.gainDB) == expectedLeft.points.map(\.gainDB))
         #expect(importedRight.points.map(\.frequency) == expectedRight.points.map(\.frequency))
@@ -231,55 +197,6 @@ struct ProfileImporterTests {
 
         #expect(profile.filters.count == 1)
         #expect(profile.filters[0].frequency == 2_000)
-    }
-
-    @Test
-    func rejectsUnsupportedEnabledEqualizerAPOFiltersWithoutPartialImport() throws {
-        let text = """
-            Filter 1: ON PK Fc 2000 Hz Gain 3 dB Q 1
-            Filter 2: ON BP Fc 1000 Hz Gain 6 dB Q 1
-            """
-
-        #expect(
-            throws: ProfileImportError.unsupportedEqualizerAPOFilter(
-                line: 2,
-                kind: "BP"
-            )
-        ) {
-            _ = try EQProfileTextImporter.importAutoEQ(text)
-        }
-    }
-
-    @Test
-    func rejectsEnabledEqualizerAPOFilterWithoutKind() throws {
-        let text = """
-            Filter 1: ON PK Fc 2000 Hz Gain 3 dB Q 1
-            Filter 2: ON
-            """
-
-        #expect(
-            throws: ProfileImportError.unsupportedEqualizerAPOFilter(
-                line: 2,
-                kind: nil
-            )
-        ) {
-            _ = try EQProfileTextImporter.importAutoEQ(text)
-        }
-    }
-
-    @Test
-    func rejectsEqualizerAPOBandwidthParametersThatWouldChangeTheResponse() throws {
-        #expect(
-            throws: ProfileImportError.unsupportedFilterParameters(
-                line: 1,
-                format: "EqualizerAPO",
-                parameters: "BW Oct"
-            )
-        ) {
-            _ = try EQProfileTextImporter.importAutoEQ(
-                "Filter 1: ON PK Fc 1000 Hz Gain 6 dB BW Oct 1"
-            )
-        }
     }
 
     @Test
@@ -428,39 +345,6 @@ struct ProfileImporterTests {
     }
 
     @Test
-    func rejectsUnsupportedEqualizerAPOChannelSelectors() throws {
-        #expect(
-            throws: ProfileImportError.unsupportedEqualizerAPOChannel(
-                line: 1,
-                selectors: "C"
-            )
-        ) {
-            _ = try EQProfileTextImporter.importAutoEQ(
-                """
-                Channel: C
-                Filter 1: ON PK Fc 100 Hz Gain 2 dB Q 1
-                """)
-        }
-    }
-
-    @Test
-    func rejectsMultipleGraphicEQStagesOnOneChannel() throws {
-        #expect(
-            throws: ProfileImportError.multipleEqualizerAPOGraphicEQ(
-                line: 3,
-                channel: "left"
-            )
-        ) {
-            _ = try EQProfileTextImporter.importAutoEQ(
-                """
-                GraphicEQ: 20 0; 20000 0
-                Channel: L
-                GraphicEQ: 20 1; 20000 1
-                """)
-        }
-    }
-
-    @Test
     func importsOneSidedGraphicEQWithIdentityOnTheOtherChannel() throws {
         let profile = try EQProfileTextImporter.importAutoEQ(
             """
@@ -538,63 +422,26 @@ struct ProfileImporterTests {
         #expect(profile.filters[0].frequency == 2_000)
     }
 
-    @Test
-    func rejectsUnsupportedEnabledREWFiltersWithoutPartialImport() throws {
-        let text = """
-            Filter 1: ON PK Fc 2000 Hz Gain 3 dB Q 1
-            Filter 2: ON NO Fc 1000 Hz Gain 6 dB Q 1
-            """
-
-        #expect(
-            throws: ProfileImportError.unsupportedREWFilter(
-                line: 2,
-                kind: "NO"
-            )
-        ) {
-            _ = try EQProfileTextImporter.importREW(text)
-        }
-    }
-
-    @Test
-    func rejectsEnabledREWFilterWithoutKind() throws {
-        #expect(
-            throws: ProfileImportError.unsupportedREWFilter(
-                line: 1,
-                kind: nil
-            )
-        ) {
-            _ = try EQProfileTextImporter.importREW("Filter 1: ON")
-        }
-    }
-
-    @Test
-    func rejectsREWBandwidthParametersThatWouldChangeTheResponse() throws {
-        #expect(
-            throws: ProfileImportError.unsupportedFilterParameters(
-                line: 1,
-                format: "REW",
-                parameters: "BW Oct"
-            )
-        ) {
-            _ = try EQProfileTextImporter.importREW(
-                "Filter 1: ON PK Fc 1000 Hz Gain 6 dB BW Oct 1"
-            )
-        }
-    }
-
-    @Test
-    func rejectsREWShelfSlopeParametersThatWouldChangeTheResponse() throws {
-        #expect(
-            throws: ProfileImportError.unsupportedFilterParameters(
-                line: 1,
-                format: "REW",
-                parameters: "10.8 dB"
-            )
-        ) {
-            _ = try EQProfileTextImporter.importREW(
-                "Filter 1: ON LSC 10.8 dB Fc 100 Hz Gain 6 dB"
-            )
-        }
+    @Test(arguments: [
+        (
+            "Filter 1: ON PK Fc 2000 Hz Gain 3 dB Q 1\nFilter 2: ON NO Fc 1000 Hz Gain 6 dB Q 1",
+            ProfileImportError.unsupportedREWFilter(line: 2, kind: "NO")
+        ),
+        ("Filter 1: ON", .unsupportedREWFilter(line: 1, kind: nil)),
+        (
+            "Filter 1: ON PK Fc 1000 Hz Gain 6 dB BW Oct 1",
+            .unsupportedFilterParameters(line: 1, format: "REW", parameters: "BW Oct")
+        ),
+        (
+            "Filter 1: ON LSC 10.8 dB Fc 100 Hz Gain 6 dB",
+            .unsupportedFilterParameters(line: 1, format: "REW", parameters: "10.8 dB")
+        ),
+        ("Filter 1: ON PK Fc 0x1p10 Hz Gain 0 dB Q 1", .invalidNumber(line: 1, field: "frequency", value: "0x1p10")),
+        ("Filter 1: ON PK 45.0 Gain -4.5 dB Q 3.20", .missingNumber(line: 1, field: "frequency")),
+        ("Filter 1: ON PK Fc nope Hz Gain 0 dB Q 1", .invalidNumber(line: 1, field: "frequency", value: "nope")),
+    ])
+    func rejectsInvalidREWDirectives(text: String, expected: ProfileImportError) {
+        #expect(throws: expected) { try EQProfileTextImporter.importREW(text) }
     }
 
     @Test
@@ -636,16 +483,6 @@ struct ProfileImporterTests {
 
         #expect(profile.filters.count == 1)
         #expect(profile.filters[0].q == 0.707_106_781_18)
-    }
-
-    @Test
-    func rejectsHexFloatNumericTokens() throws {
-        do {
-            _ = try EQProfileTextImporter.importREW("Filter 1: ON PK Fc 0x1p10 Hz Gain 0 dB Q 1")
-            Issue.record("Expected hex float to fail")
-        } catch let error as ProfileImportError {
-            #expect(error == .invalidNumber(line: 1, field: "frequency", value: "0x1p10"))
-        }
     }
 
     @Test
@@ -694,44 +531,12 @@ struct ProfileImporterTests {
         #expect(decoded.profiles == [profile])
     }
 
-    @Test
-    func importsREWFrequencyImmediatelyBeforeHz() throws {
-        let profile = try EQProfileTextImporter.importREW("Filter 1: ON PK 45.0 Hz Gain -4.5 dB Q 3.20")
+    @Test(arguments: ["45.0 Hz", "F 45.0 Hz"])
+    func importsREWFrequencyWithOptionalFLabel(frequency: String) throws {
+        let profile = try EQProfileTextImporter.importREW("Filter 1: ON PK \(frequency) Gain -4.5 dB Q 3.20")
 
         #expect(profile.filters.count == 1)
         #expect(profile.filters[0].frequency == 45)
-    }
-
-    @Test
-    func importsREWFrequencyAfterFLabel() throws {
-        let profile = try EQProfileTextImporter.importREW("Filter 1: ON PK F 45.0 Hz Gain -4.5 dB Q 3.20")
-
-        #expect(profile.filters.count == 1)
-        #expect(profile.filters[0].frequency == 45)
-    }
-
-    @Test
-    func rejectsREWBareNumericFilterLineAsMissingFrequency() throws {
-        let text = "Filter 1: ON PK 45.0 Gain -4.5 dB Q 3.20"
-
-        do {
-            _ = try EQProfileTextImporter.importREW(text)
-            Issue.record("Expected missing REW frequency to fail")
-        } catch let error as ProfileImportError {
-            #expect(error == .missingNumber(line: 1, field: "frequency"))
-        }
-    }
-
-    @Test
-    func rejectsAutoEQBareFrequencyWithoutFcOrF() throws {
-        let text = "Filter 1: ON PK 45.0 Hz Gain -4.5 dB Q 3.20"
-
-        do {
-            _ = try EQProfileTextImporter.importAutoEQ(text)
-            Issue.record("Expected missing AutoEQ frequency to fail")
-        } catch let error as ProfileImportError {
-            #expect(error == .missingNumber(line: 1, field: "frequency"))
-        }
     }
 
     @Test
@@ -739,13 +544,11 @@ struct ProfileImporterTests {
         var limits = ProfileImportLimits.default
         limits.maxUTF8Bytes = 8
 
-        do {
-            _ = try EQProfileTextImporter.importAutoEQ("Filter 1: ON PK Fc 100 Hz Gain 0 dB Q 1", limits: limits)
-            Issue.record("Expected oversized input to fail")
-        } catch let error as ProfileImportError {
-            #expect(error == .inputTooLarge(byteCount: 39, maximum: 8))
-            #expect(error.errorDescription?.contains("UTF-8 bytes") == true)
+        let expected = ProfileImportError.inputTooLarge(byteCount: 39, maximum: 8)
+        let actual = #expect(throws: expected) {
+            try EQProfileTextImporter.importAutoEQ("Filter 1: ON PK Fc 100 Hz Gain 0 dB Q 1", limits: limits)
         }
+        #expect(actual?.errorDescription?.contains("UTF-8 bytes") == true)
     }
 
     @Test
@@ -753,11 +556,8 @@ struct ProfileImporterTests {
         var limits = ProfileImportLimits.default
         limits.maxLineCount = 2
 
-        do {
-            _ = try EQProfileTextImporter.importAutoEQ("one\ntwo\nthree", limits: limits)
-            Issue.record("Expected line limit to fail")
-        } catch let error as ProfileImportError {
-            #expect(error == .tooManyLines(lineCount: 3, maximum: 2))
+        #expect(throws: ProfileImportError.tooManyLines(lineCount: 3, maximum: 2)) {
+            try EQProfileTextImporter.importAutoEQ("one\ntwo\nthree", limits: limits)
         }
     }
 
@@ -768,25 +568,9 @@ struct ProfileImporterTests {
             Filter 1: ON PK Fc 25000 Hz Gain 0 dB Q 1
             """
 
-        do {
-            _ = try EQProfileTextImporter.importAutoEQ(text)
-            Issue.record("Expected frequency limit to fail")
-        } catch let error as ProfileImportError {
-            #expect(error == .valueOutOfRange(line: 2, field: "frequency", value: 25_000, range: 1...24_000))
-            #expect(error.errorDescription?.contains("Line 2") == true)
-        }
-    }
-
-    @Test
-    func rejectsREWInvalidNumericFieldWithLineNumber() throws {
-        let text = "Filter 1: ON PK Fc nope Hz Gain 0 dB Q 1"
-
-        do {
-            _ = try EQProfileTextImporter.importREW(text)
-            Issue.record("Expected invalid frequency to fail")
-        } catch let error as ProfileImportError {
-            #expect(error == .invalidNumber(line: 1, field: "frequency", value: "nope"))
-        }
+        let expected = ProfileImportError.valueOutOfRange(line: 2, field: "frequency", value: 25_000, range: 1...24_000)
+        let actual = #expect(throws: expected) { try EQProfileTextImporter.importAutoEQ(text) }
+        #expect(actual?.errorDescription?.contains("Line 2") == true)
     }
 
     @Test
@@ -798,11 +582,8 @@ struct ProfileImporterTests {
             Filter 2: ON PK Fc 200 Hz Gain 0 dB Q 1
             """
 
-        do {
-            _ = try EQProfileTextImporter.importAutoEQ(text, limits: limits)
-            Issue.record("Expected per-channel filter limit to fail")
-        } catch let error as ProfileImportError {
-            #expect(error == .tooManyFilters(line: 2, channel: "linked", count: 2, maximum: 1))
+        #expect(throws: ProfileImportError.tooManyFilters(line: 2, channel: "linked", count: 2, maximum: 1)) {
+            try EQProfileTextImporter.importAutoEQ(text, limits: limits)
         }
     }
 
@@ -819,11 +600,8 @@ struct ProfileImporterTests {
             Filter 1: ON PK Fc 300 Hz Gain 0 dB Q 1
             """
 
-        do {
-            _ = try EQProfileTextImporter.importAutoEQ(text, limits: limits)
-            Issue.record("Expected total filter limit to fail")
-        } catch let error as ProfileImportError {
-            #expect(error == .tooManyTotalFilters(line: 5, count: 3, maximum: 2))
+        #expect(throws: ProfileImportError.tooManyTotalFilters(line: 5, count: 3, maximum: 2)) {
+            try EQProfileTextImporter.importAutoEQ(text, limits: limits)
         }
     }
 }

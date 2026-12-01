@@ -1,23 +1,6 @@
 import GlassEQSettingsIPC
 import SwiftUI
 
-extension SettingsAggregateBufferMode {
-    var fixedFrameSize: UInt32? {
-        switch self {
-        case .automatic:
-            nil
-        case .frames16:
-            16
-        case .frames32:
-            32
-        case .frames64:
-            64
-        case .frames128:
-            128
-        }
-    }
-}
-
 struct OutputTab: View {
     @Bindable var controller: SettingsController
     @State private var isShowingDiagnostics = false
@@ -35,7 +18,7 @@ struct OutputTab: View {
                     Toggle(
                         localized("Equalizer"),
                         isOn: Binding(
-                            get: { snapshot.equalizer == .on }, set: controller.setEqualizerEnabled
+                            get: { snapshot.equalizer == .on }, set: { controller.perform(.setEqualizerEnabled($0)) }
                         )
                     )
                     .toggleStyle(.switch)
@@ -52,7 +35,7 @@ struct OutputTab: View {
                     localized("Profile for This Output"),
                     selection: Binding(
                         get: { snapshot.currentOutputMappedProfileID },
-                        set: { controller.setOutputAssignment(outputUID: outputUID, profileID: $0) }
+                        set: { controller.perform(.setOutputAssignment(outputUID: outputUID, profileID: $0)) }
                     )
                 ) {
                     Text(localized("Use Fallback")).tag(nil as UUID?)
@@ -93,13 +76,13 @@ struct OutputTab: View {
                             snapshot.aggregateBuffer.automaticFrameSize > snapshot.aggregateBuffer.defaultFrameSize
                         {
                             Button(localized("Try \(snapshot.aggregateBuffer.defaultFrameSize) Frames Again")) {
-                                controller.retryAutomaticAggregateBuffer()
+                                controller.perform(.retryAutomaticAggregateBuffer)
                             }
                         } else if let fixedFrameSize = snapshot.aggregateBuffer.mode.fixedFrameSize,
                             snapshot.currentOutputBufferFrameSize > fixedFrameSize
                         {
                             Button(localized("Try \(fixedFrameSize) Frames Again")) {
-                                controller.setAggregateBufferMode(snapshot.aggregateBuffer.mode)
+                                controller.perform(.setAggregateBufferMode(snapshot.aggregateBuffer.mode))
                             }
                         }
                     }
@@ -142,13 +125,11 @@ struct OutputTab: View {
                         }
                     }
                 } footer: {
-                    if snapshot.isRunning || snapshot.aggregateBuffer.isAvailable {
-                        Text(
-                            outputBufferExplanation(
-                                aggregateBuffer: snapshot.aggregateBuffer,
-                                currentFrameSize: snapshot.currentOutputBufferFrameSize
-                            ))
-                    }
+                    Text(
+                        outputBufferExplanation(
+                            aggregateBuffer: snapshot.aggregateBuffer,
+                            currentFrameSize: snapshot.currentOutputBufferFrameSize
+                        ))
                 }
             }
 
@@ -182,7 +163,7 @@ struct OutputTab: View {
                         .disabled(!snapshot.profileStoreProtection.canExportLibrary)
                     Button(localized("Import Backup…")) { controller.chooseLibraryBackup() }
                         .disabled(controller.isEditingLocked)
-                    Button(localized("Show Backups in Finder")) { controller.showLibraryBackups() }
+                    Button(localized("Show Backups in Finder")) { controller.perform(.showLibraryBackups) }
                 }
                 .disabled(controller.isLibraryTransferInProgress)
             } header: {
@@ -192,10 +173,10 @@ struct OutputTab: View {
             }
 
             Section {
-                Button(localized("About GlassEQ and Support Report…")) { controller.showAbout() }
+                Button(localized("About GlassEQ and Support Report…")) { controller.perform(.showAbout) }
                 LabeledContent {
                     Button(localized("Open Setup Guide")) {
-                        controller.showSetupGuide()
+                        controller.perform(.showSetupGuide)
                     }
                     .accessibilityHint(Text(localized("Reopens the first-launch walkthrough in GlassEQ")))
                 } label: {
@@ -224,7 +205,7 @@ struct OutputTab: View {
         .sheet(isPresented: $isShowingDiagnostics) {
             OutputDiagnosticsSheet(
                 report: OutputDiagnosticsReport(snapshot: snapshot),
-                onReset: controller.resetDiagnostics
+                onReset: { controller.perform(.resetDiagnostics) }
             )
         }
         .sheet(
@@ -295,13 +276,13 @@ struct PlaybackRecoveryActions: View {
             Text(snapshot.statusMessage)
                 .foregroundStyle(.secondary)
             HStack {
-                Button(localized("Retry Audio Engine")) { controller.retryAudioEngine() }
+                Button(localized("Retry Audio Engine")) { controller.perform(.retryAudioEngine) }
                 if snapshot.offersPlaybackHandback {
                     if snapshot.equalizer == .permissionDenied { privacyButton }
-                    Button(localized("Play Without EQ")) { controller.playWithoutEQ() }
+                    Button(localized("Play Without EQ")) { controller.perform(.playWithoutEQ) }
                         .buttonStyle(.borderedProminent)
                 } else {
-                    Button(localized("Turn Off Equalizer")) { controller.playWithoutEQ() }
+                    Button(localized("Turn Off Equalizer")) { controller.perform(.playWithoutEQ) }
                     if snapshot.equalizer == .permissionDenied { privacyButton.buttonStyle(.borderedProminent) }
                 }
             }
@@ -309,7 +290,7 @@ struct PlaybackRecoveryActions: View {
     }
 
     private var privacyButton: some View {
-        Button(localized("Open Privacy Settings")) { controller.openPrivacySettings() }
+        Button(localized("Open Privacy Settings")) { controller.perform(.openPrivacySettings) }
     }
 }
 

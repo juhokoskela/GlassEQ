@@ -16,25 +16,13 @@ package struct AutoEQCatalogueEntry: Hashable, Identifiable, Sendable {
     package var id: String { encodedResultPath }
 
     package var detail: String {
-        if let form {
-            return "\(source) · \(form)"
-        }
-        return source
+        form.map { "\(source) · \($0)" } ?? source
     }
 }
 
-package enum AutoEQProfileKind: Sendable {
-    case responseCurve
-    case parametric
-
-    var fileSuffix: String {
-        switch self {
-        case .responseCurve:
-            "GraphicEQ.txt"
-        case .parametric:
-            "ParametricEQ.txt"
-        }
-    }
+package enum AutoEQProfileKind: String, Sendable {
+    case responseCurve = "GraphicEQ.txt"
+    case parametric = "ParametricEQ.txt"
 }
 
 package enum AutoEQRepositoryError: Error, LocalizedError, Equatable {
@@ -87,43 +75,14 @@ package enum AutoEQCatalogueParser {
                 continue
             }
 
-            let nameStart = line.index(line.startIndex, offsetBy: 3)
-            let name = String(line[nameStart..<nameEnd.lowerBound])
-            let pathStart = nameEnd.upperBound
-            let pathEnd = line.index(before: line.endIndex)
-            var path = String(line[pathStart..<pathEnd])
-            guard path.hasPrefix("./") else {
-                continue
-            }
-            path.removeFirst(2)
-
-            guard !name.isEmpty,
-                name.utf8.count <= maximumNameUTF8Bytes,
+            let name = String(line.dropFirst(3)[..<nameEnd.lowerBound])
+            let target = line[nameEnd.upperBound...].dropLast()
+            guard target.hasPrefix("./") else { continue }
+            let path = String(target.dropFirst(2))
+            guard !name.isEmpty, name.utf8.count <= maximumNameUTF8Bytes,
                 path.utf8.count <= maximumPathUTF8Bytes,
-                isSafeResultPath(path),
-                seenPaths.insert(path).inserted
-            else {
-                continue
-            }
-
-            let decodedComponents =
-                path
-                .split(separator: "/")
-                .map { String($0).removingPercentEncoding ?? String($0) }
-            guard let source = decodedComponents.first, !source.isEmpty else {
-                continue
-            }
-
-            let form = decodedComponents.lazy.compactMap { component -> String? in
-                let lowercased = component.lowercased()
-                if lowercased.contains("over-ear") {
-                    return "Over-ear"
-                }
-                if lowercased.contains("in-ear") {
-                    return "In-ear"
-                }
-                return nil
-            }.first
+                let result = resultPath(path), seenPaths.insert(path).inserted
+            else { continue }
 
             guard entries.count < maximumEntryCount else {
                 throw AutoEQRepositoryError.catalogueTooLarge
@@ -132,8 +91,8 @@ package enum AutoEQCatalogueParser {
                 AutoEQCatalogueEntry(
                     name: name,
                     encodedResultPath: path,
-                    source: source,
-                    form: form
+                    source: result.source,
+                    form: result.form
                 ))
         }
 
@@ -143,19 +102,33 @@ package enum AutoEQCatalogueParser {
         return entries
     }
 
-    static func isSafeResultPath(_ path: String) -> Bool {
-        guard !path.isEmpty, !path.hasPrefix("/") else {
-            return false
+    fileprivate static func resultPath(_ path: String) -> (source: String, form: String?, directoryName: String?)? {
+        var source: String?
+        var form: String?
+        var directoryName: String?
+        for raw in path.split(separator: "/", omittingEmptySubsequences: false) {
+            directoryName = raw.removingPercentEncoding
+            let component = directoryName ?? String(raw)
+            let hasForbiddenCharacter =
+                raw.contains("?") || raw.contains("#")
+                || component.contains("/") || component.contains("\\")
+                || component.contains("?") || component.contains("#")
+                || component.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+            guard !component.isEmpty, component.utf8.count <= maximumPathComponentUTF8Bytes,
+                component != ".", component != "..", !hasForbiddenCharacter
+            else { return nil }
+            if source == nil { source = component }
+            if form == nil {
+                let lowercased = component.lowercased()
+                if lowercased.contains("over-ear") {
+                    form = "Over-ear"
+                } else if lowercased.contains("in-ear") {
+                    form = "In-ear"
+                }
+            }
         }
-        return path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
-            let component = String($0).removingPercentEncoding ?? String($0)
-            return !component.isEmpty
-                && component.utf8.count <= maximumPathComponentUTF8Bytes
-                && component != "."
-                && component != ".."
-                && !component.contains("/")
-                && !component.contains("\\")
-        }
+        guard let source else { return nil }
+        return (source, form, directoryName)
     }
 }
 
@@ -183,14 +156,8 @@ package struct AutoEQRepositoryClient: Sendable {
     }
 
     package func catalogue() async throws -> [AutoEQCatalogueEntry] {
-        let data = try await download(
-            Self.catalogueURL,
-            maximumBytes: maximumCatalogueBytes,
-            tooLargeError: .catalogueTooLarge
-        )
-        guard let markdown = String(data: data, encoding: .utf8) else {
-            throw AutoEQRepositoryError.unreadableText
-        }
+        let markdown = try await download(
+            Self.catalogueURL, maximumBytes: maximumCatalogueBytes, tooLargeError: .catalogueTooLarge)
         return try AutoEQCatalogueParser.parse(markdown)
     }
 
@@ -198,16 +165,8 @@ package struct AutoEQRepositoryClient: Sendable {
         for entry: AutoEQCatalogueEntry,
         kind: AutoEQProfileKind
     ) async throws -> String {
-        let url = try Self.profileURL(for: entry, kind: kind)
-        let data = try await download(
-            url,
-            maximumBytes: maximumProfileBytes,
-            tooLargeError: .profileTooLarge
-        )
-        guard let text = String(data: data, encoding: .utf8) else {
-            throw AutoEQRepositoryError.unreadableText
-        }
-        return text
+        try await download(
+            Self.profileURL(for: entry, kind: kind), maximumBytes: maximumProfileBytes, tooLargeError: .profileTooLarge)
     }
 
     package static func profileURL(
@@ -216,28 +175,16 @@ package struct AutoEQRepositoryClient: Sendable {
     ) throws -> URL {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/%?#")
-        guard AutoEQCatalogueParser.isSafeResultPath(entry.encodedResultPath),
-            let encodedDirectoryName = entry.encodedResultPath.split(separator: "/").last,
-            let directoryName = String(encodedDirectoryName).removingPercentEncoding,
-            !directoryName.isEmpty
-        else {
-            throw AutoEQRepositoryError.invalidResultPath(entry.encodedResultPath)
-        }
-        let filename = "\(directoryName) \(kind.fileSuffix)"
-        guard
-            let encodedFilename = filename.addingPercentEncoding(
-                withAllowedCharacters: allowed
-            ),
-            let url = URL(
-                string:
-                    Self.resultRoot
-                    + entry.encodedResultPath
-                    + "/"
-                    + encodedFilename
-            )
-        else {
-            throw AutoEQRepositoryError.invalidResultPath(entry.encodedResultPath)
-        }
+        let path = entry.encodedResultPath
+        guard let directoryName = AutoEQCatalogueParser.resultPath(path)?.directoryName,
+            let filename = "\(directoryName) \(kind.rawValue)".addingPercentEncoding(withAllowedCharacters: allowed),
+            let url = URL(string: Self.resultRoot + path + "/" + filename),
+            url.scheme == "https",
+            url.host == "raw.githubusercontent.com",
+            url.query == nil,
+            url.fragment == nil,
+            url.path.hasPrefix("/jaakkopasanen/AutoEq/master/results/")
+        else { throw AutoEQRepositoryError.invalidResultPath(path) }
         return url
     }
 
@@ -245,7 +192,7 @@ package struct AutoEQRepositoryClient: Sendable {
         _ url: URL,
         maximumBytes: Int,
         tooLargeError: AutoEQRepositoryError
-    ) async throws -> Data {
+    ) async throws -> String {
         var request = URLRequest(
             url: url,
             cachePolicy: .useProtocolCachePolicy,
@@ -271,6 +218,9 @@ package struct AutoEQRepositoryClient: Sendable {
             }
             data.append(byte)
         }
-        return data
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw AutoEQRepositoryError.unreadableText
+        }
+        return text
     }
 }

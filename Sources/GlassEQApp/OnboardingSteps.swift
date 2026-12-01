@@ -15,18 +15,13 @@ struct OnboardingWelcomeStep: View {
                 .resizable()
                 .frame(width: 96, height: 96)
                 .accessibilityHidden(true)
-            Text(OnboardingStep.welcome.title)
-                .font(.largeTitle.weight(.bold))
-                .accessibilityAddTraits(.isHeader)
-            Text(
+            OnboardingStep.welcome.heading(font: .largeTitle)
+            onboardingNote(
                 localized(
                     "GlassEQ is a system-wide equalizer. It follows whatever output macOS is using and shapes the sound on the way there."
-                )
+                ),
+                font: .title3
             )
-            .font(.title3)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
 
             OnboardingMenuBarHint()
                 .padding(.top, 8)
@@ -55,15 +50,11 @@ private struct OnboardingMenuBarHint: View {
             .background(.regularMaterial, in: .rect(cornerRadius: 10))
             .accessibilityHidden(true)
 
-            Text(
+            onboardingNote(
                 localized(
                     "There is no Dock icon once setup is done. Look for this icon in the menu bar to switch profiles, pause processing, or open Settings."
                 )
             )
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -72,84 +63,49 @@ struct OnboardingLicenseStep: View {
     let state: OnboardingLicenseState
     let activate: (String) -> Void
     let removeStoredLicense: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(spacing: 18) {
-            OnboardingStepIcon(systemName: "key", tint: .accentColor)
-            Text(OnboardingStep.license.title)
-                .font(.title.weight(.bold))
-                .accessibilityAddTraits(.isHeader)
-            Text(
-                localized(
-                    "The official build needs a license. Enter the key from your purchase email to activate this Mac. One license covers two Macs at a time."
-                )
-            )
-            .font(.body)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-
-            VStack(alignment: .leading, spacing: 8) {
-                OnboardingPromiseRow(
-                    systemName: "number",
-                    text: localized(
-                        "GlassEQ sends the key and a random installation ID. No device names or hardware identifiers."))
-                OnboardingPromiseRow(
-                    systemName: "key.slash",
-                    text: localized("The key is not kept on this Mac. Save it in your password manager."))
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.macOSControlBackground, in: .rect(cornerRadius: 12))
-
-            OnboardingLicenseStatus(
-                state: state,
-                activate: activate,
-                removeStoredLicense: removeStoredLicense
-            )
-            .frame(maxWidth: .infinity)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: state)
-        }
-        .frame(maxWidth: .infinity)
-    }
-}
-
-private struct OnboardingLicenseStatus: View {
-    let state: OnboardingLicenseState
-    let activate: (String) -> Void
-    let removeStoredLicense: () -> Void
     // The key is also the management credential, so it is masked by default and dropped once
     // the step settles.
     @State private var licenseKey = ""
     @State private var keyIsRevealed = false
-    // The removal buttons use the projected binding; SwiftLint misses those references.
-    // swiftlint:disable:next unused_declaration
-    @State private var isConfirmingRemoval = false
 
     private var keyIsBlank: Bool {
         licenseKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
-        content
-            .onChange(of: state.isSettled) {
-                if state.isSettled {
-                    licenseKey = ""
-                    keyIsRevealed = false
-                }
+        OnboardingPermissionStep(
+            step: .license, symbol: "key", state: state,
+            explanation: localized(
+                "The official build needs a license. Enter the key from your purchase email to activate this Mac. One license covers two Macs at a time."
+            )
+        ) {
+            OnboardingPromiseRow(
+                systemName: "number",
+                text: localized(
+                    "GlassEQ sends the key and a random installation ID. No device names or hardware identifiers."))
+            OnboardingPromiseRow(
+                systemName: "key.slash",
+                text: localized("The key is not kept on this Mac. Save it in your password manager."))
+        } status: {
+            status
+        }
+        .onChange(of: state.isSettled) {
+            if state.isSettled {
+                licenseKey = ""
+                keyIsRevealed = false
             }
+        }
     }
 
     @ViewBuilder
-    private var content: some View {
+    private var status: some View {
         switch state {
         case .checking:
-            OnboardingLicenseProgress(text: localized("Checking this Mac's license…"))
+            OnboardingProgress(text: localized("Checking this Mac's license…"))
         case .awaitingKey(let notice, let failure):
-            VStack(spacing: 10) {
+            licenseForm(failure: failure) {
                 if let notice {
-                    OnboardingLicenseNote(text: notice)
+                    onboardingNote(notice, style: Color.macOSSystemOrange)
                 }
                 HStack(spacing: 10) {
                     Group {
@@ -181,72 +137,58 @@ private struct OnboardingLicenseStatus: View {
                     .keyboardShortcut(.defaultAction)
                     .accessibilityHint(Text(localized("Registers this Mac with the licensing service")))
                 }
-                if let failure {
-                    OnboardingLicenseNote(text: failure)
-                }
             }
         case .replaceable(let notice, let failure):
-            VStack(spacing: 10) {
-                OnboardingLicenseNote(text: notice)
-                OnboardingLicenseRemovalButton(isConfirming: $isConfirmingRemoval, remove: removeStoredLicense)
-                if let failure {
-                    OnboardingLicenseNote(text: failure)
-                }
+            licenseForm(failure: failure) {
+                onboardingNote(notice, style: Color.macOSSystemOrange)
+                OnboardingLicenseRemovalButton(remove: removeStoredLicense)
             }
         case .unavailable(let message, let failure):
-            VStack(spacing: 10) {
-                Text(message)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let failure {
-                    OnboardingLicenseNote(text: failure)
-                }
+            licenseForm(failure: failure) {
+                onboardingNote(message)
             }
         case .working(let text):
-            OnboardingLicenseProgress(text: text)
+            OnboardingProgress(text: text)
         case .activated(let detail):
             VStack(spacing: 6) {
-                Label(localized("This Mac is activated."), systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(Color.macOSSystemGreen)
-                    .font(.body.weight(.medium))
-                    .symbolEffect(.bounce, options: .nonRepeating, value: state)
-                Text(detail)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                onboardingStatusLabel(
+                    localized("This Mac is activated."), systemImage: "checkmark.circle.fill",
+                    color: Color.macOSSystemGreen
+                )
+                .symbolEffect(.bounce, options: .nonRepeating, value: state)
+                onboardingNote(detail)
             }
             .transition(.scale(scale: 0.9).combined(with: .opacity))
         case .expired(let detail, let failure):
-            VStack(spacing: 10) {
+            licenseForm(failure: failure) {
                 VStack(spacing: 6) {
-                    Label(localized("This Mac's subscription has ended."), systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(Color.macOSSystemOrange)
-                        .font(.body.weight(.medium))
-                    Text(detail)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+                    onboardingStatusLabel(
+                        localized("This Mac's subscription has ended."), systemImage: "exclamationmark.triangle.fill",
+                        color: Color.macOSSystemOrange
+                    )
+                    onboardingNote(detail)
                 }
                 // A refunded or replaced license never refreshes back to life, so a different key
                 // needs the old record out of the way first.
-                OnboardingLicenseRemovalButton(isConfirming: $isConfirmingRemoval, remove: removeStoredLicense)
-                if let failure {
-                    OnboardingLicenseNote(text: failure)
-                }
+                OnboardingLicenseRemovalButton(remove: removeStoredLicense)
             }
         }
     }
+
+    private func licenseForm(failure: String?, @ViewBuilder content: () -> some View) -> some View {
+        VStack(spacing: 10) {
+            content()
+            if let failure { onboardingNote(failure, style: Color.macOSSystemOrange) }
+        }
+    }
+
 }
 
 /// Deliberately not the default action: removal drops local authority and releases the server
 /// slot, so it takes a click and a confirmation that names both.
 private struct OnboardingLicenseRemovalButton: View {
-    @Binding var isConfirming: Bool
     let remove: () -> Void
+    @State private var isConfirming = false
 
     var body: some View {
         Button(localized("Remove Stored License"), role: .destructive) {
@@ -268,7 +210,7 @@ private struct OnboardingLicenseRemovalButton: View {
     }
 }
 
-private struct OnboardingLicenseProgress: View {
+private struct OnboardingProgress: View {
     let text: String
 
     var body: some View {
@@ -282,71 +224,32 @@ private struct OnboardingLicenseProgress: View {
     }
 }
 
-private struct OnboardingLicenseNote: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.callout)
-            .foregroundStyle(Color.macOSSystemOrange)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
 struct OnboardingAudioCaptureStep: View {
     let state: OnboardingAudioCaptureState
     let requestAudio: () -> Void
     let openPrivacySettings: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 18) {
-            OnboardingStepIcon(systemName: "speaker.wave.3", tint: .accentColor)
-            Text(OnboardingStep.audioCapture.title)
-                .font(.title.weight(.bold))
-                .accessibilityAddTraits(.isHeader)
-            Text(
-                localized(
-                    "To equalize your Mac's sound, GlassEQ captures the audio other apps play and writes the corrected version to the same output. macOS asks you to allow that once."
-                )
+        OnboardingPermissionStep(
+            step: .audioCapture, symbol: "speaker.wave.3", state: state,
+            explanation: localized(
+                "To equalize your Mac's sound, GlassEQ captures the audio other apps play and writes the corrected version to the same output. macOS asks you to allow that once."
             )
-            .font(.body)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-
-            VStack(alignment: .leading, spacing: 8) {
-                OnboardingPromiseRow(systemName: "mic.slash", text: localized("The microphone is never read."))
-                OnboardingPromiseRow(
-                    systemName: "lock",
-                    text: localized("Audio stays on this Mac. Nothing is recorded or sent anywhere."))
-                OnboardingPromiseRow(
-                    systemName: "arrow.uturn.backward",
-                    text: localized("If GlassEQ stops or quits, playback returns to normal by itself."))
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.macOSControlBackground, in: .rect(cornerRadius: 12))
-
-            OnboardingAudioCaptureStatus(
-                state: state,
-                requestAudio: requestAudio,
-                openPrivacySettings: openPrivacySettings
-            )
-            .frame(maxWidth: .infinity)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: state)
+        ) {
+            OnboardingPromiseRow(systemName: "mic.slash", text: localized("The microphone is never read."))
+            OnboardingPromiseRow(
+                systemName: "lock",
+                text: localized("Audio stays on this Mac. Nothing is recorded or sent anywhere."))
+            OnboardingPromiseRow(
+                systemName: "arrow.uturn.backward",
+                text: localized("If GlassEQ stops or quits, playback returns to normal by itself."))
+        } status: {
+            status
         }
-        .frame(maxWidth: .infinity)
     }
-}
 
-private struct OnboardingAudioCaptureStatus: View {
-    let state: OnboardingAudioCaptureState
-    let requestAudio: () -> Void
-    let openPrivacySettings: () -> Void
-
-    var body: some View {
+    @ViewBuilder
+    private var status: some View {
         switch state {
         case .idle:
             Button(action: requestAudio) {
@@ -358,38 +261,24 @@ private struct OnboardingAudioCaptureStatus: View {
             .keyboardShortcut(.defaultAction)
             .accessibilityHint(Text(localized("Starts GlassEQ and shows the macOS permission prompt")))
         case .pending:
-            HStack(spacing: 10) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(localized("Waiting for macOS…"))
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityElement(children: .combine)
+            OnboardingProgress(text: localized("Waiting for macOS…"))
         case .running(let outputName):
-            Label(localized("GlassEQ is processing audio on \(outputName)."), systemImage: "checkmark.circle.fill")
-                .foregroundStyle(Color.macOSSystemGreen)
-                .font(.body.weight(.medium))
-                .symbolEffect(.bounce, options: .nonRepeating, value: state)
-                .transition(.scale(scale: 0.9).combined(with: .opacity))
+            onboardingStatusLabel(
+                localized("GlassEQ is processing audio on \(outputName)."), systemImage: "checkmark.circle.fill",
+                color: Color.macOSSystemGreen
+            )
+            .symbolEffect(.bounce, options: .nonRepeating, value: state)
+            .transition(.scale(scale: 0.9).combined(with: .opacity))
         case .permissionDenied(let settingsError):
             VStack(spacing: 10) {
-                Label(
+                onboardingStatusLabel(
                     localized("GlassEQ was not allowed to capture system audio."),
-                    systemImage: "exclamationmark.triangle.fill"
+                    systemImage: "exclamationmark.triangle.fill", color: Color.macOSSystemOrange
                 )
-                .foregroundStyle(Color.macOSSystemOrange)
-                .font(.body.weight(.medium))
-                Text(localized("Turn on GlassEQ under System Audio Recording in Privacy & Security, then try again."))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                onboardingNote(
+                    localized("Turn on GlassEQ under System Audio Recording in Privacy & Security, then try again."))
                 if let settingsError {
-                    Text(settingsError)
-                        .font(.callout)
-                        .foregroundStyle(Color.macOSSystemOrange)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+                    onboardingNote(settingsError, style: Color.macOSSystemOrange)
                 }
                 HStack(spacing: 10) {
                     Button(localized("Open Privacy Settings"), action: openPrivacySettings)
@@ -400,11 +289,7 @@ private struct OnboardingAudioCaptureStatus: View {
             }
         case .failed(let message):
             VStack(spacing: 10) {
-                Text(message)
-                    .font(.callout)
-                    .foregroundStyle(Color.macOSSystemOrange)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                onboardingNote(message, style: Color.macOSSystemOrange)
                 Button(localized("Try Again"), action: requestAudio)
                     .controlSize(.large)
             }
@@ -413,11 +298,7 @@ private struct OnboardingAudioCaptureStatus: View {
                 Label(localized("Equalizer is off"), systemImage: "pause.circle.fill")
                     .foregroundStyle(.secondary)
                     .font(.body.weight(.medium))
-                Text(localized("Continue setup, then turn processing on from the menu bar or Settings."))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                onboardingNote(localized("Continue setup, then turn processing on from the menu bar or Settings."))
             }
         }
     }
@@ -431,9 +312,7 @@ struct OnboardingPreferencesStep: View {
     var body: some View {
         VStack(spacing: 18) {
             OnboardingStepIcon(systemName: "gearshape", tint: .secondary)
-            Text(OnboardingStep.preferences.title)
-                .font(.title.weight(.bold))
-                .accessibilityAddTraits(.isHeader)
+            OnboardingStep.preferences.heading()
 
             VStack(spacing: 0) {
                 LaunchAtLoginRow()
@@ -448,15 +327,11 @@ struct OnboardingPreferencesStep: View {
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
             }
 
-            Text(
+            onboardingNote(
                 localized(
                     "GlassEQ starts with flat profiles. Settings has an AutoEq search that imports a correction for your headphone model."
                 )
             )
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
 
             Button(localized("Open Settings"), action: openSettings)
                 .controlSize(.large)
@@ -525,64 +400,19 @@ struct OnboardingDoneStep: View {
                 .font(.system(size: 64))
                 .foregroundStyle(Color.macOSSystemGreen)
                 .accessibilityHidden(true)
-            Text(OnboardingStep.done.title)
-                .font(.largeTitle.weight(.bold))
-                .accessibilityAddTraits(.isHeader)
-            Text(
+            OnboardingStep.done.heading(font: .largeTitle)
+            onboardingNote(
                 isRunning
                     ? localized(
                         "GlassEQ is processing \(outputName) with \(profileName). It lives in the menu bar from here on."
                     )
                     : localized(
-                        "GlassEQ is in the menu bar. It will start processing as soon as it can capture system audio.")
+                        "GlassEQ is in the menu bar. It will start processing as soon as it can capture system audio."),
+                font: .title3
             )
-            .font(.title3)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            Text(localized("You can reopen this guide from the Output tab in Settings."))
-                .font(.callout)
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+            onboardingNote(localized("You can reopen this guide from the Output tab in Settings."), style: .tertiary)
         }
         .frame(maxWidth: .infinity)
-    }
-}
-
-struct OnboardingFooter: View {
-    let step: OnboardingStep
-    let steps: [OnboardingStep]
-    let canSkipLicense: Bool
-    let canSkipAudioCapture: Bool
-    let back: () -> Void
-    let advance: () -> Void
-    let finish: () -> Void
-
-    var body: some View {
-        VStack(spacing: 14) {
-            OnboardingStepIndicator(step: step, steps: steps)
-            HStack {
-                if step != .welcome {
-                    Button(localized("Back"), action: back)
-                }
-                Spacer()
-                switch step {
-                case .done:
-                    Button(localized("Finish"), action: finish)
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
-                case .license where canSkipLicense, .audioCapture where canSkipAudioCapture:
-                    Button(localized("Skip for Now"), action: advance)
-                default:
-                    Button(localized("Continue"), action: advance)
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
-                }
-            }
-            .controlSize(.large)
-        }
-        .padding(20)
     }
 }
 
@@ -603,6 +433,57 @@ struct OnboardingStepIndicator: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(localized("Step \((steps.firstIndex(of: step) ?? 0) + 1) of \(steps.count)")))
     }
+}
+
+private struct OnboardingPermissionStep<State: Equatable, Promises: View, Status: View>: View {
+    let step: OnboardingStep
+    let symbol: String
+    let state: State
+    let explanation: String
+    @ViewBuilder let promises: Promises
+    @ViewBuilder let status: Status
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 18) {
+            OnboardingStepIcon(systemName: symbol, tint: .accentColor)
+            step.heading()
+            onboardingNote(explanation, font: .body)
+            VStack(alignment: .leading, spacing: 8) { promises }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.macOSControlBackground, in: .rect(cornerRadius: 12))
+            status
+                .frame(maxWidth: .infinity)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: state)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private extension OnboardingStep {
+    @MainActor
+    func heading(font: Font = .title) -> some View {
+        Text(title)
+            .font(font.weight(.bold))
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+@MainActor
+private func onboardingStatusLabel(_ text: String, systemImage: String, color: Color) -> some View {
+    Label(text, systemImage: systemImage)
+        .foregroundStyle(color)
+        .font(.body.weight(.medium))
+}
+
+@MainActor
+private func onboardingNote(_ text: String, font: Font = .callout, style: some ShapeStyle = .secondary) -> some View {
+    Text(text)
+        .font(font)
+        .foregroundStyle(style)
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
 }
 
 private struct OnboardingStepIcon: View {

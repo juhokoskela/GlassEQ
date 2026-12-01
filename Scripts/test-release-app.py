@@ -108,7 +108,9 @@ class ReleaseChannelTests(unittest.TestCase):
 
 class ReleaseArtifactTests(unittest.TestCase):
     def functions(self, *names):
-        source = (ROOT / "Scripts/build-release-app.sh").read_text()
+        source = "\n".join(
+            (ROOT / path).read_text() for path in ("Scripts/build-release-app.sh", "Scripts/app-bundle.sh")
+        )
         definitions = []
         for name in names:
             match = re.search(rf"^{name}\(\) ([{{(])$", source, re.MULTILINE)
@@ -119,6 +121,10 @@ class ReleaseArtifactTests(unittest.TestCase):
             definitions.append(tail[:finish.end()])
         return "\n".join(definitions) + "\n"
 
+    def run_bash(self, script, *args, check=False):
+        return subprocess.run(["bash", "-eu", "-c", script, "test", *map(str, args)],
+                              check=check, capture_output=True, text=True)
+
     def test_embedding_uses_the_validated_keys_even_if_the_source_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             keys = Path(directory) / "keys.json"
@@ -128,7 +134,7 @@ class ReleaseArtifactTests(unittest.TestCase):
             info.write_bytes(plistlib.dumps({}))
             script = self.functions("fail", "validate_entitlement_public_keys_file", "embed_entitlement_public_keys")
             script += 'ENTITLEMENT_PUBLIC_KEYS_INFO_KEY=GlassEQEntitlementPublicKeys; validate_entitlement_public_keys_file "$1"; echo invalid > "$1"; embed_entitlement_public_keys "$2"'
-            subprocess.run(["bash", "-eu", "-c", script, "test", str(keys), str(info)], check=True)
+            self.run_bash(script, keys, info, check=True)
             self.assertEqual(plistlib.loads(info.read_bytes())["GlassEQEntitlementPublicKeys"], expected)
 
     def test_checksums_verify_after_artifacts_are_moved(self):
@@ -141,7 +147,7 @@ class ReleaseArtifactTests(unittest.TestCase):
                 artifact = build / f"GlassEQ.{extension}"
                 artifact.write_bytes(b"artifact")
                 script = self.functions("write_checksum") + 'DIST_DIR="$1"; write_checksum "$2"'
-                subprocess.run(["bash", "-eu", "-c", script, "test", str(build), str(artifact)], check=True)
+                self.run_bash(script, build, artifact, check=True)
             for artifact in build.iterdir():
                 artifact.rename(download / artifact.name)
             for checksum in download.glob("*.sha256"):
@@ -160,8 +166,7 @@ NOTARY_PROFILE=fixture
 submission="$(notarize artifact.dmg)"
 '''
         for status in (0, 1):
-            result = subprocess.run(["bash", "-eu", "-c", "WAIT_STATUS=" + str(status) + "\n" + script],
-                                    capture_output=True, text=True)
+            result = self.run_bash(f"WAIT_STATUS={status}\n{script}")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("submission-id", result.stderr)
             self.assertIn("Invalid", result.stderr)
@@ -178,7 +183,7 @@ hdiutil() { echo "$1" >> "$LOG"; }
 LOG="$1/operations"
 verify_disk_image
 '''
-            result = subprocess.run(["bash", "-eu", "-c", script, "test", directory], capture_output=True, text=True)
+            result = self.run_bash(script, directory)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("detach", (Path(directory) / "operations").read_text())
             self.assertFalse(list(Path(directory).glob("mount.*")))

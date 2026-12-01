@@ -46,43 +46,10 @@ package enum SettingsFileImportLoader {
     private static func selection(
         for imported: ImportedImpulseResponse
     ) -> SettingsFileImportSelectionDTO {
-        let channels: [ImportedImpulseResponse.Channel] =
-            switch imported.channels {
-            case .mono(let channel):
-                [channel]
-            case let .stereo(left, right):
-                [left, right]
-            }
-        return .impulseResponse(
+        .impulseResponse(
             profile: imported.profile,
-            channels: channels.map {
-                SettingsImpulseResponseChannelDTO(
-                    filename: $0.filename,
-                    frameCount: $0.frameCount,
-                    sampleRate: $0.sampleRate
-                )
-            },
+            channels: imported.channels,
             sourceFileCount: imported.sourceFileCount
         )
-    }
-}
-
-extension ImportedImpulseResponse.Channels {
-    package init?(_ channels: [SettingsImpulseResponseChannelDTO]) {
-        let converted = channels.map {
-            ImportedImpulseResponse.Channel(
-                filename: $0.filename,
-                frameCount: $0.frameCount,
-                sampleRate: $0.sampleRate
-            )
-        }
-        switch converted.count {
-        case 1:
-            self = .mono(converted[0])
-        case 2:
-            self = .stereo(left: converted[0], right: converted[1])
-        default:
-            return nil
-        }
     }
 }

@@ -25,85 +25,53 @@ package enum SettingsFileImportPicker {
         mode: SettingsFileImportMode
     ) async throws -> SettingsFileImportSelectionDTO? {
         try await presentingPanel {
-            try await chooseWithoutActivation(mode: mode)
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.plainText, .wav]
+            panel.canChooseDirectories = false
+
+            switch mode {
+            case .single:
+                panel.title = localized("Import EQ Settings")
+                panel.message = localized("Choose EQ settings or a mono or stereo WAV impulse response.")
+                panel.prompt = localized("Open")
+                panel.allowsMultipleSelection = false
+            case .stereoPair:
+                panel.title = localized("Import Separate Left and Right Files")
+                panel.message = localized(
+                    "Choose two text files or two mono WAV files. GlassEQ will show their left and right assignment before importing them."
+                )
+                panel.prompt = localized("Choose")
+                panel.allowsMultipleSelection = true
+            }
+
+            let response = try await waitForPanelResponse(
+                begin: { panel.begin(completionHandler: $0) }, cancel: { panel.cancel(nil) }
+            )
+            guard response == .OK else { return nil }
+            return try await load(panel.urls, mode: mode)
         }
     }
 
-    @MainActor
-    private static func chooseWithoutActivation(
-        mode: SettingsFileImportMode
-    ) async throws -> SettingsFileImportSelectionDTO? {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.plainText, .wav]
-        panel.canChooseDirectories = false
-
+    @concurrent
+    private static func load(_ urls: [URL], mode: SettingsFileImportMode) async throws -> SettingsFileImportSelectionDTO
+    {
+        try Task.checkCancellation()
+        let selection: SettingsFileImportSelectionDTO
         switch mode {
         case .single:
-            panel.title = localized("Import EQ Settings")
-            panel.message = localized("Choose EQ settings or a mono or stereo WAV impulse response.")
-            panel.prompt = localized("Open")
-            panel.allowsMultipleSelection = false
-        case .stereoPair:
-            panel.title = localized("Import Separate Left and Right Files")
-            panel.message = localized(
-                "Choose two text files or two mono WAV files. GlassEQ will show their left and right assignment before importing them."
-            )
-            panel.prompt = localized("Choose")
-            panel.allowsMultipleSelection = true
-        }
-
-        let response = try await waitForPanelResponse(
-            begin: { completion in
-                panel.begin(completionHandler: completion)
-            },
-            cancel: {
-                panel.cancel(nil)
-            }
-        )
-        guard response == .OK else {
-            return nil
-        }
-
-        let urls = panel.urls
-        let load: @Sendable () throws -> SettingsFileImportSelectionDTO
-        switch mode {
-        case .single:
-            guard urls.count == 1,
-                let url = urls.first
-            else {
+            guard urls.count == 1, let url = urls.first else {
                 throw SettingsCommandFailure(message: localized("Select one file to import."))
             }
-            load = {
-                try SettingsFileImportLoader.load(from: url)
-            }
+            selection = try SettingsFileImportLoader.load(from: url)
         case .stereoPair:
             guard urls.count == 2 else {
                 throw SettingsCommandFailure(
                     message: localized("Select exactly two files: one for the left channel and one for the right."))
             }
-            let leftURL = urls[0]
-            let rightURL = urls[1]
-            load = {
-                try SettingsFileImportLoader.loadStereoPair(
-                    leftURL: leftURL,
-                    rightURL: rightURL
-                )
-            }
+            selection = try SettingsFileImportLoader.loadStereoPair(leftURL: urls[0], rightURL: urls[1])
         }
-
-        let loadTask = Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
-            let selection = try load()
-            try Task.checkCancellation()
-            return selection
-        }
-        return try await withTaskCancellationHandler {
-            let selection = try await loadTask.value
-            try Task.checkCancellation()
-            return selection
-        } onCancel: {
-            loadTask.cancel()
-        }
+        try Task.checkCancellation()
+        return selection
     }
 
     @MainActor

@@ -15,16 +15,8 @@ public struct EQChannelConfiguration: Equatable, Sendable {
         maximumUsableFrequency: Double? = nil
     ) {
         self.preampLinearGain = Float(pow(10, preampDB / 20))
-        self.coefficients =
-            filters
-            .filter(\.isEnabled)
-            .map {
-                BiquadCoefficients.make(
-                    filter: $0,
-                    sampleRate: sampleRate,
-                    maximumUsableFrequency: maximumUsableFrequency
-                )
-            }
+        self.coefficients = BiquadCoefficients.enabled(
+            for: filters, sampleRate: sampleRate, maximumUsableFrequency: maximumUsableFrequency)
     }
 }
 
@@ -51,96 +43,40 @@ public struct EQConfiguration: Equatable, Sendable {
             maximumUsableFrequency ?? .greatestFiniteMagnitude
         )
         self.channelCount = max(channelCount, 1)
-        let linkedConfiguration = EQChannelConfiguration(
-            preampDB: profile.preampDB,
-            filters: profile.filters,
-            sampleRate: sampleRate,
-            maximumUsableFrequency: self.maximumUsableFrequency
-        )
-        self.preampLinearGain = linkedConfiguration.preampLinearGain
-        self.coefficients = linkedConfiguration.coefficients
-        self.channelConfigurations = Self.makeChannelConfigurations(
-            profile: profile,
-            sampleRate: sampleRate,
-            maximumUsableFrequency: self.maximumUsableFrequency,
-            channelCount: self.channelCount,
-            linkedConfiguration: linkedConfiguration
-        )
-        self.convolutionSources = Self.makeConvolutionSources(
-            profile: profile,
-            channelCount: self.channelCount
-        )
+        let ceiling = self.maximumUsableFrequency
+        func channel(_ settings: EQChannelSettings) -> EQChannelConfiguration {
+            EQChannelConfiguration(
+                preampDB: settings.preampDB, filters: settings.filters, sampleRate: sampleRate,
+                maximumUsableFrequency: ceiling)
+        }
+        let linked = channel(profile[channel: .linked])
+        self.preampLinearGain = linked.preampLinearGain
+        self.coefficients = linked.coefficients
+        self.channelConfigurations = Array(repeating: linked, count: self.channelCount)
         self.usesConvolution = profile.mode == .convolution
+        self.convolutionSources = Array(
+            repeating: usesConvolution ? profile.convolution : nil, count: self.channelCount)
         self.isBypassed = profile.isBypassed
-    }
-
-    private static func makeChannelConfigurations(
-        profile: EQProfile,
-        sampleRate: Double,
-        maximumUsableFrequency: Double,
-        channelCount: Int,
-        linkedConfiguration: EQChannelConfiguration
-    ) -> [EQChannelConfiguration] {
-        guard profile.channelMode == .stereo else {
-            return Array(repeating: linkedConfiguration, count: channelCount)
-        }
-
-        let left = EQChannelConfiguration(
-            preampDB: profile.leftPreampDB,
-            filters: profile.leftFilters,
-            sampleRate: sampleRate,
-            maximumUsableFrequency: maximumUsableFrequency
-        )
-        let right = EQChannelConfiguration(
-            preampDB: profile.rightPreampDB,
-            filters: profile.rightFilters,
-            sampleRate: sampleRate,
-            maximumUsableFrequency: maximumUsableFrequency
-        )
-
-        return (0..<channelCount).map { channel in
-            switch channel {
-            case 0:
-                left
-            case 1:
-                right
-            default:
-                linkedConfiguration
-            }
-        }
-    }
-
-    private static func makeConvolutionSources(
-        profile: EQProfile,
-        channelCount: Int
-    ) -> [EQConvolutionSource?] {
-        guard profile.mode == .convolution else {
-            return Array(repeating: nil, count: channelCount)
-        }
-        guard profile.channelMode == .stereo else {
-            return Array(repeating: profile.convolution, count: channelCount)
-        }
-        return (0..<channelCount).map { channel in
-            switch channel {
-            case 0:
-                profile.leftConvolution
-            case 1:
-                profile.rightConvolution
-            default:
-                profile.convolution
+        if profile.channelMode == .stereo {
+            for (index, position) in profile.activeChannels.prefix(self.channelCount).enumerated() {
+                let settings = profile[channel: position]
+                self.channelConfigurations[index] = channel(settings)
+                self.convolutionSources[index] = usesConvolution ? settings.convolution : nil
             }
         }
     }
 }
 
+private struct RenderChannel: Sendable {
+    let gain: Float
+    let filters: Range<Int>
+}
+
 public struct EQRenderConfiguration: Sendable {
     public let configuration: EQConfiguration
-    let coefficients: [RenderBiquadCoefficients]
-    let channelStarts: [Int]
-    let channelFilterCounts: [Int]
-    let preampLinearGains: [Float]
+    fileprivate let coefficients: [RenderBiquadCoefficients]
+    fileprivate let channels: [RenderChannel]
     let convolutionKernels: [PreparedConvolutionKernel]
-    private let preparationSucceeded: Bool
 
     public init(
         profile: EQProfile,
@@ -158,11 +94,9 @@ public struct EQRenderConfiguration: Sendable {
     }
 
     public init(configuration: EQConfiguration) {
-        do {
-            try self.init(preparing: configuration)
-        } catch {
-            self.init(unprepared: configuration)
-        }
+        self.init(
+            configuration: configuration,
+            kernels: (try? Self.makeConvolutionKernels(configuration: configuration)) ?? [])
     }
 
     public static func prepare(
@@ -171,53 +105,36 @@ public struct EQRenderConfiguration: Sendable {
         channelCount: Int,
         maximumUsableFrequency: Double? = nil
     ) throws -> EQRenderConfiguration {
-        let renderConfiguration = try EQRenderConfiguration(
-            preparing: EQConfiguration(
-                profile: profile,
-                sampleRate: sampleRate,
-                channelCount: channelCount,
-                maximumUsableFrequency: maximumUsableFrequency
-            ))
+        let configuration = EQConfiguration(
+            profile: profile, sampleRate: sampleRate, channelCount: channelCount,
+            maximumUsableFrequency: maximumUsableFrequency
+        )
+        let renderConfiguration = try Self(
+            configuration: configuration, kernels: makeConvolutionKernels(configuration: configuration))
         guard renderConfiguration.isNumericallySafe else {
             throw EQRenderConfigurationError.numericallyUnsafe
         }
         return renderConfiguration
     }
 
-    private init(preparing configuration: EQConfiguration) throws {
+    private init(configuration: EQConfiguration, kernels: [PreparedConvolutionKernel]) {
         self.configuration = configuration
-        let renderLayout = EQProcessor.makeRenderLayout(configuration: configuration)
-        self.coefficients = renderLayout.coefficients
-        self.channelStarts = renderLayout.channelStarts
-        self.channelFilterCounts = renderLayout.channelFilterCounts
-        self.preampLinearGains = renderLayout.preampLinearGains
-        // A bypassed bank renders as identity, so preparing its kernels would be
-        // wasted work on the path that fades processing out.
-        self.convolutionKernels =
-            configuration.isBypassed
-            ? []
-            : try Self.makeConvolutionKernels(configuration: configuration)
-        self.preparationSucceeded = true
-    }
-
-    private init(unprepared configuration: EQConfiguration) {
-        self.configuration = configuration
-        let renderLayout = EQProcessor.makeRenderLayout(configuration: configuration)
-        self.coefficients = renderLayout.coefficients
-        self.channelStarts = renderLayout.channelStarts
-        self.channelFilterCounts = renderLayout.channelFilterCounts
-        self.preampLinearGains = renderLayout.preampLinearGains
-        self.convolutionKernels = []
-        self.preparationSucceeded = !configuration.usesConvolution
+        self.convolutionKernels = kernels
+        var coefficients: [RenderBiquadCoefficients] = []
+        self.channels = configuration.channelConfigurations.map { channel in
+            let start = coefficients.count
+            coefficients.append(contentsOf: channel.coefficients.map(RenderBiquadCoefficients.init))
+            return RenderChannel(gain: channel.preampLinearGain, filters: start..<coefficients.count)
+        }
+        self.coefficients = coefficients
     }
 
     public var isNumericallySafe: Bool {
-        preparationSucceeded
-            && configuration.sampleRate.isFinite
+        configuration.sampleRate.isFinite
             && configuration.sampleRate > 0
             && configuration.channelCount > 0
-            && preampLinearGains.allSatisfy { $0.isFinite && $0 >= 0 }
-            && coefficients.allSatisfy(Self.isNumericallySafe)
+            && channels.allSatisfy { $0.gain.isFinite && $0.gain >= 0 }
+            && coefficients.allSatisfy(\.isNumericallySafe)
             && (!configuration.usesConvolution
                 || configuration.isBypassed
                 || convolutionKernels.count == configuration.channelCount)
@@ -226,7 +143,7 @@ public struct EQRenderConfiguration: Sendable {
     private static func makeConvolutionKernels(
         configuration: EQConfiguration
     ) throws -> [PreparedConvolutionKernel] {
-        guard configuration.usesConvolution else {
+        guard configuration.usesConvolution, !configuration.isBypassed else {
             return []
         }
 
@@ -268,9 +185,6 @@ public struct EQRenderConfiguration: Sendable {
         }
     }
 
-    private static func isNumericallySafe(_ coefficients: RenderBiquadCoefficients) -> Bool {
-        coefficients.isNumericallySafe
-    }
 }
 
 public struct EQRenderWorkTiming: Equatable, Sendable {
@@ -326,12 +240,9 @@ struct EQLinearRenderDiagnostics: Equatable, Sendable {
 }
 
 public struct EQProcessor: ~Copyable, Sendable {
-    public private(set) var configuration: EQConfiguration
-    private var coefficients: [RenderBiquadCoefficients]
+    public var configuration: EQConfiguration { prepared.configuration }
+    private var prepared: EQRenderConfiguration
     private var states: [BiquadState]
-    private var channelStarts: [Int]
-    private var channelFilterCounts: [Int]
-    private var preampLinearGains: [Float]
     private var convolvers: ConvolverBank
 
     public var requiredWarmupFrames: Int {
@@ -346,12 +257,8 @@ public struct EQProcessor: ~Copyable, Sendable {
 
     /// Allocates and prewarms exclusive mutable state; call outside the render callback.
     public init(renderConfiguration: EQRenderConfiguration) {
-        self.configuration = renderConfiguration.configuration
-        self.coefficients = renderConfiguration.coefficients
+        self.prepared = renderConfiguration
         self.states = Array(repeating: BiquadState(), count: renderConfiguration.coefficients.count)
-        self.channelStarts = renderConfiguration.channelStarts
-        self.channelFilterCounts = renderConfiguration.channelFilterCounts
-        self.preampLinearGains = renderConfiguration.preampLinearGains
         self.convolvers = ConvolverBank(kernels: renderConfiguration.convolutionKernels)
     }
 
@@ -361,41 +268,18 @@ public struct EQProcessor: ~Copyable, Sendable {
 
     /// Replaces owned render storage; call outside the render callback.
     public mutating func applyPreparedConfiguration(_ renderConfiguration: EQRenderConfiguration) {
-        let previousCoefficients = coefficients
-        let needsStateReset =
-            renderConfiguration.configuration.channelCount != self.configuration.channelCount
-            || renderConfiguration.channelFilterCounts != channelFilterCounts
-            || renderConfiguration.configuration.sampleRate != self.configuration.sampleRate
-
-        self.configuration = renderConfiguration.configuration
-        coefficients = renderConfiguration.coefficients
-        channelStarts = renderConfiguration.channelStarts
-        channelFilterCounts = renderConfiguration.channelFilterCounts
-        preampLinearGains = renderConfiguration.preampLinearGains
-        convolvers = ConvolverBank(kernels: renderConfiguration.convolutionKernels)
-
-        if needsStateReset {
+        if configuration.channelCount != renderConfiguration.configuration.channelCount
+            || configuration.sampleRate != renderConfiguration.configuration.sampleRate
+            || !prepared.channels.elementsEqual(renderConfiguration.channels, by: { $0.filters == $1.filters })
+        {
             states = Array(repeating: BiquadState(), count: renderConfiguration.coefficients.count)
         } else {
-            resetChangedFilterStates(
-                previousCoefficients: previousCoefficients, nextCoefficients: renderConfiguration.coefficients)
+            for index in states.indices where prepared.coefficients[index] != renderConfiguration.coefficients[index] {
+                states[index] = BiquadState()
+            }
         }
-    }
-
-    private mutating func resetChangedFilterStates(
-        previousCoefficients: [RenderBiquadCoefficients],
-        nextCoefficients: [RenderBiquadCoefficients]
-    ) {
-        guard previousCoefficients.count == nextCoefficients.count,
-            states.count == nextCoefficients.count
-        else {
-            states = Array(repeating: BiquadState(), count: nextCoefficients.count)
-            return
-        }
-
-        for index in nextCoefficients.indices where previousCoefficients[index] != nextCoefficients[index] {
-            states[index] = BiquadState()
-        }
+        prepared = renderConfiguration
+        convolvers = ConvolverBank(kernels: renderConfiguration.convolutionKernels)
     }
 
     public mutating func processInterleaved(_ samples: inout [Float], channelCount: Int) {
@@ -423,70 +307,23 @@ public struct EQProcessor: ~Copyable, Sendable {
         frameCount: Int,
         channelCount: Int
     ) -> UInt64 {
-        guard !configuration.isBypassed else {
-            return 0
-        }
+        renderProtected(samples, frameCount: frameCount, channelCount: channelCount).saturatedSamples
+    }
 
-        let sourceChannelCount = max(channelCount, 1)
-        let availableFrames = min(frameCount, samples.count / sourceChannelCount)
-        guard availableFrames > 0 else {
-            return 0
-        }
+    mutating func renderProtected(
+        _ samples: UnsafeMutableBufferPointer<Float>, frameCount: Int, channelCount: Int
+    ) -> (saturatedSamples: UInt64, workTiming: EQRenderWorkTiming) {
+        let channels = max(channelCount, 1)
+        let frames = min(frameCount, samples.count / channels)
+        guard !configuration.isBypassed, frames > 0 else { return (0, EQRenderWorkTiming()) }
 
         if configuration.usesConvolution {
-            let diagnostics = processConvolutionInterleavedLinearly(
-                samples,
-                frameCount: availableFrames,
-                channelCount: sourceChannelCount
-            )
-            return diagnostics.nonFiniteSamples
-                &+ Self.protectInterleavedWithDiagnostics(
-                    samples,
-                    frameCount: availableFrames,
-                    channelCount: sourceChannelCount
-                )
+            let diagnostics = processConvolutionInterleavedLinearly(samples, frameCount: frames, channelCount: channels)
+            let saturated = Self.protectInterleavedWithDiagnostics(samples, frameCount: frames, channelCount: channels)
+            return (diagnostics.nonFiniteSamples &+ saturated, diagnostics.workTiming)
         }
-
-        if sourceChannelCount == 2, channelStarts.count >= 2 {
-            return withRenderBuffers {
-                stateBuffer, coefficientBuffer, channelStartBuffer, channelFilterCountBuffer, preampLinearGainBuffer in
-                Self.processStereoInterleaved(
-                    samples,
-                    frameCount: availableFrames,
-                    states: stateBuffer,
-                    coefficients: coefficientBuffer,
-                    channelStarts: channelStartBuffer,
-                    channelFilterCounts: channelFilterCountBuffer,
-                    preampLinearGains: preampLinearGainBuffer
-                )
-            }
-        }
-
-        return withRenderBuffers {
-            stateBuffer, coefficientBuffer, channelStartBuffer, channelFilterCountBuffer, preampLinearGainBuffer in
-            var saturatedSamples: UInt64 = 0
-            let channels = min(sourceChannelCount, channelStartBuffer.count)
-            var sampleIndex = 0
-            for _ in 0..<availableFrames {
-                for channel in 0..<channels {
-                    let processed = Self.processSampleWithDiagnosticsUnchecked(
-                        samples[sampleIndex + channel],
-                        channel: channel,
-                        states: stateBuffer,
-                        coefficients: coefficientBuffer,
-                        channelStarts: channelStartBuffer,
-                        channelFilterCounts: channelFilterCountBuffer,
-                        preampLinearGains: preampLinearGainBuffer
-                    )
-                    samples[sampleIndex + channel] = processed.sample
-                    if processed.saturated {
-                        saturatedSamples += 1
-                    }
-                }
-                sampleIndex += sourceChannelCount
-            }
-            return saturatedSamples
-        }
+        let saturated = processBiquads(samples, frameCount: frames, channelCount: channels, protectOutput: true)
+        return (saturated, EQRenderWorkTiming())
     }
 
     mutating func processInterleavedLinearlyWithDiagnostics(
@@ -515,31 +352,9 @@ public struct EQProcessor: ~Copyable, Sendable {
             )
         }
 
-        return withRenderBuffers {
-            stateBuffer, coefficientBuffer, channelStartBuffer, channelFilterCountBuffer, preampLinearGainBuffer in
-            var diagnostics = EQLinearRenderDiagnostics()
-            let channels = min(sourceChannelCount, channelStartBuffer.count)
-            var sampleIndex = 0
-            for _ in 0..<availableFrames {
-                for channel in 0..<channels {
-                    let processed = Self.processLinearSampleWithDiagnosticsUnchecked(
-                        samples[sampleIndex + channel],
-                        channel: channel,
-                        states: stateBuffer,
-                        coefficients: coefficientBuffer,
-                        channelStarts: channelStartBuffer,
-                        channelFilterCounts: channelFilterCountBuffer,
-                        preampLinearGains: preampLinearGainBuffer
-                    )
-                    samples[sampleIndex + channel] = processed.sample
-                    if processed.encounteredNonFinite {
-                        diagnostics.nonFiniteSamples += 1
-                    }
-                }
-                sampleIndex += sourceChannelCount
-            }
-            return diagnostics
-        }
+        let nonFinite = processBiquads(
+            samples, frameCount: availableFrames, channelCount: sourceChannelCount, protectOutput: false)
+        return EQLinearRenderDiagnostics(nonFiniteSamples: nonFinite)
     }
 
     func writeFiltersOffReference(
@@ -550,7 +365,7 @@ public struct EQProcessor: ~Copyable, Sendable {
     ) -> UInt64 {
         var nonFiniteSamples: UInt64 = 0
         for channel in 0..<channelCount {
-            let gain = channel < preampLinearGains.count ? preampLinearGains[channel] : 1
+            let gain = channel < prepared.channels.count ? prepared.channels[channel].gain : 1
             var index = channel
             for _ in 0..<frameCount {
                 let value = samples[index] * gain
@@ -594,7 +409,7 @@ public struct EQProcessor: ~Copyable, Sendable {
             return (input, false)
         }
 
-        guard channel >= 0, channel < channelStarts.count else {
+        guard channel >= 0, channel < prepared.channels.count else {
             return (input, false)
         }
         if configuration.usesConvolution {
@@ -602,7 +417,7 @@ public struct EQProcessor: ~Copyable, Sendable {
                 return (0, true)
             }
             let processed = convolvers[channel].processSample(
-                input * preampLinearGains[channel]
+                input * prepared.channels[channel].gain
             )
             let protected = Self.saturate(processed.sample)
             return (
@@ -610,46 +425,71 @@ public struct EQProcessor: ~Copyable, Sendable {
                 processed.encounteredNonFinite || protected.saturated
             )
         }
-        return withRenderBuffers {
-            stateBuffer, coefficientBuffer, channelStartBuffer, channelFilterCountBuffer, preampLinearGainBuffer in
-            Self.processSampleWithDiagnosticsUnchecked(
-                input,
-                channel: channel,
-                states: stateBuffer,
-                coefficients: coefficientBuffer,
-                channelStarts: channelStartBuffer,
-                channelFilterCounts: channelFilterCountBuffer,
-                preampLinearGains: preampLinearGainBuffer
-            )
-        }
-    }
-
-    private mutating func withRenderBuffers<Result>(
-        _ body: (
-            UnsafeMutableBufferPointer<BiquadState>,
-            UnsafeBufferPointer<RenderBiquadCoefficients>,
-            UnsafeBufferPointer<Int>,
-            UnsafeBufferPointer<Int>,
-            UnsafeBufferPointer<Float>
-        ) -> Result
-    ) -> Result {
-        coefficients.withUnsafeBufferPointer { coefficientBuffer in
-            channelStarts.withUnsafeBufferPointer { channelStartBuffer in
-                channelFilterCounts.withUnsafeBufferPointer { channelFilterCountBuffer in
-                    preampLinearGains.withUnsafeBufferPointer { preampLinearGainBuffer in
-                        states.withUnsafeMutableBufferPointer { stateBuffer in
-                            body(
-                                stateBuffer,
-                                coefficientBuffer,
-                                channelStartBuffer,
-                                channelFilterCountBuffer,
-                                preampLinearGainBuffer
-                            )
-                        }
-                    }
+        var sample = input
+        let count = withUnsafeMutablePointer(to: &sample) { pointer in
+            prepared.coefficients.withUnsafeBufferPointer { coefficients in
+                states.withUnsafeMutableBufferPointer { states in
+                    Self.processBiquadChannel(
+                        UnsafeMutableBufferPointer(start: pointer, count: 1), frameCount: 1,
+                        offset: 0, stride: 1, channel: prepared.channels[channel],
+                        coefficients: coefficients, states: states, protectOutput: true)
                 }
             }
         }
+        return (sample, count != 0)
+    }
+
+    private mutating func processBiquads(
+        _ samples: UnsafeMutableBufferPointer<Float>, frameCount: Int, channelCount: Int, protectOutput: Bool
+    ) -> UInt64 {
+        let channels = min(channelCount, prepared.channels.count)
+        return prepared.coefficients.withUnsafeBufferPointer { coefficients in
+            states.withUnsafeMutableBufferPointer { states in
+                var count: UInt64 = 0
+                for channel in 0..<channels {
+                    count += Self.processBiquadChannel(
+                        samples, frameCount: frameCount, offset: channel, stride: channelCount,
+                        channel: prepared.channels[channel],
+                        coefficients: coefficients, states: states, protectOutput: protectOutput)
+                }
+                return count
+            }
+        }
+    }
+
+    private static func processBiquadChannel(
+        _ samples: UnsafeMutableBufferPointer<Float>, frameCount: Int, offset: Int, stride: Int,
+        channel: RenderChannel,
+        coefficients: UnsafeBufferPointer<RenderBiquadCoefficients>,
+        states: UnsafeMutableBufferPointer<BiquadState>,
+        protectOutput: Bool
+    ) -> UInt64 {
+        var count: UInt64 = 0
+        var index = offset
+        for _ in 0..<frameCount {
+            var value = samples[index] * channel.gain
+            if protectOutput {
+                for filter in channel.filters {
+                    value = states[filter].process(value, coefficients: coefficients[filter])
+                }
+                let protected = Self.saturate(value)
+                value = protected.sample
+                if protected.saturated { count += 1 }
+            } else {
+                var nonFinite = !value.isFinite
+                if nonFinite { value = 0 }
+                for filter in channel.filters {
+                    let result = states[filter].processWithDiagnostics(
+                        value, coefficients: coefficients[filter])
+                    value = result.sample
+                    nonFinite = nonFinite || result.encounteredNonFinite
+                }
+                if nonFinite { count += 1 }
+            }
+            samples[index] = value
+            index += stride
+        }
+        return count
     }
 
     private mutating func processConvolutionInterleavedLinearly(
@@ -658,7 +498,7 @@ public struct EQProcessor: ~Copyable, Sendable {
         channelCount: Int
     ) -> EQLinearRenderDiagnostics {
         var diagnostics = EQLinearRenderDiagnostics()
-        let channels = min(channelCount, preampLinearGains.count)
+        let channels = min(channelCount, prepared.channels.count)
         for channel in 0..<channels {
             guard channel < convolvers.count else {
                 diagnostics.nonFiniteSamples += UInt64(frameCount)
@@ -674,114 +514,12 @@ public struct EQProcessor: ~Copyable, Sendable {
                 frameCount: frameCount,
                 channel: channel,
                 channelCount: channelCount,
-                preampLinearGain: preampLinearGains[channel]
+                preampLinearGain: prepared.channels[channel].gain
             )
             diagnostics.nonFiniteSamples &+= channelDiagnostics.nonFiniteSamples
             diagnostics.workTiming.merge(channelDiagnostics.workTiming)
         }
         return diagnostics
-    }
-
-    private static func processStereoInterleaved(
-        _ samples: UnsafeMutableBufferPointer<Float>,
-        frameCount: Int,
-        states: UnsafeMutableBufferPointer<BiquadState>,
-        coefficients: UnsafeBufferPointer<RenderBiquadCoefficients>,
-        channelStarts: UnsafeBufferPointer<Int>,
-        channelFilterCounts: UnsafeBufferPointer<Int>,
-        preampLinearGains: UnsafeBufferPointer<Float>
-    ) -> UInt64 {
-        var saturatedSamples: UInt64 = 0
-        var sampleIndex = 0
-        for _ in 0..<frameCount {
-            let left = processSampleWithDiagnosticsUnchecked(
-                samples[sampleIndex],
-                channel: 0,
-                states: states,
-                coefficients: coefficients,
-                channelStarts: channelStarts,
-                channelFilterCounts: channelFilterCounts,
-                preampLinearGains: preampLinearGains
-            )
-            samples[sampleIndex] = left.sample
-            if left.saturated {
-                saturatedSamples += 1
-            }
-
-            let right = processSampleWithDiagnosticsUnchecked(
-                samples[sampleIndex + 1],
-                channel: 1,
-                states: states,
-                coefficients: coefficients,
-                channelStarts: channelStarts,
-                channelFilterCounts: channelFilterCounts,
-                preampLinearGains: preampLinearGains
-            )
-            samples[sampleIndex + 1] = right.sample
-            if right.saturated {
-                saturatedSamples += 1
-            }
-
-            sampleIndex += 2
-        }
-        return saturatedSamples
-    }
-
-    private static func processSampleWithDiagnosticsUnchecked(
-        _ input: Float,
-        channel: Int,
-        states: UnsafeMutableBufferPointer<BiquadState>,
-        coefficients: UnsafeBufferPointer<RenderBiquadCoefficients>,
-        channelStarts: UnsafeBufferPointer<Int>,
-        channelFilterCounts: UnsafeBufferPointer<Int>,
-        preampLinearGains: UnsafeBufferPointer<Float>
-    ) -> (sample: Float, saturated: Bool) {
-        guard channel >= 0, channel < channelStarts.count else {
-            return (input, false)
-        }
-        let start = channelStarts[channel]
-        let count = channelFilterCounts[channel]
-        var value = input * preampLinearGains[channel]
-
-        for filterOffset in 0..<count {
-            let index = start + filterOffset
-            value = states[index].process(value, coefficients: coefficients[index])
-        }
-
-        return Self.saturate(value)
-    }
-
-    private static func processLinearSampleWithDiagnosticsUnchecked(
-        _ input: Float,
-        channel: Int,
-        states: UnsafeMutableBufferPointer<BiquadState>,
-        coefficients: UnsafeBufferPointer<RenderBiquadCoefficients>,
-        channelStarts: UnsafeBufferPointer<Int>,
-        channelFilterCounts: UnsafeBufferPointer<Int>,
-        preampLinearGains: UnsafeBufferPointer<Float>
-    ) -> (sample: Float, encounteredNonFinite: Bool) {
-        guard channel >= 0, channel < channelStarts.count else {
-            return (input.isFinite ? input : 0, !input.isFinite)
-        }
-        let start = channelStarts[channel]
-        let count = channelFilterCounts[channel]
-        var value = input * preampLinearGains[channel]
-        var encounteredNonFinite = !value.isFinite
-        if encounteredNonFinite {
-            value = 0
-        }
-
-        for filterOffset in 0..<count {
-            let index = start + filterOffset
-            let processed = states[index].processWithDiagnostics(
-                value,
-                coefficients: coefficients[index]
-            )
-            value = processed.sample
-            encounteredNonFinite = encounteredNonFinite || processed.encounteredNonFinite
-        }
-
-        return (value, encounteredNonFinite)
     }
 
     private static func sanitizeBypassSamples(
@@ -796,52 +534,20 @@ public struct EQProcessor: ~Copyable, Sendable {
         return diagnostics
     }
 
-    private static func saturate(_ value: Float) -> (sample: Float, saturated: Bool) {
+    @inlinable
+    package static func saturate(_ value: Float) -> (sample: Float, saturated: Bool) {
         guard value.isFinite else {
             return (0, true)
         }
-
         let threshold: Float = 0.98
-        if value > threshold {
-            return (
-                threshold + (1 - threshold) * tanh((value - threshold) / (1 - threshold)),
-                true
-            )
+        let magnitude = abs(value)
+        guard magnitude > threshold else {
+            return (value, false)
         }
-        if value < -threshold {
-            return (
-                -threshold + (1 - threshold) * tanh((value + threshold) / (1 - threshold)),
-                true
-            )
-        }
-        return (value, false)
+        let limited = threshold + (1 - threshold) * tanh((magnitude - threshold) / (1 - threshold))
+        return (value < 0 ? -limited : limited, true)
     }
 
-    static func makeRenderLayout(configuration: EQConfiguration) -> (
-        coefficients: [RenderBiquadCoefficients],
-        channelStarts: [Int],
-        channelFilterCounts: [Int],
-        preampLinearGains: [Float]
-    ) {
-        var coefficients: [RenderBiquadCoefficients] = []
-        var channelStarts: [Int] = []
-        var channelFilterCounts: [Int] = []
-        var preampLinearGains: [Float] = []
-
-        for channelConfiguration in configuration.channelConfigurations {
-            channelStarts.append(coefficients.count)
-            channelFilterCounts.append(channelConfiguration.coefficients.count)
-            preampLinearGains.append(channelConfiguration.preampLinearGain)
-            coefficients.append(contentsOf: channelConfiguration.coefficients.map(RenderBiquadCoefficients.init))
-        }
-
-        return (
-            coefficients: coefficients,
-            channelStarts: channelStarts,
-            channelFilterCounts: channelFilterCounts,
-            preampLinearGains: preampLinearGains
-        )
-    }
 }
 
 // Each slot owns one noncopyable convolver. Construction and destruction belong to the control

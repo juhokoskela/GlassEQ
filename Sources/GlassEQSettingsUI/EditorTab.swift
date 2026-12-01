@@ -1,35 +1,11 @@
-@_spi(GlassEQSettingsUI) import GlassEQCore
+import GlassEQCore
 import SwiftUI
 
-enum EQEditChannel: String, CaseIterable, Identifiable {
-    case left
-    case right
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .left:
-            localized("Left")
-        case .right:
-            localized("Right")
-        }
-    }
+enum EQEditChannel {
+    case left, right
 }
 
-// Which stored channel the editor is operating on. Linked profiles keep one set of settings;
-// stereo profiles keep a left and a right set.
-enum EQProfileChannel: Hashable {
-    case linked
-    case left
-    case right
-}
-
-struct EQChannelSettings: Equatable {
-    var preampDB: Double
-    var filters: [EQFilter]
-    var convolution: EQConvolutionSource?
-
+extension EQChannelSettings {
     var magnitudePoints: [EQMagnitudePoint] {
         get {
             guard case .magnitudeCurve(let curve) = convolution else {
@@ -50,56 +26,15 @@ struct EQChannelSettings: Equatable {
 }
 
 extension EQProfile {
-    subscript(channel channel: EQProfileChannel) -> EQChannelSettings {
-        get {
-            switch channel {
-            case .linked:
-                EQChannelSettings(preampDB: preampDB, filters: filters, convolution: convolution)
-            case .left:
-                EQChannelSettings(preampDB: leftPreampDB, filters: leftFilters, convolution: leftConvolution)
-            case .right:
-                EQChannelSettings(preampDB: rightPreampDB, filters: rightFilters, convolution: rightConvolution)
-            }
-        }
-        set {
-            switch channel {
-            case .linked:
-                preampDB = newValue.preampDB
-                filters = newValue.filters
-                convolution = newValue.convolution
-            case .left:
-                leftPreampDB = newValue.preampDB
-                leftFilters = newValue.filters
-                leftConvolution = newValue.convolution
-            case .right:
-                rightPreampDB = newValue.preampDB
-                rightFilters = newValue.filters
-                rightConvolution = newValue.convolution
-            }
-        }
-    }
-
-    var activePreampDB: Double {
-        switch channelMode {
-        case .linked:
-            preampDB
-        case .stereo:
-            max(leftPreampDB, rightPreampDB)
-        }
-    }
-
     // The attenuation needed to reach the recommended preamp, or nil when applying it would push
     // a channel past the persistable preamp range.
     func headroomAttenuation(toReach recommendedPreampDB: Double) -> Double? {
         let attenuation = max(activePreampDB - recommendedPreampDB, 0)
-        let adjustedPreamps =
-            switch channelMode {
-            case .linked:
-                [preampDB - attenuation]
-            case .stereo:
-                [leftPreampDB - attenuation, rightPreampDB - attenuation]
-            }
-        guard adjustedPreamps.allSatisfy(ProfilePersistence.preampRange.contains) else {
+        guard
+            activeChannels.allSatisfy({
+                ProfilePersistence.preampRange.contains(self[channel: $0].preampDB - attenuation)
+            })
+        else {
             return nil
         }
         return attenuation
@@ -107,12 +42,7 @@ extension EQProfile {
 
     // True when the active profile settings would leave audio unchanged.
     var isNeutral: Bool {
-        switch channelMode {
-        case .linked:
-            channelIsNeutral(.linked)
-        case .stereo:
-            channelIsNeutral(.left) && channelIsNeutral(.right)
-        }
+        activeChannels.allSatisfy(channelIsNeutral)
     }
 
     private func channelIsNeutral(_ channel: EQProfileChannel) -> Bool {
@@ -123,15 +53,7 @@ extension EQProfile {
         switch mode {
         case .parametric, .graphic10, .graphic31:
             return settings.filters.allSatisfy { filter in
-                guard filter.isEnabled else {
-                    return true
-                }
-                switch filter.kind {
-                case .peak, .lowShelf, .highShelf:
-                    return filter.gainDB == 0
-                case .highPass, .lowPass:
-                    return false
-                }
+                !filter.isEnabled || (filter.kind.usesGain && filter.gainDB == 0)
             }
         case .convolution:
             switch settings.convolution {
@@ -153,17 +75,10 @@ extension EQProfile {
         var converted = self
         switch mode {
         case .linked:
-            let useRight = editedChannel == .right
-            converted.filters = useRight ? rightFilters : leftFilters
-            converted.preampDB = useRight ? rightPreampDB : leftPreampDB
-            converted.convolution = useRight ? rightConvolution : leftConvolution
+            converted[channel: .linked] = self[channel: editedChannel == .right ? .right : .left]
         case .stereo:
-            converted.leftFilters = filters
-            converted.rightFilters = filters
-            converted.leftPreampDB = preampDB
-            converted.rightPreampDB = preampDB
-            converted.leftConvolution = convolution
-            converted.rightConvolution = convolution
+            converted[channel: .left] = self[channel: .linked]
+            converted[channel: .right] = self[channel: .linked]
         }
         converted.channelMode = mode
         return converted
@@ -178,12 +93,8 @@ func profileApplyingRecommendedHeadroom(
         return nil
     }
     var adjusted = profile
-    switch adjusted.channelMode {
-    case .linked:
-        adjusted.preampDB -= attenuation
-    case .stereo:
-        adjusted.leftPreampDB -= attenuation
-        adjusted.rightPreampDB -= attenuation
+    for channel in profile.activeChannels {
+        adjusted[channel: channel].preampDB -= attenuation
     }
     return adjusted
 }
@@ -312,28 +223,13 @@ struct EditorTab: View {
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             Picker(localized("Edit"), selection: $controller.editChannel) {
-                ForEach(EQEditChannel.allCases) { channel in
-                    Text(channel.title).tag(channel)
-                }
+                Text(localized("Left")).tag(EQEditChannel.left)
+                Text(localized("Right")).tag(EQEditChannel.right)
             }
             .labelsHidden()
             .pickerStyle(.segmented)
             .fixedSize()
             .accessibilityHint(Text(localized("Chooses which stereo channel is being edited")))
-        }
-    }
-}
-
-private struct EditorHeadroomRow: View {
-    @Bindable var controller: SettingsController
-
-    var body: some View {
-        if let preamp = controller.analysisCache.analysis(
-            for: controller.draftProfile, sampleRate: controller.analysisSampleRate
-        )?.recommendedPreampDB {
-            HeadroomRow(profile: $controller.draftProfile, recommendedPreampDB: preamp)
-        } else {
-            PendingHeadroomRow()
         }
     }
 }
@@ -401,11 +297,27 @@ private struct EditorResponseSection: View {
     }
 }
 
-struct HeadroomRow: View {
-    @Binding var profile: EQProfile
-    var recommendedPreampDB: Double
+private struct EditorHeadroomRow: View {
+    let controller: SettingsController
 
     var body: some View {
+        let profile = controller.draftProfile
+        if let preamp = controller.analysisCache.analysis(
+            for: profile, sampleRate: controller.analysisSampleRate
+        )?.recommendedPreampDB {
+            recommendation(for: profile, recommendedPreampDB: preamp)
+        } else {
+            LabeledContent(localized("Headroom")) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(localized("Analyzing…"))
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func recommendation(for profile: EQProfile, recommendedPreampDB: Double) -> some View {
         let needsHeadroom = recommendedPreampDB < profile.activePreampDB - 0.1
         let attenuation = profile.headroomAttenuation(toReach: recommendedPreampDB)
         let status =
@@ -415,12 +327,12 @@ struct HeadroomRow: View {
                 localized("Required headroom exceeds the profile limit")
             } else if profile.channelMode == .stereo, let attenuation {
                 localized(
-                    "Reduce both channels by \(localizedDecimal(attenuation, minimumFractionDigits: 1, maximumFractionDigits: 1)) dB"
+                    "Reduce both channels by \(localizedDecimal(attenuation, fractionDigits: 1)) dB"
                 )
             } else {
                 localized("Recommend \(localizedDecibels(recommendedPreampDB))")
             }
-        LabeledContent(localized("Headroom")) {
+        return LabeledContent(localized("Headroom")) {
             Text(status)
                 .monospacedDigit()
                 .foregroundStyle(needsHeadroom ? Color.orange : Color.secondary)
@@ -428,25 +340,13 @@ struct HeadroomRow: View {
             if needsHeadroom, attenuation != nil {
                 Button(localized("Use Recommended")) {
                     if let adjusted = profileApplyingRecommendedHeadroom(
-                        profile, recommendedPreampDB: recommendedPreampDB)
+                        controller.draftProfile, recommendedPreampDB: recommendedPreampDB)
                     {
-                        profile = adjusted
+                        controller.draftProfile = adjusted
                     }
                 }
                 .accessibilityHint(Text(localized("Applies the recommended preamp to avoid clipping")))
             }
         }
-    }
-}
-
-struct PendingHeadroomRow: View {
-    var body: some View {
-        LabeledContent(localized("Headroom")) {
-            ProgressView()
-                .controlSize(.small)
-            Text(localized("Analyzing…"))
-                .foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
     }
 }

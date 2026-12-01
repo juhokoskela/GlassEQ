@@ -4,33 +4,12 @@ import AppKit
 import Foundation
 
 let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-let resourcesURL =
-    root
-    .appendingPathComponent("Sources", isDirectory: true)
-    .appendingPathComponent("GlassEQApp", isDirectory: true)
-    .appendingPathComponent("Resources", isDirectory: true)
-let iconsetURL =
-    root
-    .appendingPathComponent(".build", isDirectory: true)
-    .appendingPathComponent("icon-generation", isDirectory: true)
-    .appendingPathComponent("GlassEQ.iconset", isDirectory: true)
+let resourcesURL = root.appending(path: "Sources/GlassEQApp/Resources", directoryHint: .isDirectory)
+let iconsetURL = root.appending(path: ".build/icon-generation/GlassEQ.iconset", directoryHint: .isDirectory)
 let icnsURL = resourcesURL.appendingPathComponent("GlassEQ.icns")
 
 try FileManager.default.createDirectory(at: iconsetURL, withIntermediateDirectories: true)
 try FileManager.default.createDirectory(at: resourcesURL, withIntermediateDirectories: true)
-
-let sizes: [(name: String, pixels: Int)] = [
-    ("icon_16x16.png", 16),
-    ("icon_16x16@2x.png", 32),
-    ("icon_32x32.png", 32),
-    ("icon_32x32@2x.png", 64),
-    ("icon_128x128.png", 128),
-    ("icon_128x128@2x.png", 256),
-    ("icon_256x256.png", 256),
-    ("icon_256x256@2x.png", 512),
-    ("icon_512x512.png", 512),
-    ("icon_512x512@2x.png", 1024),
-]
 
 func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1) -> NSColor {
     NSColor(calibratedRed: red / 255, green: green / 255, blue: blue / 255, alpha: alpha)
@@ -65,6 +44,10 @@ func drawShadowedFill(_ path: NSBezierPath, fillColor: NSColor, offset: NSSize, 
     NSGraphicsContext.restoreGraphicsState()
 }
 
+func roundedRect(_ rect: NSRect, radius: CGFloat) -> NSBezierPath {
+    NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+}
+
 func drawIcon(size: Int) -> NSImage {
     let canvas = CGFloat(size)
     let image = NSImage(size: NSSize(width: canvas, height: canvas))
@@ -77,11 +60,7 @@ func drawIcon(size: Int) -> NSImage {
     rect.fill()
 
     let iconRect = rect.insetBy(dx: canvas * 0.035, dy: canvas * 0.035)
-    let icon = NSBezierPath(
-        roundedRect: iconRect,
-        xRadius: canvas * 0.215,
-        yRadius: canvas * 0.215
-    )
+    let icon = roundedRect(iconRect, radius: canvas * 0.215)
 
     drawShadowedFill(
         icon,
@@ -104,11 +83,7 @@ func drawIcon(size: Int) -> NSImage {
     stroke(icon, color(255, 255, 255, 0.44), lineWidth: max(1, canvas * 0.008))
 
     let panelRect = rect.insetBy(dx: canvas * 0.130, dy: canvas * 0.125)
-    let panel = NSBezierPath(
-        roundedRect: panelRect,
-        xRadius: canvas * 0.135,
-        yRadius: canvas * 0.135
-    )
+    let panel = roundedRect(panelRect, radius: canvas * 0.135)
 
     drawShadowedFill(
         panel,
@@ -143,7 +118,7 @@ func drawIcon(size: Int) -> NSImage {
             width: trackWidth,
             height: inner.height
         )
-        let track = NSBezierPath(roundedRect: trackRect, xRadius: trackWidth / 2, yRadius: trackWidth / 2)
+        let track = roundedRect(trackRect, radius: trackWidth / 2)
         fill(track, color(255, 255, 255, 0.25))
 
         let knobY = inner.minY + inner.height * levels[index]
@@ -153,7 +128,7 @@ func drawIcon(size: Int) -> NSImage {
             width: trackWidth,
             height: max(trackWidth, knobY - inner.minY)
         )
-        let active = NSBezierPath(roundedRect: activeRect, xRadius: trackWidth / 2, yRadius: trackWidth / 2)
+        let active = roundedRect(activeRect, radius: trackWidth / 2)
         drawGradient(
             NSGradient(colors: [color(214, 219, 225, 0.78), color(255, 255, 255, 0.64)])!,
             in: active,
@@ -202,8 +177,10 @@ func writePNG(_ image: NSImage, to url: URL) throws {
     try data.write(to: url, options: .atomic)
 }
 
-for entry in sizes {
-    try writePNG(drawIcon(size: entry.pixels), to: iconsetURL.appendingPathComponent(entry.name))
+for size in [16, 32, 128, 256, 512] {
+    let name = "icon_\(size)x\(size)"
+    try writePNG(drawIcon(size: size), to: iconsetURL.appending(path: name + ".png"))
+    try writePNG(drawIcon(size: size * 2), to: iconsetURL.appending(path: name + "@2x.png"))
 }
 
 let process = Process()

@@ -27,33 +27,24 @@ struct ProgrammeLoudnessGains: Equatable, Sendable {
 }
 
 struct RealtimeProgrammeLoudnessMatcher: Sendable {
-    private static let windowSegmentCount = 30
     private static let gatingBlockSegmentCount = 4
     private static let minimumGatedBlockCount = 4
-    private static let absoluteGateEnergy = pow(10, (-70.0 + 0.691) / 10)
     private static let maximumAttenuationDB = -60.0
 
+    // Precomputed off the audio thread so the first gate never triggers lazy static initialization.
+    private let absoluteGateEnergy: Double
     private var equalizedWeighting: [KWeightingChannel]
     private var referenceWeighting: [KWeightingChannel]
-    private var equalizedSegmentEnergy = Array(
-        repeating: 0.0,
-        count: Self.windowSegmentCount
-    )
-    private var referenceSegmentEnergy = Array(
-        repeating: 0.0,
-        count: Self.windowSegmentCount
-    )
+    // Each vector holds equalized and reference values for the same programme window.
+    private var segmentEnergy = InlineArray<30, SIMD2<Double>>(repeating: .zero)
     private let segmentFrameCount: Int
     private let gainSmoothingCoefficient: Double
     private var segmentFrames = 0
-    private var equalizedEnergyAccumulator = 0.0
-    private var referenceEnergyAccumulator = 0.0
+    private var energyAccumulator = SIMD2<Double>.zero
     private var segmentWriteIndex = 0
     private var storedSegmentCount = 0
-    private var targetEqualizedGain = 1.0
-    private var targetReferenceGain = 1.0
-    private var currentEqualizedGain = 1.0
-    private var currentReferenceGain = 1.0
+    private var targetGains = SIMD2<Double>(repeating: 1)
+    private var currentGains = SIMD2<Double>(repeating: 1)
     private(set) var isReady = false
 
     init(
@@ -61,6 +52,7 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
         channelCount: Int,
         gainSmoothingSeconds: Double = 0.5
     ) {
+        self.absoluteGateEnergy = pow(10, (-70.0 + 0.691) / 10)
         let validSampleRate =
             sampleRate.isFinite && sampleRate > 0
             ? sampleRate
@@ -85,19 +77,12 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
             equalizedWeighting[index].reset()
             referenceWeighting[index].reset()
         }
-        for index in equalizedSegmentEnergy.indices {
-            equalizedSegmentEnergy[index] = 0
-            referenceSegmentEnergy[index] = 0
-        }
         segmentFrames = 0
-        equalizedEnergyAccumulator = 0
-        referenceEnergyAccumulator = 0
+        energyAccumulator = .zero
         segmentWriteIndex = 0
         storedSegmentCount = 0
-        targetEqualizedGain = 1
-        targetReferenceGain = 1
-        currentEqualizedGain = 1
-        currentReferenceGain = 1
+        targetGains = .init(repeating: 1)
+        currentGains = targetGains
         isReady = false
     }
 
@@ -111,51 +96,35 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
             max(equalized.count - sampleOffset, 0),
             max(reference.count - sampleOffset, 0)
         )
-        let weightingChannels = min(
-            equalizedWeighting.count,
-            referenceWeighting.count
-        )
-        let channels = min(
-            max(channelCount, 1),
-            min(weightingChannels, availableSamples)
-        )
-        if channels > 0 {
-            for channel in 0..<channels {
-                let equalizedSample = equalizedWeighting[channel].process(
-                    equalized[sampleOffset + channel]
-                )
-                let referenceSample = referenceWeighting[channel].process(
-                    reference[sampleOffset + channel]
-                )
-                equalizedEnergyAccumulator += Double(equalizedSample * equalizedSample)
-                referenceEnergyAccumulator += Double(referenceSample * referenceSample)
-            }
+        let channels = min(max(channelCount, 1), equalizedWeighting.count, availableSamples)
+        for channel in 0..<channels {
+            let wet = equalizedWeighting[channel].process(equalized[sampleOffset + channel])
+            let dry = referenceWeighting[channel].process(reference[sampleOffset + channel])
+            energyAccumulator += SIMD2(Double(wet * wet), Double(dry * dry))
         }
 
         segmentFrames += 1
         if segmentFrames >= segmentFrameCount {
             finishSegment()
         }
-        advanceSmoothedGains()
+        currentGains += (targetGains - currentGains) * gainSmoothingCoefficient
         return gains
     }
 
     var gains: ProgrammeLoudnessGains {
         ProgrammeLoudnessGains(
-            equalized: Float(currentEqualizedGain),
-            reference: Float(currentReferenceGain)
+            equalized: Float(currentGains.x),
+            reference: Float(currentGains.y)
         )
     }
 
     private mutating func finishSegment() {
         let divisor = Double(max(segmentFrames, 1))
-        equalizedSegmentEnergy[segmentWriteIndex] = equalizedEnergyAccumulator / divisor
-        referenceSegmentEnergy[segmentWriteIndex] = referenceEnergyAccumulator / divisor
-        segmentWriteIndex = (segmentWriteIndex + 1) % Self.windowSegmentCount
-        storedSegmentCount = min(storedSegmentCount + 1, Self.windowSegmentCount)
+        segmentEnergy[segmentWriteIndex] = energyAccumulator / divisor
+        segmentWriteIndex = (segmentWriteIndex + 1) % segmentEnergy.count
+        storedSegmentCount = min(storedSegmentCount + 1, segmentEnergy.count)
         segmentFrames = 0
-        equalizedEnergyAccumulator = 0
-        referenceEnergyAccumulator = 0
+        energyAccumulator = .zero
         updateTargetGains()
     }
 
@@ -164,14 +133,18 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
             return
         }
 
+        // Borrow inline storage once as a span so the gate scan does not copy the 480-byte buffer.
+        let segments = segmentEnergy.span
+        let oldest = (segmentWriteIndex - storedSegmentCount + segments.count) % segments.count
+
         // Gate both branches with the same programme windows. Independent gates could compare
         // different passages and turn the matcher itself into an A/B bias.
         var absoluteGatedJointEnergy = 0.0
         var absoluteGatedBlockCount = 0
         for blockEnd in (Self.gatingBlockSegmentCount - 1)..<storedSegmentCount {
-            let block = blockEnergy(endingAt: blockEnd)
-            let jointEnergy = max(block.equalized, block.reference)
-            if jointEnergy >= Self.absoluteGateEnergy {
+            let block = Self.blockEnergy(endingAt: blockEnd, in: segments, oldest: oldest)
+            let jointEnergy = max(block.x, block.y)
+            if jointEnergy >= absoluteGateEnergy {
                 absoluteGatedJointEnergy += jointEnergy
                 absoluteGatedBlockCount += 1
             }
@@ -184,74 +157,46 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
             absoluteGatedJointEnergy
             / Double(absoluteGatedBlockCount)
             * 0.1
-        let gate = max(Self.absoluteGateEnergy, relativeGate)
-        var equalizedEnergy = 0.0
-        var referenceEnergy = 0.0
+        let gate = max(absoluteGateEnergy, relativeGate)
+        var gatedEnergy = SIMD2<Double>.zero
         var gatedBlockCount = 0
         for blockEnd in (Self.gatingBlockSegmentCount - 1)..<storedSegmentCount {
-            let block = blockEnergy(endingAt: blockEnd)
-            guard max(block.equalized, block.reference) >= gate else {
+            let block = Self.blockEnergy(endingAt: blockEnd, in: segments, oldest: oldest)
+            guard max(block.x, block.y) >= gate else {
                 continue
             }
-            equalizedEnergy += block.equalized
-            referenceEnergy += block.reference
+            gatedEnergy += block
             gatedBlockCount += 1
         }
         guard gatedBlockCount >= Self.minimumGatedBlockCount,
-            equalizedEnergy.isFinite,
-            referenceEnergy.isFinite,
-            equalizedEnergy > 0,
-            referenceEnergy > 0
+            gatedEnergy.x.isFinite, gatedEnergy.y.isFinite,
+            gatedEnergy.x > 0, gatedEnergy.y > 0
         else {
             return
         }
 
         isReady = true
-        let differenceDB = 10 * log10(equalizedEnergy / referenceEnergy)
+        let differenceDB = 10 * log10(gatedEnergy.x / gatedEnergy.y)
         // Never boost the quieter branch: matching by attenuation preserves the profile's
         // available headroom and cannot manufacture a new clipping path.
-        if differenceDB > 0 {
-            targetEqualizedGain = pow(
-                10,
-                max(-differenceDB, Self.maximumAttenuationDB) / 20
-            )
-            targetReferenceGain = 1
-        } else {
-            targetEqualizedGain = 1
-            targetReferenceGain = pow(
-                10,
-                max(differenceDB, Self.maximumAttenuationDB) / 20
-            )
-        }
+        let attenuation = pow(10, max(-abs(differenceDB), Self.maximumAttenuationDB) / 20)
+        targetGains = differenceDB > 0 ? SIMD2(attenuation, 1) : SIMD2(1, attenuation)
     }
 
-    private func blockEnergy(endingAt orderedEndIndex: Int) -> (
-        equalized: Double,
-        reference: Double
-    ) {
-        var equalized = 0.0
-        var reference = 0.0
-        let first = orderedEndIndex - Self.gatingBlockSegmentCount + 1
+    private static func blockEnergy(
+        endingAt orderedEndIndex: Int,
+        in segments: Span<SIMD2<Double>>,
+        oldest: Int
+    ) -> SIMD2<Double> {
+        var sum = SIMD2<Double>.zero
+        let count = segments.count
+        let first = orderedEndIndex - gatingBlockSegmentCount + 1
         for orderedIndex in first...orderedEndIndex {
-            let storageIndex = segmentStorageIndex(forOrderedIndex: orderedIndex)
-            equalized += equalizedSegmentEnergy[storageIndex]
-            reference += referenceSegmentEnergy[storageIndex]
+            sum += segments[(oldest + orderedIndex) % count]
         }
-        let divisor = Double(Self.gatingBlockSegmentCount)
-        return (equalized / divisor, reference / divisor)
+        return sum / Double(gatingBlockSegmentCount)
     }
 
-    private func segmentStorageIndex(forOrderedIndex orderedIndex: Int) -> Int {
-        let oldest =
-            (segmentWriteIndex - storedSegmentCount + Self.windowSegmentCount)
-            % Self.windowSegmentCount
-        return (oldest + orderedIndex) % Self.windowSegmentCount
-    }
-
-    private mutating func advanceSmoothedGains() {
-        currentEqualizedGain += (targetEqualizedGain - currentEqualizedGain) * gainSmoothingCoefficient
-        currentReferenceGain += (targetReferenceGain - currentReferenceGain) * gainSmoothingCoefficient
-    }
 }
 
 private struct KWeightingChannel: Sendable {
@@ -283,17 +228,11 @@ private struct KWeightingBiquad: Sendable {
     }
 
     mutating func process(_ input: Float) -> Float {
-        guard input.isFinite else {
-            z1 = 0
-            z2 = 0
-            return 0
-        }
         let output = coefficients.b0 * input + z1
         let nextZ1 = coefficients.b1 * input - coefficients.a1 * output + z2
         let nextZ2 = coefficients.b2 * input - coefficients.a2 * output
         guard output.isFinite, nextZ1.isFinite, nextZ2.isFinite else {
-            z1 = 0
-            z2 = 0
+            reset()
             return 0
         }
         z1 = nextZ1

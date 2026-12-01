@@ -122,11 +122,10 @@ public enum ProfileLibraryBackupCodec {
     /// Reads at most the size limit plus one byte so an oversized file is rejected without being
     /// loaded whole.
     public static func read(from url: URL) throws -> ProfileLibraryBackup {
-        do {
-            return try decode(ProfilePersistence.readStoreData(from: url, maxBytes: ProfileLibraryBackup.maxBytes))
-        } catch let ProfileStoreValidationError.inputTooLarge(byteCount, maximum) {
-            throw ProfileLibraryBackupError.inputTooLarge(byteCount: byteCount, maximum: maximum)
+        let data = try Data(contentsOf: url, maximumBytes: ProfileLibraryBackup.maxBytes) {
+            ProfileLibraryBackupError.inputTooLarge(byteCount: $0, maximum: ProfileLibraryBackup.maxBytes)
         }
+        return try decode(data)
     }
 }
 
@@ -152,18 +151,6 @@ public enum ProfileLibraryMerge {
     public static let copiedProfileNameSuffix = " (imported)"
 
     public static func merge(current: ProfileStore, incoming: ProfileStore) throws -> (
-        store: ProfileStore, summary: ProfileLibraryMergeSummary
-    ) {
-        let planned = plan(current: current, incoming: incoming)
-        do {
-            try ProfilePersistence.validate(planned.store)
-        } catch let ProfileStoreValidationError.invalidProfileCount(count, allowed) where count > allowed.upperBound {
-            throw ProfileLibraryBackupError.tooManyProfiles(count: count, maximum: allowed.upperBound)
-        }
-        return (planned.store, planned.summary)
-    }
-
-    private static func plan(current: ProfileStore, incoming: ProfileStore) -> (
         store: ProfileStore, summary: ProfileLibraryMergeSummary
     ) {
         var store = current
@@ -199,12 +186,9 @@ public enum ProfileLibraryMerge {
 
         let mappedUIDs = Set(current.outputMappings.map(\.outputDeviceUID))
         for mapping in incoming.outputMappings {
-            guard !mappedUIDs.contains(mapping.outputDeviceUID) else {
-                summary.skippedMappings += 1
-                continue
-            }
             let profileID = remappedIDs[mapping.profileID] ?? mapping.profileID
-            guard store.profiles.contains(where: { $0.id == profileID }) else {
+            guard !mappedUIDs.contains(mapping.outputDeviceUID), store.profiles.contains(where: { $0.id == profileID })
+            else {
                 summary.skippedMappings += 1
                 continue
             }
@@ -217,6 +201,11 @@ public enum ProfileLibraryMerge {
         let added = (incoming.fixedBuffers ?? []).filter { !currentRoutes.contains($0.route) }
         if !added.isEmpty { store.fixedBuffers = (current.fixedBuffers ?? []) + added }
         summary.addedBufferPreferences = added.count
+        do {
+            try ProfilePersistence.validate(store)
+        } catch let ProfileStoreValidationError.invalidProfileCount(count, allowed) where count > allowed.upperBound {
+            throw ProfileLibraryBackupError.tooManyProfiles(count: count, maximum: allowed.upperBound)
+        }
         return (store, summary)
     }
 

@@ -36,14 +36,16 @@ struct ProfileLibraryBackupCodecTests {
         #expect(second.summary.unchangedProfiles == incoming.profiles.count)
     }
 
-    @Test
-    func emptyLibraryIsRefusedInsteadOfBecomingDefaults() throws {
-        let backup = ProfileLibraryBackup(
-            createdAt: createdAt, appVersion: nil, profileStore: ProfileStore(profiles: []))
+    private func rawBackupData(for store: ProfileStore) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(ProfileLibraryBackup(createdAt: createdAt, appVersion: nil, profileStore: store))
+    }
+
+    @Test
+    func emptyLibraryIsRefusedInsteadOfBecomingDefaults() throws {
         #expect(throws: ProfileLibraryBackupError.self) {
-            try ProfileLibraryBackupCodec.decode(encoder.encode(backup))
+            try ProfileLibraryBackupCodec.decode(rawBackupData(for: ProfileStore(profiles: [])))
         }
     }
 
@@ -115,10 +117,7 @@ struct ProfileLibraryBackupCodecTests {
             schemaVersion: ProfileStore.currentSchemaVersion + 1,
             profiles: library.profiles, outputMappings: library.outputMappings,
             fallbackProfileID: library.fallbackProfileID)
-        let backup = ProfileLibraryBackup(createdAt: createdAt, appVersion: nil, profileStore: futureStore)
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(backup)
+        let data = try rawBackupData(for: futureStore)
         #expect(
             throws: ProfileLibraryBackupError.unsupportedStoreSchema(
                 version: ProfileStore.currentSchemaVersion + 1, maximum: ProfileStore.currentSchemaVersion)
@@ -131,10 +130,7 @@ struct ProfileLibraryBackupCodecTests {
     func rejectsDuplicateProfileIdentifiersAndOversizedPreferences() throws {
         var duplicated = makeLibrary()
         duplicated.profiles.append(duplicated.profiles[0])
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(
-            ProfileLibraryBackup(createdAt: createdAt, appVersion: nil, profileStore: duplicated))
+        let data = try rawBackupData(for: duplicated)
 
         #expect {
             try ProfileLibraryBackupCodec.decode(data)
@@ -161,9 +157,7 @@ struct ProfileLibraryBackupCodecTests {
         var store = makeLibrary()
         store.outputMappings.append(OutputDeviceProfileMapping(outputDeviceUID: "gone", profileID: UUID()))
         store.fallbackProfileID = UUID()
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(ProfileLibraryBackup(createdAt: createdAt, appVersion: nil, profileStore: store))
+        let data = try rawBackupData(for: store)
 
         let decoded = try ProfileLibraryBackupCodec.decode(data)
 

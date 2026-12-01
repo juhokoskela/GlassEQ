@@ -46,14 +46,7 @@ final class LaunchAtLoginModel {
 
     var isEnabled: Bool {
         get {
-            switch status {
-            case .enabled, .requiresApproval:
-                true
-            case .notRegistered, .notFound:
-                false
-            @unknown default:
-                false
-            }
+            status == .enabled || status == .requiresApproval
         }
         set {
             guard newValue != isEnabled else {
@@ -173,18 +166,41 @@ struct OnboardingView: View {
             .frame(height: Self.stepHeight, alignment: .top)
             .clipped()
 
-            OnboardingFooter(
-                step: step,
-                steps: steps,
-                canSkipLicense: model.onboardingLicenseState?.isSettled == false,
-                canSkipAudioCapture: model.onboardingAudioCaptureState == .idle,
-                back: { move(to: step.previous(in: steps)) },
-                advance: { move(to: step.next(in: steps)) },
-                finish: { dismiss() }
-            )
+            footer
         }
         .frame(width: Self.width)
         .background(Color.macOSWindowBackground)
+    }
+
+    private var footer: some View {
+        VStack(spacing: 14) {
+            OnboardingStepIndicator(step: step, steps: steps)
+            HStack {
+                if step != .welcome {
+                    Button(localized("Back")) { move(to: step.previous(in: steps)) }
+                }
+                Spacer()
+                if canSkipStep {
+                    Button(localized("Skip for Now")) { move(to: step.next(in: steps)) }
+                } else {
+                    Button(step == .done ? localized("Finish") : localized("Continue")) {
+                        if step == .done { dismiss() } else { move(to: step.next(in: steps)) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .controlSize(.large)
+        }
+        .padding(20)
+    }
+
+    private var canSkipStep: Bool {
+        switch step {
+        case .license: model.onboardingLicenseState?.isSettled == false
+        case .audioCapture: model.onboardingAudioCaptureState == .idle
+        default: false
+        }
     }
 
     private func move(to next: OnboardingStep) {

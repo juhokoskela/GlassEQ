@@ -9,130 +9,10 @@ public enum AudioEngineState: Equatable, Sendable {
     case failed(String)
 }
 
-@_spi(GlassEQDiagnostics)
-public typealias AudioEngineDiagnosticTrace =
-    @Sendable (
-        _ hostTimeNanoseconds: UInt64?,
-        _ message: String
-    ) -> Void
-
-public struct AudioRenderTimingMetrics: Equatable, Sendable {
-    public var callbackStartLatenessObservations: UInt64
-    public var callbackStartLatenessP50Nanoseconds: UInt64
-    public var callbackStartLatenessP99Nanoseconds: UInt64
-    public var callbackStartLatenessP999Nanoseconds: UInt64
-    public var callbackStartLatenessP9999Nanoseconds: UInt64
-    public var maximumCallbackStartLatenessNanoseconds: UInt64
-    public var directHeadObservations: UInt64
-    public var directHeadP50Nanoseconds: UInt64
-    public var directHeadP99Nanoseconds: UInt64
-    public var directHeadP999Nanoseconds: UInt64
-    public var directHeadP9999Nanoseconds: UInt64
-    public var maximumDirectHeadNanoseconds: UInt64
-    public var tailWorkObservations: UInt64
-    public var tailWorkP50Nanoseconds: UInt64
-    public var tailWorkP99Nanoseconds: UInt64
-    public var tailWorkP999Nanoseconds: UInt64
-    public var tailWorkP9999Nanoseconds: UInt64
-    public var maximumTailWorkNanoseconds: UInt64
-    public var totalRenderObservations: UInt64
-    public var totalRenderP50Nanoseconds: UInt64
-    public var totalRenderP99Nanoseconds: UInt64
-    public var totalRenderP999Nanoseconds: UInt64
-    public var totalRenderP9999Nanoseconds: UInt64
-    public var maximumTotalRenderNanoseconds: UInt64
-    public var completionLatenessObservations: UInt64
-    public var completionLatenessP50Nanoseconds: UInt64
-    public var completionLatenessP99Nanoseconds: UInt64
-    public var completionLatenessP999Nanoseconds: UInt64
-    public var completionLatenessP9999Nanoseconds: UInt64
-    public var maximumCompletionLatenessNanoseconds: UInt64
-    public var tailCompletionObservations: UInt64
-    public var minimumTailCompletionSlackFrames: Int
-    public var tailDeadlineMisses: UInt64
-
-    public init(
-        callbackStartLatenessObservations: UInt64 = 0,
-        callbackStartLatenessP50Nanoseconds: UInt64 = 0,
-        callbackStartLatenessP99Nanoseconds: UInt64 = 0,
-        callbackStartLatenessP999Nanoseconds: UInt64 = 0,
-        callbackStartLatenessP9999Nanoseconds: UInt64 = 0,
-        maximumCallbackStartLatenessNanoseconds: UInt64 = 0,
-        directHeadObservations: UInt64 = 0,
-        directHeadP50Nanoseconds: UInt64 = 0,
-        directHeadP99Nanoseconds: UInt64 = 0,
-        directHeadP999Nanoseconds: UInt64 = 0,
-        directHeadP9999Nanoseconds: UInt64 = 0,
-        maximumDirectHeadNanoseconds: UInt64 = 0,
-        tailWorkObservations: UInt64 = 0,
-        tailWorkP50Nanoseconds: UInt64 = 0,
-        tailWorkP99Nanoseconds: UInt64 = 0,
-        tailWorkP999Nanoseconds: UInt64 = 0,
-        tailWorkP9999Nanoseconds: UInt64 = 0,
-        maximumTailWorkNanoseconds: UInt64 = 0,
-        totalRenderObservations: UInt64 = 0,
-        totalRenderP50Nanoseconds: UInt64 = 0,
-        totalRenderP99Nanoseconds: UInt64 = 0,
-        totalRenderP999Nanoseconds: UInt64 = 0,
-        totalRenderP9999Nanoseconds: UInt64 = 0,
-        maximumTotalRenderNanoseconds: UInt64 = 0,
-        completionLatenessObservations: UInt64 = 0,
-        completionLatenessP50Nanoseconds: UInt64 = 0,
-        completionLatenessP99Nanoseconds: UInt64 = 0,
-        completionLatenessP999Nanoseconds: UInt64 = 0,
-        completionLatenessP9999Nanoseconds: UInt64 = 0,
-        maximumCompletionLatenessNanoseconds: UInt64 = 0,
-        tailCompletionObservations: UInt64 = 0,
-        minimumTailCompletionSlackFrames: Int = 0,
-        tailDeadlineMisses: UInt64 = 0
-    ) {
-        self.callbackStartLatenessObservations = callbackStartLatenessObservations
-        self.callbackStartLatenessP50Nanoseconds = callbackStartLatenessP50Nanoseconds
-        self.callbackStartLatenessP99Nanoseconds = callbackStartLatenessP99Nanoseconds
-        self.callbackStartLatenessP999Nanoseconds = callbackStartLatenessP999Nanoseconds
-        self.callbackStartLatenessP9999Nanoseconds = callbackStartLatenessP9999Nanoseconds
-        self.maximumCallbackStartLatenessNanoseconds = maximumCallbackStartLatenessNanoseconds
-        self.directHeadObservations = directHeadObservations
-        self.directHeadP50Nanoseconds = directHeadP50Nanoseconds
-        self.directHeadP99Nanoseconds = directHeadP99Nanoseconds
-        self.directHeadP999Nanoseconds = directHeadP999Nanoseconds
-        self.directHeadP9999Nanoseconds = directHeadP9999Nanoseconds
-        self.maximumDirectHeadNanoseconds = maximumDirectHeadNanoseconds
-        self.tailWorkObservations = tailWorkObservations
-        self.tailWorkP50Nanoseconds = tailWorkP50Nanoseconds
-        self.tailWorkP99Nanoseconds = tailWorkP99Nanoseconds
-        self.tailWorkP999Nanoseconds = tailWorkP999Nanoseconds
-        self.tailWorkP9999Nanoseconds = tailWorkP9999Nanoseconds
-        self.maximumTailWorkNanoseconds = maximumTailWorkNanoseconds
-        self.totalRenderObservations = totalRenderObservations
-        self.totalRenderP50Nanoseconds = totalRenderP50Nanoseconds
-        self.totalRenderP99Nanoseconds = totalRenderP99Nanoseconds
-        self.totalRenderP999Nanoseconds = totalRenderP999Nanoseconds
-        self.totalRenderP9999Nanoseconds = totalRenderP9999Nanoseconds
-        self.maximumTotalRenderNanoseconds = maximumTotalRenderNanoseconds
-        self.completionLatenessObservations = completionLatenessObservations
-        self.completionLatenessP50Nanoseconds = completionLatenessP50Nanoseconds
-        self.completionLatenessP99Nanoseconds = completionLatenessP99Nanoseconds
-        self.completionLatenessP999Nanoseconds = completionLatenessP999Nanoseconds
-        self.completionLatenessP9999Nanoseconds = completionLatenessP9999Nanoseconds
-        self.maximumCompletionLatenessNanoseconds = maximumCompletionLatenessNanoseconds
-        self.tailCompletionObservations = tailCompletionObservations
-        self.minimumTailCompletionSlackFrames = minimumTailCompletionSlackFrames
-        self.tailDeadlineMisses = tailDeadlineMisses
-    }
-}
-
-public struct AudioCallbackSizeObservation: Equatable, Sendable {
-    public var frameCount: Int?
-    public var observations: UInt64
-
-    public init(frameCount: Int?, observations: UInt64) {
-        self.frameCount = frameCount
-        self.observations = observations
-    }
-}
-
+public typealias AudioRenderTimingMetrics = GlassEQCore.AudioRenderTimingMetrics
+public typealias AudioCallbackSizeObservation = GlassEQCore.AudioCallbackSizeObservation
 public typealias AggregateAudioRouteFingerprint = GlassEQCore.AggregateAudioRouteFingerprint
+public typealias AudioEngineMetrics = GlassEQCore.AudioEngineMetrics
 
 /// Identifies the latest published and completed DSP banks. The target returned by publication is
 /// stored in that exact prepared bank, so an older in-flight transition cannot satisfy its wait.
@@ -156,193 +36,6 @@ public struct DSPTransitionProgress: Equatable, Sendable {
 
     public func hasCompleted(_ target: Target) -> Bool {
         completed == target.id
-    }
-}
-
-public struct AudioEngineMetrics: Equatable, Sendable {
-    public var capturedFrames: UInt64
-    public var playedFrames: UInt64
-    public var playbackUnderrunEvents: UInt64
-    public var playbackUnderrunFrames: UInt64
-    public var droppedInputFrames: UInt64
-    public var saturatedSamples: UInt64
-    public var inputTimestampDiscontinuities: UInt64
-    public var outputTimestampDiscontinuities: UInt64
-    public var pairedTimestampDiscontinuities: UInt64
-    public var qualifyingPairedTimestampDiscontinuities: UInt64
-    public var lastInputTimestampJumpFrames: Double
-    public var lastOutputTimestampJumpFrames: Double
-    public var lastInputHostIntervalErrorNanoseconds: Int64
-    public var lastOutputHostIntervalErrorNanoseconds: Int64
-    public var timestampJumpIntervalObservations: UInt64
-    public var minimumTimestampJumpIntervalNanoseconds: UInt64
-    public var maximumTimestampJumpIntervalNanoseconds: UInt64
-    public var averageTimestampJumpIntervalNanoseconds: Double
-    public var maximumCaptureCallbackFrames: Int
-    public var maximumPlaybackCallbackFrames: Int
-    public var captureCallbackSizeObservations: [AudioCallbackSizeObservation]
-    public var playbackCallbackSizeObservations: [AudioCallbackSizeObservation]
-    public var renderDeadlineMisses: UInt64
-    public var callbackStartStarvations: UInt64
-    public var renderOverruns: UInt64
-    public var tapToOutputLatencyObservations: UInt64
-    public var minimumTapToOutputLatencyNanoseconds: UInt64
-    public var maximumTapToOutputLatencyNanoseconds: UInt64
-    public var averageTapToOutputLatencyNanoseconds: Double
-    public var callbackTimingObservations: UInt64
-    public var minimumInputAgeNanoseconds: UInt64
-    public var maximumInputAgeNanoseconds: UInt64
-    public var averageInputAgeNanoseconds: Double
-    public var minimumOutputLeadNanoseconds: UInt64
-    public var maximumOutputLeadNanoseconds: UInt64
-    public var averageOutputLeadNanoseconds: Double
-    public var renderTiming: AudioRenderTimingMetrics
-
-    public init(
-        capturedFrames: UInt64 = 0,
-        playedFrames: UInt64 = 0,
-        playbackUnderrunEvents: UInt64 = 0,
-        playbackUnderrunFrames: UInt64 = 0,
-        droppedInputFrames: UInt64 = 0,
-        saturatedSamples: UInt64 = 0,
-        inputTimestampDiscontinuities: UInt64 = 0,
-        outputTimestampDiscontinuities: UInt64 = 0,
-        pairedTimestampDiscontinuities: UInt64 = 0,
-        qualifyingPairedTimestampDiscontinuities: UInt64 = 0,
-        lastInputTimestampJumpFrames: Double = 0,
-        lastOutputTimestampJumpFrames: Double = 0,
-        lastInputHostIntervalErrorNanoseconds: Int64 = 0,
-        lastOutputHostIntervalErrorNanoseconds: Int64 = 0,
-        timestampJumpIntervalObservations: UInt64 = 0,
-        minimumTimestampJumpIntervalNanoseconds: UInt64 = 0,
-        maximumTimestampJumpIntervalNanoseconds: UInt64 = 0,
-        averageTimestampJumpIntervalNanoseconds: Double = 0,
-        maximumCaptureCallbackFrames: Int = 0,
-        maximumPlaybackCallbackFrames: Int = 0,
-        captureCallbackSizeObservations: [AudioCallbackSizeObservation] = [],
-        playbackCallbackSizeObservations: [AudioCallbackSizeObservation] = [],
-        renderDeadlineMisses: UInt64 = 0,
-        callbackStartStarvations: UInt64 = 0,
-        renderOverruns: UInt64 = 0,
-        tapToOutputLatencyObservations: UInt64 = 0,
-        minimumTapToOutputLatencyNanoseconds: UInt64 = 0,
-        maximumTapToOutputLatencyNanoseconds: UInt64 = 0,
-        averageTapToOutputLatencyNanoseconds: Double = 0,
-        callbackTimingObservations: UInt64 = 0,
-        minimumInputAgeNanoseconds: UInt64 = 0,
-        maximumInputAgeNanoseconds: UInt64 = 0,
-        averageInputAgeNanoseconds: Double = 0,
-        minimumOutputLeadNanoseconds: UInt64 = 0,
-        maximumOutputLeadNanoseconds: UInt64 = 0,
-        averageOutputLeadNanoseconds: Double = 0,
-        renderTiming: AudioRenderTimingMetrics = AudioRenderTimingMetrics()
-    ) {
-        self.capturedFrames = capturedFrames
-        self.playedFrames = playedFrames
-        self.playbackUnderrunEvents = playbackUnderrunEvents
-        self.playbackUnderrunFrames = playbackUnderrunFrames
-        self.droppedInputFrames = droppedInputFrames
-        self.saturatedSamples = saturatedSamples
-        self.inputTimestampDiscontinuities = inputTimestampDiscontinuities
-        self.outputTimestampDiscontinuities = outputTimestampDiscontinuities
-        self.pairedTimestampDiscontinuities = pairedTimestampDiscontinuities
-        self.qualifyingPairedTimestampDiscontinuities = qualifyingPairedTimestampDiscontinuities
-        self.lastInputTimestampJumpFrames = lastInputTimestampJumpFrames
-        self.lastOutputTimestampJumpFrames = lastOutputTimestampJumpFrames
-        self.lastInputHostIntervalErrorNanoseconds = lastInputHostIntervalErrorNanoseconds
-        self.lastOutputHostIntervalErrorNanoseconds = lastOutputHostIntervalErrorNanoseconds
-        self.timestampJumpIntervalObservations = timestampJumpIntervalObservations
-        self.minimumTimestampJumpIntervalNanoseconds = minimumTimestampJumpIntervalNanoseconds
-        self.maximumTimestampJumpIntervalNanoseconds = maximumTimestampJumpIntervalNanoseconds
-        self.averageTimestampJumpIntervalNanoseconds = averageTimestampJumpIntervalNanoseconds
-        self.maximumCaptureCallbackFrames = maximumCaptureCallbackFrames
-        self.maximumPlaybackCallbackFrames = maximumPlaybackCallbackFrames
-        self.captureCallbackSizeObservations = captureCallbackSizeObservations
-        self.playbackCallbackSizeObservations = playbackCallbackSizeObservations
-        self.renderDeadlineMisses = renderDeadlineMisses
-        self.callbackStartStarvations = callbackStartStarvations
-        self.renderOverruns = renderOverruns
-        self.tapToOutputLatencyObservations = tapToOutputLatencyObservations
-        self.minimumTapToOutputLatencyNanoseconds = minimumTapToOutputLatencyNanoseconds
-        self.maximumTapToOutputLatencyNanoseconds = maximumTapToOutputLatencyNanoseconds
-        self.averageTapToOutputLatencyNanoseconds = averageTapToOutputLatencyNanoseconds
-        self.callbackTimingObservations = callbackTimingObservations
-        self.minimumInputAgeNanoseconds = minimumInputAgeNanoseconds
-        self.maximumInputAgeNanoseconds = maximumInputAgeNanoseconds
-        self.averageInputAgeNanoseconds = averageInputAgeNanoseconds
-        self.minimumOutputLeadNanoseconds = minimumOutputLeadNanoseconds
-        self.maximumOutputLeadNanoseconds = maximumOutputLeadNanoseconds
-        self.averageOutputLeadNanoseconds = averageOutputLeadNanoseconds
-        self.renderTiming = renderTiming
-    }
-}
-
-// Each detached renderer publishes into its own slot after HAL has retired its IOProc.
-final class TimestampProbeSnapshot: Sendable {
-    private let storage = Mutex<[AudioTimestampProbeRecord]>([])
-
-    var records: [AudioTimestampProbeRecord] { storage.withLock { $0 } }
-
-    func publish(_ records: [AudioTimestampProbeRecord]) {
-        storage.withLock { $0 = records }
-    }
-}
-
-public struct AudioTimestampProbeRecord: Equatable, Sendable {
-    public var sequence: UInt64
-    public var inputJumpDetected: Bool
-    public var outputJumpDetected: Bool
-    public var inputFrameCount: Int
-    public var outputFrameCount: Int
-    public var inputSampleTime: Float64
-    public var inputHostTime: UInt64
-    public var inputRateScalar: Float64
-    public var inputFlags: UInt32
-    public var outputSampleTime: Float64
-    public var outputHostTime: UInt64
-    public var outputRateScalar: Float64
-    public var outputFlags: UInt32
-    public var inputSampleTimeDeltaFrames: Double
-    public var outputSampleTimeDeltaFrames: Double
-    public var inputHostIntervalErrorNanoseconds: Int64
-    public var outputHostIntervalErrorNanoseconds: Int64
-
-    public init(
-        sequence: UInt64 = 0,
-        inputJumpDetected: Bool = false,
-        outputJumpDetected: Bool = false,
-        inputFrameCount: Int = 0,
-        outputFrameCount: Int = 0,
-        inputSampleTime: Float64 = 0,
-        inputHostTime: UInt64 = 0,
-        inputRateScalar: Float64 = 0,
-        inputFlags: UInt32 = 0,
-        outputSampleTime: Float64 = 0,
-        outputHostTime: UInt64 = 0,
-        outputRateScalar: Float64 = 0,
-        outputFlags: UInt32 = 0,
-        inputSampleTimeDeltaFrames: Double = 0,
-        outputSampleTimeDeltaFrames: Double = 0,
-        inputHostIntervalErrorNanoseconds: Int64 = 0,
-        outputHostIntervalErrorNanoseconds: Int64 = 0
-    ) {
-        self.sequence = sequence
-        self.inputJumpDetected = inputJumpDetected
-        self.outputJumpDetected = outputJumpDetected
-        self.inputFrameCount = inputFrameCount
-        self.outputFrameCount = outputFrameCount
-        self.inputSampleTime = inputSampleTime
-        self.inputHostTime = inputHostTime
-        self.inputRateScalar = inputRateScalar
-        self.inputFlags = inputFlags
-        self.outputSampleTime = outputSampleTime
-        self.outputHostTime = outputHostTime
-        self.outputRateScalar = outputRateScalar
-        self.outputFlags = outputFlags
-        self.inputSampleTimeDeltaFrames = inputSampleTimeDeltaFrames
-        self.outputSampleTimeDeltaFrames = outputSampleTimeDeltaFrames
-        self.inputHostIntervalErrorNanoseconds = inputHostIntervalErrorNanoseconds
-        self.outputHostIntervalErrorNanoseconds = outputHostIntervalErrorNanoseconds
     }
 }
 
@@ -410,6 +103,18 @@ struct AudioEngineProfileUpdateUnavailable: Error, LocalizedError {
     }
 }
 
+private func sanitizedRampFrameCount(
+    sampleRate: Double, durationSeconds: Double, defaultDuration: Double, minimum: Int
+) -> Int {
+    let validRate = sampleRate.isFinite && sampleRate > 0 ? sampleRate : 48_000
+    let validDuration = durationSeconds.isFinite && durationSeconds > 0 ? durationSeconds : defaultDuration
+    return max(Int((validRate * validDuration).rounded()), minimum)
+}
+
+private func smoothstep(_ progress: Float) -> Float {
+    progress * progress * (3 - 2 * progress)
+}
+
 struct RealtimeOutputFade: Sendable {
     // Five milliseconds removes callback-boundary steps without delaying steady-state audio.
     static let durationSeconds = 0.005
@@ -426,12 +131,8 @@ struct RealtimeOutputFade: Sendable {
         initiallyMuted: Bool = true,
         durationSeconds: Double = Self.durationSeconds
     ) {
-        let validSampleRate = sampleRate.isFinite && sampleRate > 0 ? sampleRate : 48_000
-        let validDuration =
-            durationSeconds.isFinite && durationSeconds > 0
-            ? durationSeconds
-            : Self.durationSeconds
-        self.rampFrameCount = max(Int((validSampleRate * validDuration).rounded()), 1)
+        self.rampFrameCount = sanitizedRampFrameCount(
+            sampleRate: sampleRate, durationSeconds: durationSeconds, defaultDuration: Self.durationSeconds, minimum: 1)
         let initialGain: Float = initiallyMuted ? 0 : 1
         self.gain = initialGain
         self.startGain = initialGain
@@ -494,8 +195,7 @@ struct RealtimeOutputFade: Sendable {
             gain = targetGain
         } else {
             completedFrames += 1
-            let progress = Float(completedFrames) / Float(rampFrameCount)
-            let smoothedProgress = progress * progress * (3 - 2 * progress)
+            let smoothedProgress = smoothstep(Float(completedFrames) / Float(rampFrameCount))
             gain = startGain + (targetGain - startGain) * smoothedProgress
         }
     }
@@ -517,15 +217,8 @@ struct RealtimeOutputDeclicker: Sendable {
         channelCount: Int,
         durationSeconds: Double = Self.durationSeconds
     ) {
-        let validSampleRate = sampleRate.isFinite && sampleRate > 0 ? sampleRate : 48_000
-        let validDuration =
-            durationSeconds.isFinite && durationSeconds > 0
-            ? durationSeconds
-            : Self.durationSeconds
-        self.correctionFrameCount = max(
-            Int((validSampleRate * validDuration).rounded()),
-            2
-        )
+        self.correctionFrameCount = sanitizedRampFrameCount(
+            sampleRate: sampleRate, durationSeconds: durationSeconds, defaultDuration: Self.durationSeconds, minimum: 2)
         let channels = max(channelCount, 1)
         self.lastSamples = Array(repeating: 0, count: channels)
         self.correctionAnchors = Array(repeating: 0, count: channels)
@@ -563,10 +256,8 @@ struct RealtimeOutputDeclicker: Sendable {
         if framesToCorrect > 0 {
             var sampleIndex = 0
             for _ in 0..<framesToCorrect {
-                let progress =
-                    Float(completedCorrectionFrames)
-                    / Float(correctionFrameCount - 1)
-                let smoothedProgress = progress * progress * (3 - 2 * progress)
+                let smoothedProgress = smoothstep(
+                    Float(completedCorrectionFrames) / Float(correctionFrameCount - 1))
                 for channel in 0..<channelCount {
                     let anchor = correctionAnchors[channel]
                     samples[sampleIndex + channel] =
@@ -585,15 +276,6 @@ struct RealtimeOutputDeclicker: Sendable {
         }
         hasLastSamples = true
     }
-}
-
-struct ExtremeDurationSnapshot {
-    var observations: UInt64
-    var p50Nanoseconds: UInt64
-    var p99Nanoseconds: UInt64
-    var p999Nanoseconds: UInt64
-    var p9999Nanoseconds: UInt64
-    var maximumNanoseconds: UInt64
 }
 
 final class RealtimeExtremeDurationTracker: @unchecked Sendable {
@@ -657,9 +339,9 @@ final class RealtimeExtremeDurationTracker: @unchecked Sendable {
         publishedMaximumNanoseconds.store(0, ordering: .relaxed)
     }
 
-    func snapshot() -> ExtremeDurationSnapshot {
+    func snapshot() -> AudioDurationPercentiles {
         let observations = publishedObservations.load(ordering: .acquiring)
-        return ExtremeDurationSnapshot(
+        return AudioDurationPercentiles(
             observations: observations,
             p50Nanoseconds: publishedP50Nanoseconds.load(ordering: .relaxed),
             p99Nanoseconds: publishedP99Nanoseconds.load(ordering: .relaxed),
@@ -753,101 +435,37 @@ final class RealtimeExtremeDurationTracker: @unchecked Sendable {
     }
 }
 
-final class RealtimeCallbackSizeTracker: @unchecked Sendable {
-    private let frames16 = Atomic<UInt64>(0)
-    private let frames32 = Atomic<UInt64>(0)
-    private let frames64 = Atomic<UInt64>(0)
-    private let frames128 = Atomic<UInt64>(0)
-    private let frames256 = Atomic<UInt64>(0)
-    private let frames480 = Atomic<UInt64>(0)
-    private let frames512 = Atomic<UInt64>(0)
-    private let frames960 = Atomic<UInt64>(0)
-    private let frames1024 = Atomic<UInt64>(0)
-    private let frames2048 = Atomic<UInt64>(0)
-    private let frames4096 = Atomic<UInt64>(0)
-    private let frames8192 = Atomic<UInt64>(0)
-    private let other = Atomic<UInt64>(0)
+final class RealtimeCallbackSizeTracker: Sendable {
+    private let counts = InlineArray<13, Atomic<UInt64>> { _ in Atomic(0) }
+
+    // The first ten counters represent powers of two from 16 through 8192.
+    private func bucket(for frames: Int) -> Int {
+        if (16...8192).contains(frames), frames.nonzeroBitCount == 1 {
+            return frames.trailingZeroBitCount - 4
+        }
+        switch frames {
+        case 480: return 10
+        case 960: return 11
+        default: return 12
+        }
+    }
 
     func record(_ frameCount: Int) {
-        switch frameCount {
-        case 16:
-            frames16.wrappingAdd(1, ordering: .relaxed)
-        case 32:
-            frames32.wrappingAdd(1, ordering: .relaxed)
-        case 64:
-            frames64.wrappingAdd(1, ordering: .relaxed)
-        case 128:
-            frames128.wrappingAdd(1, ordering: .relaxed)
-        case 256:
-            frames256.wrappingAdd(1, ordering: .relaxed)
-        case 480:
-            frames480.wrappingAdd(1, ordering: .relaxed)
-        case 512:
-            frames512.wrappingAdd(1, ordering: .relaxed)
-        case 960:
-            frames960.wrappingAdd(1, ordering: .relaxed)
-        case 1_024:
-            frames1024.wrappingAdd(1, ordering: .relaxed)
-        case 2_048:
-            frames2048.wrappingAdd(1, ordering: .relaxed)
-        case 4_096:
-            frames4096.wrappingAdd(1, ordering: .relaxed)
-        case 8_192:
-            frames8192.wrappingAdd(1, ordering: .relaxed)
-        default:
-            other.wrappingAdd(1, ordering: .relaxed)
-        }
+        counts[bucket(for: frameCount)].wrappingAdd(1, ordering: .relaxed)
     }
 
     func reset() {
-        frames16.store(0, ordering: .relaxed)
-        frames32.store(0, ordering: .relaxed)
-        frames64.store(0, ordering: .relaxed)
-        frames128.store(0, ordering: .relaxed)
-        frames256.store(0, ordering: .relaxed)
-        frames480.store(0, ordering: .relaxed)
-        frames512.store(0, ordering: .relaxed)
-        frames960.store(0, ordering: .relaxed)
-        frames1024.store(0, ordering: .relaxed)
-        frames2048.store(0, ordering: .relaxed)
-        frames4096.store(0, ordering: .relaxed)
-        frames8192.store(0, ordering: .relaxed)
-        other.store(0, ordering: .relaxed)
+        for index in 0..<counts.count {
+            counts[index].store(0, ordering: .relaxed)
+        }
     }
 
     func snapshot() -> [AudioCallbackSizeObservation] {
-        var result: [AudioCallbackSizeObservation] = []
-        result.reserveCapacity(13)
-        append(frames16, frameCount: 16, to: &result)
-        append(frames32, frameCount: 32, to: &result)
-        append(frames64, frameCount: 64, to: &result)
-        append(frames128, frameCount: 128, to: &result)
-        append(frames256, frameCount: 256, to: &result)
-        append(frames480, frameCount: 480, to: &result)
-        append(frames512, frameCount: 512, to: &result)
-        append(frames960, frameCount: 960, to: &result)
-        append(frames1024, frameCount: 1_024, to: &result)
-        append(frames2048, frameCount: 2_048, to: &result)
-        append(frames4096, frameCount: 4_096, to: &result)
-        append(frames8192, frameCount: 8_192, to: &result)
-        append(other, frameCount: nil, to: &result)
-        return result
-    }
-
-    private func append(
-        _ counter: borrowing Atomic<UInt64>,
-        frameCount: Int?,
-        to result: inout [AudioCallbackSizeObservation]
-    ) {
-        let observations = counter.load(ordering: .relaxed)
-        guard observations > 0 else {
-            return
+        let sizes: [Int?] = [16, 32, 64, 128, 256, 480, 512, 960, 1024, 2048, 4096, 8192, nil]
+        return sizes.compactMap { frames in
+            let observed = counts[bucket(for: frames ?? 0)].load(ordering: .relaxed)
+            return observed == 0 ? nil : AudioCallbackSizeObservation(frameCount: frames, observations: observed)
         }
-        result.append(
-            AudioCallbackSizeObservation(
-                frameCount: frameCount,
-                observations: observations
-            ))
     }
 }
 
@@ -860,18 +478,11 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     private static let headsetClockProbeDuration: TimeInterval = 0.5
     private static let headsetAggregateValidationDuration: TimeInterval = 0.75
 
-    struct StartupQualificationSnapshot {
-        var validCallbackStreak: UInt64
-        var observedCallbacks: UInt64
-        var rejectedCallbacks: UInt64
-    }
-
     struct AggregateStartupQualificationError: Error,
         LocalizedError,
         CustomStringConvertible
     {
         var expectedFrameCount: Int
-        var snapshot: StartupQualificationSnapshot
 
         var errorDescription: String? {
             "Core Audio did not deliver stable \(expectedFrameCount)-frame callbacks while starting the output."
@@ -897,7 +508,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         var channelCount: Int
     }
 
-    final class AggregateCallbackFrameExpectation: @unchecked Sendable {
+    final class AggregateCallbackFrameExpectation: Sendable {
         struct Validation {
             fileprivate var expectation: UInt64
             var isValid: Bool
@@ -906,7 +517,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         private static let streakMask = UInt64(UInt16.max)
         // One atomic transition changes the generation, applied size, and startup streak.
         private let state: Atomic<UInt64>
-        private let rejectedCallbacks = Atomic<UInt64>(0)
 
         init(frameCount: Int) {
             self.state = Atomic(
@@ -985,22 +595,15 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 isValid
                 ? min(currentStreak + 1, Self.streakMask)
                 : 0
-            let exchange = state.compareExchange(
+            _ = state.compareExchange(
                 expected: current,
                 desired: validation.expectation | nextStreak,
                 ordering: .acquiringAndReleasing
             )
-            if exchange.exchanged, !isValid {
-                rejectedCallbacks.wrappingAdd(1, ordering: .relaxed)
-            }
         }
 
         var validCallbackStreak: UInt64 {
             state.load(ordering: .acquiring) & Self.streakMask
-        }
-
-        var rejectedCallbackCount: UInt64 {
-            rejectedCallbacks.load(ordering: .acquiring)
         }
 
         private static func encodedState(
@@ -1021,17 +624,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         var processingMute: CoreAudioResourceCleanupLedger.PendingResources?
         var state: AudioEngineState = .stopped
         var status: AudioEngineStatus = .stopped
-        var tapID = AudioObjectID(kAudioObjectUnknown)
-        var systemSoundTapID = AudioObjectID(kAudioObjectUnknown)
-        var tapOutputUID: String?
-        var tapOutputStreamIndex: Int?
-        var tapOutputNominalSampleRate: Int64?
-        var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
-        var ioProcID: AudioDeviceIOProcID?
-        var runtime: AudioRuntime?
-        var lastTimestampProbe: TimestampProbeSnapshot?
-        var activeOutput: AudioOutputDevice?
-        var activeProfile: EQProfile?
+        var active: PreparedCombinedAggregate?
         var preferredAggregateBufferFrameSize = SystemTapAudioEngine.preferredAggregateBufferFrameSize
     }
 
@@ -1048,13 +641,23 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         var outputUID: String
         var outputStreamIndex: Int
         var outputNominalSampleRate: Int64
+
+        func readUIDs() throws -> (main: String, systemSounds: String) {
+            func uid(of tap: AudioObjectID) throws -> String {
+                try CoreAudioDeviceQuery.getStringProperty(objectID: tap, selector: kAudioTapPropertyUID)
+            }
+            let uids = try (uid(of: main), uid(of: systemSounds))
+            guard uids.0 != uids.1 else {
+                throw AudioEngineInternalError(message: "Core Audio returned an invalid process-tap composition.")
+            }
+            return uids
+        }
     }
 
     private struct DetachedCombinedAggregate {
         var deviceID: AudioObjectID
         var ioProcID: AudioDeviceIOProcID?
         var runtime: AudioRuntime?
-        var timestampProbe: TimestampProbeSnapshot?
     }
 
     private struct PreparedCombinedAggregate {
@@ -1064,16 +667,16 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         var runtime: AudioRuntime
         var output: AudioOutputDevice
         var profile: EQProfile
-        var ioStarted: Bool
+
+        var resources: DetachedCombinedAggregate {
+            DetachedCombinedAggregate(deviceID: deviceID, ioProcID: ioProcID, runtime: runtime)
+        }
     }
 
-    private struct CombinedAggregateCreation {
-        var deviceID: AudioObjectID
-        var mainTapUID: String
-        var systemSoundTapUID: String
-    }
-
-    private final class PreparedDSPConfigBox: @unchecked Sendable {
+    // Heap-allocated manually via UnsafeMutablePointer<PreparedDSPConfigSlot> off the render thread
+    // and deinitialized/deallocated exclusively in releaseDSPConfigBox on non-realtime threads.
+    // Avoiding ARC class ownership ensures the audio thread can never retain, release, or destroy a slot.
+    private struct PreparedDSPConfigSlot: ~Copyable {
         let transitionID: UInt64
         var processor: EQProcessor?
         let startsComparison: Bool
@@ -1087,6 +690,34 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             self.processor = EQProcessor(renderConfiguration: config)
             self.systemSoundPreampGains = SystemTapAudioEngine.systemSoundPreampGains(
                 for: config
+            )
+        }
+    }
+
+    private struct DurationTotals: ~Copyable, Sendable {
+        private let minimum = Atomic<UInt64>(.max)
+        private let maximum = Atomic<UInt64>(0)
+        private let total = Atomic<UInt64>(0)
+
+        func record(_ nanoseconds: UInt64) {
+            if nanoseconds < minimum.load(ordering: .relaxed) { minimum.min(nanoseconds, ordering: .relaxed) }
+            if nanoseconds > maximum.load(ordering: .relaxed) { maximum.max(nanoseconds, ordering: .relaxed) }
+            total.wrappingAdd(nanoseconds, ordering: .relaxed)
+        }
+
+        func reset() {
+            minimum.store(.max, ordering: .relaxed)
+            maximum.store(0, ordering: .relaxed)
+            total.store(0, ordering: .relaxed)
+        }
+
+        func snapshot(count: UInt64) -> AudioDurationSummary {
+            let low = minimum.load(ordering: .relaxed)
+            return AudioDurationSummary(
+                observations: count,
+                minimumNanoseconds: count == 0 || low == .max ? 0 : low,
+                maximumNanoseconds: maximum.load(ordering: .relaxed),
+                averageNanoseconds: count == 0 ? 0 : Double(total.load(ordering: .relaxed)) / Double(count)
             )
         }
     }
@@ -1120,13 +751,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         private var inputTimestampState = TimestampContinuityState()
         private var outputTimestampState = TimestampContinuityState()
         private var lastPairedTimestampJumpHostTime: UInt64?
-        private var timestampProbeRecords = Array(
-            repeating: AudioTimestampProbeRecord(),
-            count: 64
-        )
-        private var timestampProbeWriteIndex = 0
-        private var timestampProbeRecordCount = 0
-        private var timestampProbeSequence: UInt64 = 0
         private let capturedFrames = Atomic<UInt64>(0)
         private let playedFrames = Atomic<UInt64>(0)
         #if DEBUG
@@ -1140,16 +764,12 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         private let outputTimestampDiscontinuities = Atomic<UInt64>(0)
         private let pairedTimestampDiscontinuities = Atomic<UInt64>(0)
         private let qualifyingPairedTimestampDiscontinuities = Atomic<UInt64>(0)
-        private let renderCallbackObservations = Atomic<UInt64>(0)
-        private let firstRenderCallbackHostTimeNanoseconds = Atomic<UInt64>(0)
         private let lastInputTimestampJumpMilliFrames = Atomic<Int64>(0)
         private let lastOutputTimestampJumpMilliFrames = Atomic<Int64>(0)
         private let lastInputHostIntervalErrorNanoseconds = Atomic<Int64>(0)
         private let lastOutputHostIntervalErrorNanoseconds = Atomic<Int64>(0)
         private let timestampJumpIntervalObservations = Atomic<UInt64>(0)
-        private let minimumTimestampJumpIntervalNanoseconds = Atomic<UInt64>(.max)
-        private let maximumTimestampJumpIntervalNanoseconds = Atomic<UInt64>(0)
-        private let totalTimestampJumpIntervalNanoseconds = Atomic<UInt64>(0)
+        private let jumpIntervals = DurationTotals()
         private let maxCaptureCallbackFrames = Atomic<Int>(0)
         private let maxPlaybackCallbackFrames = Atomic<Int>(0)
         private let captureCallbackSizes = RealtimeCallbackSizeTracker()
@@ -1168,16 +788,10 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         private let minimumTailCompletionSlackFrames = Atomic<Int>(Int.max)
         private let tailDeadlineMisses = Atomic<UInt64>(0)
         private let tapToOutputLatencyObservations = Atomic<UInt64>(0)
-        private let minTapToOutputLatencyNanoseconds = Atomic<UInt64>(.max)
-        private let maxTapToOutputLatencyNanoseconds = Atomic<UInt64>(0)
-        private let totalTapToOutputLatencyNanoseconds = Atomic<UInt64>(0)
+        private let tapLatency = DurationTotals()
         private let callbackTimingObservations = Atomic<UInt64>(0)
-        private let minInputAgeNanoseconds = Atomic<UInt64>(.max)
-        private let maxInputAgeNanoseconds = Atomic<UInt64>(0)
-        private let totalInputAgeNanoseconds = Atomic<UInt64>(0)
-        private let minOutputLeadNanoseconds = Atomic<UInt64>(.max)
-        private let maxOutputLeadNanoseconds = Atomic<UInt64>(0)
-        private let totalOutputLeadNanoseconds = Atomic<UInt64>(0)
+        private let inputAge = DurationTotals()
+        private let outputLead = DurationTotals()
         private let outputMutedForTransition = Atomic<Bool>(true)
         private let outputIsMuted = Atomic<Bool>(true)
         private let programmeComparisonSelection = Atomic<UInt>(
@@ -1276,11 +890,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             }
 
             let renderStartNanoseconds = AudioConvertHostTimeToNanos(callbackHostTime)
-            _ = firstRenderCallbackHostTimeNanoseconds.compareExchange(
-                expected: 0,
-                desired: renderStartNanoseconds,
-                ordering: .relaxed
-            )
             let previousRenderStart = previousRenderStartNanoseconds
             let expectedEntryIntervalNanoseconds =
                 previousRenderStart.map { _ in
@@ -1409,7 +1018,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 outputFrameCount: outputFrameCount,
                 timestampsAreStable: timestampsAreStable
             )
-            renderCallbackObservations.wrappingAdd(1, ordering: .relaxed)
 
             updateMax(maxCaptureCallbackFrames, inputFrameCount)
             updateMax(maxPlaybackCallbackFrames, outputFrameCount)
@@ -1541,8 +1149,8 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             }
         #endif
 
-        func activate() {
-            outputMutedForTransition.store(false, ordering: .releasing)
+        func setOutputMuted(_ muted: Bool) {
+            outputMutedForTransition.store(muted, ordering: .releasing)
         }
 
         func updateExpectedCallbackFrames(appliedFrameCount: UInt32) {
@@ -1556,7 +1164,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         func waitForQualifiedStartup(
             minimumConsecutiveCallbacks: UInt64,
             timeout: TimeInterval
-        ) -> StartupQualificationSnapshot {
+        ) -> UInt64 {
             let deadline =
                 DispatchTime.now().uptimeNanoseconds
                 + UInt64(max(timeout, 0) * 1_000_000_000)
@@ -1566,16 +1174,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             {
                 Thread.sleep(forTimeInterval: 0.001)
             }
-            return StartupQualificationSnapshot(
-                validCallbackStreak: callbackFrameExpectation.validCallbackStreak,
-                observedCallbacks: renderCallbackObservations.load(ordering: .acquiring),
-                rejectedCallbacks: callbackFrameExpectation.rejectedCallbackCount
-            )
-        }
-
-        func firstRenderCallbackHostTime() -> UInt64? {
-            let value = firstRenderCallbackHostTimeNanoseconds.load(ordering: .acquiring)
-            return value == 0 ? nil : value
+            return callbackFrameExpectation.validCallbackStreak
         }
 
         func markStopping() {
@@ -1594,14 +1193,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             {
                 Thread.sleep(forTimeInterval: 0.001)
             }
-        }
-
-        func muteOutputForTransition() {
-            outputMutedForTransition.store(true, ordering: .releasing)
-        }
-
-        func resumeOutputAfterCancelledTransition() {
-            outputMutedForTransition.store(false, ordering: .releasing)
         }
 
         func setPlaybackChannelPair(left: Int, right: Int) {
@@ -1627,9 +1218,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             lastInputHostIntervalErrorNanoseconds.store(0, ordering: .relaxed)
             lastOutputHostIntervalErrorNanoseconds.store(0, ordering: .relaxed)
             timestampJumpIntervalObservations.store(0, ordering: .relaxed)
-            minimumTimestampJumpIntervalNanoseconds.store(.max, ordering: .relaxed)
-            maximumTimestampJumpIntervalNanoseconds.store(0, ordering: .relaxed)
-            totalTimestampJumpIntervalNanoseconds.store(0, ordering: .relaxed)
+            jumpIntervals.reset()
             maxCaptureCallbackFrames.store(0, ordering: .relaxed)
             maxPlaybackCallbackFrames.store(0, ordering: .relaxed)
             captureCallbackSizes.reset()
@@ -1646,41 +1235,14 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             minimumTailCompletionSlackFrames.store(Int.max, ordering: .relaxed)
             tailDeadlineMisses.store(0, ordering: .relaxed)
             tapToOutputLatencyObservations.store(0, ordering: .relaxed)
-            minTapToOutputLatencyNanoseconds.store(.max, ordering: .relaxed)
-            maxTapToOutputLatencyNanoseconds.store(0, ordering: .relaxed)
-            totalTapToOutputLatencyNanoseconds.store(0, ordering: .relaxed)
+            tapLatency.reset()
             callbackTimingObservations.store(0, ordering: .relaxed)
-            minInputAgeNanoseconds.store(.max, ordering: .relaxed)
-            maxInputAgeNanoseconds.store(0, ordering: .relaxed)
-            totalInputAgeNanoseconds.store(0, ordering: .relaxed)
-            minOutputLeadNanoseconds.store(.max, ordering: .relaxed)
-            maxOutputLeadNanoseconds.store(0, ordering: .relaxed)
-            totalOutputLeadNanoseconds.store(0, ordering: .relaxed)
+            inputAge.reset()
+            outputLead.reset()
         }
 
         func snapshotMetrics() -> AudioEngineMetrics {
-            let latencyObservations = tapToOutputLatencyObservations.load(ordering: .relaxed)
-            let minimumLatency = minTapToOutputLatencyNanoseconds.load(ordering: .relaxed)
-            let totalLatency = totalTapToOutputLatencyNanoseconds.load(ordering: .relaxed)
             let timingObservations = callbackTimingObservations.load(ordering: .relaxed)
-            let minimumInputAge = minInputAgeNanoseconds.load(ordering: .relaxed)
-            let totalInputAge = totalInputAgeNanoseconds.load(ordering: .relaxed)
-            let minimumOutputLead = minOutputLeadNanoseconds.load(ordering: .relaxed)
-            let totalOutputLead = totalOutputLeadNanoseconds.load(ordering: .relaxed)
-            let jumpIntervalObservations = timestampJumpIntervalObservations.load(
-                ordering: .relaxed
-            )
-            let minimumJumpInterval = minimumTimestampJumpIntervalNanoseconds.load(
-                ordering: .relaxed
-            )
-            let totalJumpInterval = totalTimestampJumpIntervalNanoseconds.load(
-                ordering: .relaxed
-            )
-            let callbackStart = callbackStartLateness.snapshot()
-            let directHead = directHeadDuration.snapshot()
-            let tailWork = tailWorkDuration.snapshot()
-            let totalRender = totalRenderDuration.snapshot()
-            let completion = completionLateness.snapshot()
             let tailCompletions = tailCompletionObservations.load(ordering: .relaxed)
             let minimumTailSlack = minimumTailCompletionSlackFrames.load(ordering: .relaxed)
             return AudioEngineMetrics(
@@ -1690,37 +1252,21 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 playbackUnderrunFrames: playbackUnderrunFrames.load(ordering: .relaxed),
                 droppedInputFrames: droppedInputFrames.load(ordering: .relaxed),
                 saturatedSamples: saturatedSamples.load(ordering: .relaxed),
-                inputTimestampDiscontinuities: inputTimestampDiscontinuities.load(
-                    ordering: .relaxed
-                ),
-                outputTimestampDiscontinuities: outputTimestampDiscontinuities.load(
-                    ordering: .relaxed
-                ),
-                pairedTimestampDiscontinuities: pairedTimestampDiscontinuities.load(
-                    ordering: .relaxed
-                ),
+                inputTimestampDiscontinuities: inputTimestampDiscontinuities.load(ordering: .relaxed),
+                outputTimestampDiscontinuities: outputTimestampDiscontinuities.load(ordering: .relaxed),
+                pairedTimestampDiscontinuities: pairedTimestampDiscontinuities.load(ordering: .relaxed),
                 qualifyingPairedTimestampDiscontinuities:
                     qualifyingPairedTimestampDiscontinuities.load(ordering: .relaxed),
-                lastInputTimestampJumpFrames: Double(
-                    lastInputTimestampJumpMilliFrames.load(ordering: .relaxed)
-                ) / 1_000,
-                lastOutputTimestampJumpFrames: Double(
-                    lastOutputTimestampJumpMilliFrames.load(ordering: .relaxed)
-                ) / 1_000,
+                lastInputTimestampJumpFrames:
+                    Double(lastInputTimestampJumpMilliFrames.load(ordering: .relaxed)) / 1_000,
+                lastOutputTimestampJumpFrames:
+                    Double(lastOutputTimestampJumpMilliFrames.load(ordering: .relaxed)) / 1_000,
                 lastInputHostIntervalErrorNanoseconds:
                     lastInputHostIntervalErrorNanoseconds.load(ordering: .relaxed),
                 lastOutputHostIntervalErrorNanoseconds:
                     lastOutputHostIntervalErrorNanoseconds.load(ordering: .relaxed),
-                timestampJumpIntervalObservations: jumpIntervalObservations,
-                minimumTimestampJumpIntervalNanoseconds:
-                    jumpIntervalObservations == 0 || minimumJumpInterval == .max
-                    ? 0
-                    : minimumJumpInterval,
-                maximumTimestampJumpIntervalNanoseconds:
-                    maximumTimestampJumpIntervalNanoseconds.load(ordering: .relaxed),
-                averageTimestampJumpIntervalNanoseconds: jumpIntervalObservations == 0
-                    ? 0
-                    : Double(totalJumpInterval) / Double(jumpIntervalObservations),
+                timestampJumpInterval: jumpIntervals.snapshot(
+                    count: timestampJumpIntervalObservations.load(ordering: .relaxed)),
                 maximumCaptureCallbackFrames: maxCaptureCallbackFrames.load(ordering: .relaxed),
                 maximumPlaybackCallbackFrames: maxPlaybackCallbackFrames.load(ordering: .relaxed),
                 captureCallbackSizeObservations: captureCallbackSizes.snapshot(),
@@ -1728,83 +1274,22 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 renderDeadlineMisses: renderDeadlineMisses.load(ordering: .relaxed),
                 callbackStartStarvations: callbackStartStarvations.load(ordering: .relaxed),
                 renderOverruns: renderOverruns.load(ordering: .relaxed),
-                tapToOutputLatencyObservations: latencyObservations,
-                minimumTapToOutputLatencyNanoseconds: latencyObservations == 0 || minimumLatency == .max
-                    ? 0
-                    : minimumLatency,
-                maximumTapToOutputLatencyNanoseconds: maxTapToOutputLatencyNanoseconds.load(
-                    ordering: .relaxed
-                ),
-                averageTapToOutputLatencyNanoseconds: latencyObservations == 0
-                    ? 0
-                    : Double(totalLatency) / Double(latencyObservations),
-                callbackTimingObservations: timingObservations,
-                minimumInputAgeNanoseconds: timingObservations == 0 || minimumInputAge == .max
-                    ? 0
-                    : minimumInputAge,
-                maximumInputAgeNanoseconds: maxInputAgeNanoseconds.load(ordering: .relaxed),
-                averageInputAgeNanoseconds: timingObservations == 0
-                    ? 0
-                    : Double(totalInputAge) / Double(timingObservations),
-                minimumOutputLeadNanoseconds: timingObservations == 0 || minimumOutputLead == .max
-                    ? 0
-                    : minimumOutputLead,
-                maximumOutputLeadNanoseconds: maxOutputLeadNanoseconds.load(ordering: .relaxed),
-                averageOutputLeadNanoseconds: timingObservations == 0
-                    ? 0
-                    : Double(totalOutputLead) / Double(timingObservations),
+                tapToOutputLatency: tapLatency.snapshot(
+                    count: tapToOutputLatencyObservations.load(ordering: .relaxed)),
+                inputAge: inputAge.snapshot(count: timingObservations),
+                outputLead: outputLead.snapshot(count: timingObservations),
                 renderTiming: AudioRenderTimingMetrics(
-                    callbackStartLatenessObservations: callbackStart.observations,
-                    callbackStartLatenessP50Nanoseconds: callbackStart.p50Nanoseconds,
-                    callbackStartLatenessP99Nanoseconds: callbackStart.p99Nanoseconds,
-                    callbackStartLatenessP999Nanoseconds: callbackStart.p999Nanoseconds,
-                    callbackStartLatenessP9999Nanoseconds: callbackStart.p9999Nanoseconds,
-                    maximumCallbackStartLatenessNanoseconds: callbackStart.maximumNanoseconds,
-                    directHeadObservations: directHead.observations,
-                    directHeadP50Nanoseconds: directHead.p50Nanoseconds,
-                    directHeadP99Nanoseconds: directHead.p99Nanoseconds,
-                    directHeadP999Nanoseconds: directHead.p999Nanoseconds,
-                    directHeadP9999Nanoseconds: directHead.p9999Nanoseconds,
-                    maximumDirectHeadNanoseconds: directHead.maximumNanoseconds,
-                    tailWorkObservations: tailWork.observations,
-                    tailWorkP50Nanoseconds: tailWork.p50Nanoseconds,
-                    tailWorkP99Nanoseconds: tailWork.p99Nanoseconds,
-                    tailWorkP999Nanoseconds: tailWork.p999Nanoseconds,
-                    tailWorkP9999Nanoseconds: tailWork.p9999Nanoseconds,
-                    maximumTailWorkNanoseconds: tailWork.maximumNanoseconds,
-                    totalRenderObservations: totalRender.observations,
-                    totalRenderP50Nanoseconds: totalRender.p50Nanoseconds,
-                    totalRenderP99Nanoseconds: totalRender.p99Nanoseconds,
-                    totalRenderP999Nanoseconds: totalRender.p999Nanoseconds,
-                    totalRenderP9999Nanoseconds: totalRender.p9999Nanoseconds,
-                    maximumTotalRenderNanoseconds: totalRender.maximumNanoseconds,
-                    completionLatenessObservations: completion.observations,
-                    completionLatenessP50Nanoseconds: completion.p50Nanoseconds,
-                    completionLatenessP99Nanoseconds: completion.p99Nanoseconds,
-                    completionLatenessP999Nanoseconds: completion.p999Nanoseconds,
-                    completionLatenessP9999Nanoseconds: completion.p9999Nanoseconds,
-                    maximumCompletionLatenessNanoseconds: completion.maximumNanoseconds,
+                    callbackStartLateness: callbackStartLateness.snapshot(),
+                    directHead: directHeadDuration.snapshot(),
+                    tailWork: tailWorkDuration.snapshot(),
+                    totalRender: totalRenderDuration.snapshot(),
+                    completionLateness: completionLateness.snapshot(),
                     tailCompletionObservations: tailCompletions,
                     minimumTailCompletionSlackFrames:
-                        tailCompletions == 0 || minimumTailSlack == Int.max
-                        ? 0
-                        : minimumTailSlack,
+                        tailCompletions == 0 || minimumTailSlack == Int.max ? 0 : minimumTailSlack,
                     tailDeadlineMisses: tailDeadlineMisses.load(ordering: .relaxed)
                 )
             )
-        }
-
-        func snapshotTimestampProbeRecords() -> [AudioTimestampProbeRecord] {
-            guard timestampProbeRecordCount > 0 else {
-                return []
-            }
-            let capacity = timestampProbeRecords.count
-            let firstIndex =
-                (timestampProbeWriteIndex - timestampProbeRecordCount + capacity)
-                % capacity
-            return (0..<timestampProbeRecordCount).map { offset in
-                timestampProbeRecords[(firstIndex + offset) % capacity]
-            }
         }
 
         @discardableResult
@@ -1812,8 +1297,16 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             _ config: EQRenderConfiguration, startsComparison: Bool = false
         ) -> DSPTransitionProgress.Target {
             let target = nextDSPTransitionTarget()
-            let box = PreparedDSPConfigBox(config: config, transitionID: target.id, startsComparison: startsComparison)
-            publishPendingDSPConfigBox(box)
+            let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>.allocate(capacity: 1)
+            pointer.initialize(
+                to: PreparedDSPConfigSlot(config: config, transitionID: target.id, startsComparison: startsComparison))
+            let rawPointer = UInt(bitPattern: pointer)
+            let oldPointer = pendingDSPConfigPointer.exchange(
+                rawPointer,
+                ordering: .acquiringAndReleasing
+            )
+            publishedDSPTransition.store(target.id, ordering: .releasing)
+            releaseDSPConfigBox(oldPointer)
             return target
         }
 
@@ -1841,16 +1334,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             )
         }
 
-        private func publishPendingDSPConfigBox(_ box: PreparedDSPConfigBox) {
-            let rawPointer = UInt(bitPattern: Unmanaged.passRetained(box).toOpaque())
-            let oldPointer = pendingDSPConfigPointer.exchange(
-                rawPointer,
-                ordering: .acquiringAndReleasing
-            )
-            publishedDSPTransition.store(box.transitionID, ordering: .releasing)
-            releaseDSPConfigBox(oldPointer)
-        }
-
         private func nextDSPTransitionTarget() -> DSPTransitionProgress.Target {
             nextDSPTransitionID &+= 1
             return DSPTransitionProgress.Target(id: nextDSPTransitionID)
@@ -1865,14 +1348,11 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 ordering: .acquiringAndReleasing
             )
             while rawPointer != 0 {
-                guard let pointer = UnsafeRawPointer(bitPattern: rawPointer) else {
+                guard let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer) else {
                     return
                 }
-                let box = Unmanaged<PreparedDSPConfigBox>
-                    .fromOpaque(pointer)
-                    .takeUnretainedValue()
-                let nextPointer = box.nextRetiredPointer
-                box.nextRetiredPointer = 0
+                let nextPointer = pointer.pointee.nextRetiredPointer
+                pointer.pointee.nextRetiredPointer = 0
                 releaseDSPConfigBox(rawPointer)
                 rawPointer = nextPointer
             }
@@ -1889,23 +1369,20 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 ordering: .acquiringAndReleasing
             )
             guard rawPointer != 0,
-                let pointer = UnsafeRawPointer(bitPattern: rawPointer)
+                let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer)
             else {
                 return
             }
 
-            let box = Unmanaged<PreparedDSPConfigBox>
-                .fromOpaque(pointer)
-                .takeUnretainedValue()
-            guard box.processor != nil else {
+            guard pointer.pointee.processor != nil else {
                 pushRetiredDSPConfigBox(rawPointer)
                 return
             }
             let didBegin: Bool
-            if box.startsComparison {
-                didBegin = dspTransition.beginProgrammeComparison(equalizedProcessor: &box.processor)
+            if pointer.pointee.startsComparison {
+                didBegin = dspTransition.beginProgrammeComparison(equalizedProcessor: &pointer.pointee.processor)
             } else {
-                didBegin = dspTransition.beginTransition(to: &box.processor)
+                didBegin = dspTransition.beginTransition(to: &pointer.pointee.processor)
             }
             guard didBegin else {
                 pushRetiredDSPConfigBox(rawPointer)
@@ -1916,17 +1393,14 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
 
         private func finishDSPTransition(_ result: inout EQTransitionRenderResult) {
             guard result.completedTransition else { return }
-            // Every adopted bank retains its publication box until the retired processor returns.
+            // Every adopted bank retains its publication slot until the retired processor returns.
             precondition(activeDSPConfigPointer != 0)
-            let pointer = UnsafeRawPointer(bitPattern: activeDSPConfigPointer)!
             let rawPointer = activeDSPConfigPointer
             activeDSPConfigPointer = 0
-            let box = Unmanaged<PreparedDSPConfigBox>
-                .fromOpaque(pointer)
-                .takeUnretainedValue()
-            let transitionID = box.transitionID
-            box.retiredProcessor = result.retiredProcessor.take()
-            activeSystemSoundPreampGains = box.systemSoundPreampGains
+            let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer)!
+            let transitionID = pointer.pointee.transitionID
+            pointer.pointee.retiredProcessor = result.retiredProcessor.take()
+            activeSystemSoundPreampGains = pointer.pointee.systemSoundPreampGains
             pushRetiredDSPConfigBox(rawPointer)
             completedDSPTransitions.store(transitionID, ordering: .releasing)
         }
@@ -1948,14 +1422,11 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
 
         private func incomingSystemSoundPreampGains() -> (left: Float, right: Float)? {
             guard activeDSPConfigPointer != 0,
-                let pointer = UnsafeRawPointer(bitPattern: activeDSPConfigPointer)
+                let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: activeDSPConfigPointer)
             else {
                 return nil
             }
-            return Unmanaged<PreparedDSPConfigBox>
-                .fromOpaque(pointer)
-                .takeUnretainedValue()
-                .systemSoundPreampGains
+            return pointer.pointee.systemSoundPreampGains
         }
 
         private func prepareDSPAndOutputFade() {
@@ -1965,16 +1436,13 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
 
         private func pushRetiredDSPConfigBox(_ rawPointer: UInt) {
             guard rawPointer != 0,
-                let pointer = UnsafeRawPointer(bitPattern: rawPointer)
+                let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer)
             else {
                 return
             }
-            let box = Unmanaged<PreparedDSPConfigBox>
-                .fromOpaque(pointer)
-                .takeUnretainedValue()
             var head = retiredDSPConfigHeadPointer.load(ordering: .acquiring)
             while true {
-                box.nextRetiredPointer = head
+                pointer.pointee.nextRetiredPointer = head
                 let result = retiredDSPConfigHeadPointer.compareExchange(
                     expected: head,
                     desired: rawPointer,
@@ -1989,11 +1457,12 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
 
         private func releaseDSPConfigBox(_ rawPointer: UInt) {
             guard rawPointer != 0,
-                let pointer = UnsafeRawPointer(bitPattern: rawPointer)
+                let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer)
             else {
                 return
             }
-            Unmanaged<PreparedDSPConfigBox>.fromOpaque(pointer).release()
+            pointer.deinitialize(count: 1)
+            pointer.deallocate()
         }
 
         private func frameCount(_ buffers: UnsafeMutableAudioBufferListPointer) -> Int? {
@@ -2103,18 +1572,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                     )
                 }
             }
-            if inputJump != nil || outputJump != nil {
-                recordTimestampProbe(
-                    inputTime: inputTime,
-                    inputFrameCount: inputFrameCount,
-                    inputJump: inputJump,
-                    outputTime: outputTime,
-                    outputFrameCount: outputFrameCount,
-                    outputJump: outputJump
-                )
-            }
-            return inputJump == nil
-                && outputJump == nil
+            return inputJump == nil && outputJump == nil
                 && inputTimestampState.stableSlopeObservations >= 8
                 && outputTimestampState.stableSlopeObservations >= 8
         }
@@ -2249,49 +1707,8 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 return
             }
             let interval = AudioConvertHostTimeToNanos(hostTime - previousHostTime)
-            updateMinimum(minimumTimestampJumpIntervalNanoseconds, interval)
-            updateMaximum(maximumTimestampJumpIntervalNanoseconds, interval)
-            totalTimestampJumpIntervalNanoseconds.wrappingAdd(interval, ordering: .relaxed)
+            jumpIntervals.record(interval)
             timestampJumpIntervalObservations.wrappingAdd(1, ordering: .relaxed)
-        }
-
-        private func recordTimestampProbe(
-            inputTime: AudioTimeStamp,
-            inputFrameCount: Int,
-            inputJump: TimestampJump?,
-            outputTime: AudioTimeStamp,
-            outputFrameCount: Int,
-            outputJump: TimestampJump?
-        ) {
-            timestampProbeSequence &+= 1
-            timestampProbeRecords[timestampProbeWriteIndex] = AudioTimestampProbeRecord(
-                sequence: timestampProbeSequence,
-                inputJumpDetected: inputJump != nil,
-                outputJumpDetected: outputJump != nil,
-                inputFrameCount: inputFrameCount,
-                outputFrameCount: outputFrameCount,
-                inputSampleTime: inputTime.mSampleTime,
-                inputHostTime: inputTime.mHostTime,
-                inputRateScalar: inputTime.mRateScalar,
-                inputFlags: inputTime.mFlags.rawValue,
-                outputSampleTime: outputTime.mSampleTime,
-                outputHostTime: outputTime.mHostTime,
-                outputRateScalar: outputTime.mRateScalar,
-                outputFlags: outputTime.mFlags.rawValue,
-                inputSampleTimeDeltaFrames: inputJump?.sampleTimeDeltaFrames ?? 0,
-                outputSampleTimeDeltaFrames: outputJump?.sampleTimeDeltaFrames ?? 0,
-                inputHostIntervalErrorNanoseconds:
-                    inputJump?.hostIntervalErrorNanoseconds ?? 0,
-                outputHostIntervalErrorNanoseconds:
-                    outputJump?.hostIntervalErrorNanoseconds ?? 0
-            )
-            timestampProbeWriteIndex =
-                (timestampProbeWriteIndex + 1)
-                % timestampProbeRecords.count
-            timestampProbeRecordCount = min(
-                timestampProbeRecordCount + 1,
-                timestampProbeRecords.count
-            )
         }
 
         private static func milliFrames(_ frames: Double) -> Int64 {
@@ -2358,17 +1775,8 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         }
 
         private func updateMax(_ counter: borrowing Atomic<Int>, _ value: Int) {
-            var current = counter.load(ordering: .relaxed)
-            while value > current {
-                let result = counter.compareExchange(
-                    expected: current,
-                    desired: value,
-                    ordering: .relaxed
-                )
-                if result.exchanged {
-                    return
-                }
-                current = result.original
+            if value > counter.load(ordering: .relaxed) {
+                counter.max(value, ordering: .relaxed)
             }
         }
 
@@ -2385,9 +1793,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             else {
                 return
             }
-            updateMinimum(minTapToOutputLatencyNanoseconds, latency)
-            updateMaximum(maxTapToOutputLatencyNanoseconds, latency)
-            totalTapToOutputLatencyNanoseconds.wrappingAdd(latency, ordering: .relaxed)
+            tapLatency.record(latency)
             tapToOutputLatencyObservations.wrappingAdd(1, ordering: .relaxed)
 
             guard
@@ -2399,12 +1805,8 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             else {
                 return
             }
-            updateMinimum(minInputAgeNanoseconds, timing.inputAge)
-            updateMaximum(maxInputAgeNanoseconds, timing.inputAge)
-            totalInputAgeNanoseconds.wrappingAdd(timing.inputAge, ordering: .relaxed)
-            updateMinimum(minOutputLeadNanoseconds, timing.outputLead)
-            updateMaximum(maxOutputLeadNanoseconds, timing.outputLead)
-            totalOutputLeadNanoseconds.wrappingAdd(timing.outputLead, ordering: .relaxed)
+            inputAge.record(timing.inputAge)
+            outputLead.record(timing.outputLead)
             callbackTimingObservations.wrappingAdd(1, ordering: .relaxed)
         }
 
@@ -2412,53 +1814,8 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             _ counter: borrowing Atomic<Int>,
             _ value: Int
         ) {
-            var current = counter.load(ordering: .relaxed)
-            while value < current {
-                let result = counter.compareExchange(
-                    expected: current,
-                    desired: value,
-                    ordering: .relaxed
-                )
-                if result.exchanged {
-                    return
-                }
-                current = result.original
-            }
-        }
-
-        private func updateMinimum(
-            _ counter: borrowing Atomic<UInt64>,
-            _ value: UInt64
-        ) {
-            var current = counter.load(ordering: .relaxed)
-            while value < current {
-                let result = counter.compareExchange(
-                    expected: current,
-                    desired: value,
-                    ordering: .relaxed
-                )
-                if result.exchanged {
-                    return
-                }
-                current = result.original
-            }
-        }
-
-        private func updateMaximum(
-            _ counter: borrowing Atomic<UInt64>,
-            _ value: UInt64
-        ) {
-            var current = counter.load(ordering: .relaxed)
-            while value > current {
-                let result = counter.compareExchange(
-                    expected: current,
-                    desired: value,
-                    ordering: .relaxed
-                )
-                if result.exchanged {
-                    return
-                }
-                current = result.original
+            if value < counter.load(ordering: .relaxed) {
+                counter.min(value, ordering: .relaxed)
             }
         }
 
@@ -2473,128 +1830,24 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
 
     private let control = Mutex(ControlState())
     private let topologyOperation = Mutex(())
-    private let diagnosticTrace = Mutex<AudioEngineDiagnosticTrace?>(nil)
     private let cleanupLedger = CoreAudioResourceCleanupLedger()
 
     public var state: AudioEngineState { control.withLock { $0.state } }
     public var status: AudioEngineStatus { control.withLock { $0.status } }
 
-    // Serialized with graph creation so reconnect recovery cannot change a running renderer's format.
-    private var deviceRestorations: PersistedAudioDeviceRestorationStore
-    private var restorationListener: RestorationDeviceListListener?
-    private var restorationReadback: Task<Void, Never>?
-
-    public init(restorationStoreURL: URL? = nil) {
-        deviceRestorations = PersistedAudioDeviceRestorationStore(
-            url: restorationStoreURL ?? PersistedAudioDeviceRestorationStore.defaultURL()
-        )
-        guard deviceRestorations.hasPendingSettings else { return }
-        topologyOperation.withLock { _ in
-            restorationListener = RestorationDeviceListListener { [weak self] devices, capturedAt in
-                guard let self else { return }
-                self.topologyOperation.withLock { _ in
-                    if let devices { self.deviceRestorations.observeDeviceInventory(devices, capturedAt: capturedAt) }
-                    self.restoreAvailableDeviceSettings()
-                }
-            }
-            restoreAvailableDeviceSettings()
-        }
-    }
-
-    private func restoreAvailableDeviceSettings(verifyOnly: Bool = false) {
-        guard deviceRestorations.hasPendingSettings else { return }
-        let needsReadback = deviceRestorations.restoreAvailableDevices(
-            verifyOnly: verifyOnly, excluding: control.withLock { $0.activeOutput?.uid }
-        )
-        if !deviceRestorations.hasPendingSettings {
-            restorationListener = nil
-            restorationReadback?.cancel()
-            restorationReadback = nil
-        } else if needsReadback {
-            restorationReadback?.cancel()
-            restorationReadback = Task { [weak self] in
-                // Some drivers accept the write before their property reflects its value.
-                // Give them a bounded verification window without repeating the write.
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                guard let self else { return }
-                self.topologyOperation.withLock { _ in
-                    guard !Task.isCancelled else { return }
-                    self.restorationReadback = nil
-                    self.restoreAvailableDeviceSettings(verifyOnly: true)
-                }
-            }
-        }
-    }
-
-    @_spi(GlassEQDiagnostics)
-    public func setDiagnosticTrace(_ trace: AudioEngineDiagnosticTrace?) {
-        diagnosticTrace.withLock { $0 = trace }
-    }
-
-    @_spi(GlassEQDiagnostics)
-    public func startDiagnosticCombinedPath(
-        output: AudioOutputDevice,
-        profile: EQProfile,
-        targetFrameSize: UInt32
-    ) throws {
-        try topologyOperation.withLock { _ in
-            traceDiagnostic {
-                "diagnostic combined start output=\(output.id) physicalBuffer=\(output.bufferFrameSize) targetAggregateBuffer=\(targetFrameSize)"
-            }
-            try startCombinedAggregateAttempt(
-                output: output,
-                profile: profile,
-                targetFrameSize: targetFrameSize,
-                usePhysicalFirstOrdering: false, validateBeforeActivation: {}
-            )
-        }
-    }
-
-    private func traceDiagnostic(
-        hostTimeNanoseconds: UInt64? = nil,
-        _ message: () -> String
-    ) {
-        guard let trace = diagnosticTrace.withLock({ $0 }) else {
-            return
-        }
-        trace(hostTimeNanoseconds, message())
-    }
+    public init() {}
 
     deinit {
-        restorationReadback?.cancel()
         stop()
     }
 
     public func aggregateRouteFingerprint(
         for output: AudioOutputDevice
     ) throws -> AggregateAudioRouteFingerprint? {
-        let freshOutput = try CoreAudioDeviceQuery.outputDevice(id: output.id)
-        let preferredChannels = try? CoreAudioDeviceQuery.preferredStereoChannels(
-            objectID: freshOutput.id
-        )
-        let channelPair = Self.playbackStereoPair(
-            preferredChannels: preferredChannels,
-            outputChannelCount: freshOutput.outputChannelCount
-        )
-        let streamChannelCounts = try CoreAudioDeviceQuery.streamChannelCounts(
-            objectID: freshOutput.id,
-            scope: kAudioDevicePropertyScopeOutput
-        )
-        guard
-            let streamIndex = Self.tapOutputStreamIndex(
-                streamChannelCounts: streamChannelCounts,
-                playbackChannels: channelPair
-            )
-        else {
-            throw AudioEngineInternalError(
-                message: "The selected stereo channels must belong to one mono or stereo output stream."
-            )
-        }
+        let route = try resolveChannelLayout(for: CoreAudioDeviceQuery.outputDevice(id: output.id))
         return AggregateAudioRouteFingerprint(
-            outputDeviceUID: freshOutput.uid,
-            nativeOutputStreamIndex: streamIndex,
-            nominalSampleRate: freshOutput.nominalSampleRate
-        )
+            outputDeviceUID: route.output.uid, nativeOutputStreamIndex: route.outputStreamIndex,
+            nominalSampleRate: route.output.nominalSampleRate)
     }
 
     public var holdsProcessingMute: Bool {
@@ -2611,13 +1864,9 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         try Task.checkCancellation()
         do {
             try acquireProcessingMute()
-            if deviceRestorations.needsAttempt(for: output), control.withLock({ $0.activeOutput?.uid == output.uid }) {
-                stopCombinedResourcesSerialized()
-            }
             try requireCompletedCoreAudioCleanup(operation: "rebuild the protected output")
-            restoreAvailableDeviceSettings()
             try Self.validateDefaultOutput(output)
-            let coldStart = control.withLock { $0.runtime == nil }
+            let coldStart = control.withLock { $0.active?.runtime == nil }
             let headset = output.requiresHeadsetClockQualification
             if headset {
                 stopCombinedResourcesSerialized()
@@ -2642,13 +1891,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             }
         } catch {
             stopCombinedResourcesSerialized()
-            let failure = audioEngineFailure(from: error)
-            control.withLock { state in
-                state.state = .failed(failure.description)
-                state.status =
-                    failure.category == .systemAudioCapturePermission
-                    ? .permissionRequired(failure) : .failed(failure)
-            }
+            _ = recordFailure(error, detachActive: false)
             throw error
         }
     }
@@ -2793,9 +2036,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         usePhysicalFirstOrdering: Bool,
         validateBeforeActivation: () throws -> Void
     ) throws {
-        traceDiagnostic {
-            "combined attempt begin output=\(output.id) physicalBuffer=\(output.bufferFrameSize) targetAggregateBuffer=\(targetFrameSize) physicalFirst=\(usePhysicalFirstOrdering)"
-        }
         control.withLock { state in
             state.status = .starting
         }
@@ -2804,216 +2044,91 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         var preparedAggregate: PreparedCombinedAggregate?
         do {
             let route = try prepareCombinedRoute(output: output)
-            traceDiagnostic {
-                "combined route prepared output=\(route.output.id) physicalBuffer=\(route.output.bufferFrameSize) streamIndex=\(route.outputStreamIndex)"
-            }
-            var detachedAggregate: DetachedCombinedAggregate?
-            var staleTaps: CombinedTapSet?
-
-            control.withLock { state in
-                state.lastTimestampProbe = nil
-                detachedAggregate = detachCombinedAggregateLocked(&state)
+            let previous = control.withLock { state in
                 state.state = .stopped
-
+                return detachActiveRenderer(&state)
+            }
+            if let previous {
+                disposeDetachedCombinedAggregate(previous.renderer)
                 if Self.combinedTapMatchesRoute(
-                    existingOutputUID: state.tapOutputUID,
-                    existingOutputStreamIndex: state.tapOutputStreamIndex,
-                    existingNominalSampleRate: state.tapOutputNominalSampleRate,
-                    output: route.output,
-                    outputStreamIndex: route.outputStreamIndex
-                ),
-                    state.tapID != kAudioObjectUnknown,
-                    state.systemSoundTapID != kAudioObjectUnknown
-                {
-                    taps = CombinedTapSet(
-                        main: state.tapID,
-                        systemSounds: state.systemSoundTapID,
-                        outputUID: route.output.uid,
-                        outputStreamIndex: route.outputStreamIndex,
-                        outputNominalSampleRate: Int64(
-                            route.output.nominalSampleRate.rounded()
-                        )
-                    )
+                    existingOutputUID: previous.taps.outputUID,
+                    existingOutputStreamIndex: previous.taps.outputStreamIndex,
+                    existingNominalSampleRate: previous.taps.outputNominalSampleRate,
+                    output: route.output, outputStreamIndex: route.outputStreamIndex
+                ) {
+                    taps = previous.taps
                 } else {
-                    staleTaps = detachTapSetLocked(&state)
+                    destroyTapSet(previous.taps)
                 }
-            }
-
-            if let detachedAggregate {
-                disposeDetachedCombinedAggregate(detachedAggregate)
-            }
-            if let staleTaps {
-                destroyTapSet(staleTaps)
             }
             try requireCompletedCoreAudioCleanup(operation: "replace the combined audio route")
-
-            if taps == nil {
-                let createdTaps = try createSystemTaps(
-                    output: route.output,
-                    streamIndex: route.outputStreamIndex
-                )
-                taps = CombinedTapSet(
-                    main: createdTaps.main,
-                    systemSounds: createdTaps.systemSounds,
-                    outputUID: route.output.uid,
-                    outputStreamIndex: route.outputStreamIndex,
-                    outputNominalSampleRate: Int64(
-                        route.output.nominalSampleRate.rounded()
-                    )
-                )
-            }
-            guard let taps else {
-                throw AudioEngineInternalError(message: "Core Audio did not create the process taps.")
-            }
-
-            let prepared =
-                if usePhysicalFirstOrdering {
-                    try preparePhysicalFirstCombinedAggregate(
-                        taps: taps,
-                        route: route,
-                        profile: profile,
-                        targetFrameSize: targetFrameSize
-                    )
-                } else {
-                    try prepareCombinedAggregate(
-                        taps: taps,
-                        route: route,
-                        profile: profile,
-                        targetFrameSize: targetFrameSize
-                    )
-                }
+            let selectedTaps = try taps ?? createSystemTaps(output: route.output, streamIndex: route.outputStreamIndex)
+            taps = selectedTaps
+            let prepared = try prepareCombinedAggregate(
+                taps: selectedTaps, route: route, profile: profile, targetFrameSize: targetFrameSize,
+                physicalFirst: usePhysicalFirstOrdering)
             preparedAggregate = prepared
 
-            if !prepared.ioStarted {
-                traceDiagnostic {
-                    "AudioDeviceStart(combined aggregate) begin device=\(prepared.deviceID) buffer=\(prepared.output.bufferFrameSize)"
-                }
-                let startStatus = AudioDeviceStart(prepared.deviceID, prepared.ioProcID)
-                traceDiagnostic {
-                    "AudioDeviceStart(combined aggregate) return status=\(startStatus) device=\(prepared.deviceID)"
-                }
-                try checkOSStatus(
-                    startStatus,
-                    operation: "AudioDeviceStart(combined aggregate)"
-                )
+            if !usePhysicalFirstOrdering {
+                try startAggregateIO(device: prepared.deviceID, proc: prepared.ioProcID, ordering: "combined")
             }
             try qualifyAndActivate(prepared, validateBeforeActivation: validateBeforeActivation)
 
             control.withLock { state in
-                state.tapID = prepared.taps.main
-                state.systemSoundTapID = prepared.taps.systemSounds
-                state.tapOutputUID = prepared.taps.outputUID
-                state.tapOutputStreamIndex = prepared.taps.outputStreamIndex
-                state.tapOutputNominalSampleRate = prepared.taps.outputNominalSampleRate
-                state.aggregateDeviceID = prepared.deviceID
-                state.ioProcID = prepared.ioProcID
-                state.runtime = prepared.runtime
-                state.activeOutput = prepared.output
-                state.activeProfile = prepared.profile
+                state.active = prepared
                 state.state = .running(output: prepared.output)
                 state.status = .running(output: prepared.output)
             }
             preparedAggregate = nil
-            traceDiagnostic {
-                "combined attempt running device=\(prepared.deviceID) buffer=\(prepared.output.bufferFrameSize)"
-            }
         } catch {
-            traceDiagnostic { "combined attempt failed error=\(error)" }
-            let failure = audioEngineFailure(from: error)
-            var failedStateAggregate: DetachedCombinedAggregate?
-            var installedTaps: CombinedTapSet?
-            control.withLock { state in
-                failedStateAggregate = detachCombinedAggregateLocked(&state)
-                installedTaps = detachTapSetLocked(&state)
-                state.activeProfile = nil
-                state.state = .failed(failure.description)
-                if failure.category == .systemAudioCapturePermission {
-                    state.status = .permissionRequired(failure)
-                } else {
-                    state.status = .failed(failure)
-                }
+            if let previous = recordFailure(error, detachActive: true) {
+                // Route discovery failed before this attempt took ownership of the old renderer.
+                disposeDetachedCombinedAggregate(previous.renderer)
+                destroyTapSet(previous.taps)
             }
-
-            let installedTapsMatch =
-                installedTaps?.main == taps?.main
-                && installedTaps?.systemSounds == taps?.systemSounds
-            if let preparedAggregate {
-                disposeDetachedCombinedAggregate(
-                    DetachedCombinedAggregate(
-                        deviceID: preparedAggregate.deviceID,
-                        ioProcID: preparedAggregate.ioProcID,
-                        runtime: preparedAggregate.runtime
-                    )
-                )
-            }
-            let failedStateMatchesPrepared =
-                failedStateAggregate?.deviceID
-                == preparedAggregate?.deviceID
-            if let failedStateAggregate, !failedStateMatchesPrepared {
-                disposeDetachedCombinedAggregate(failedStateAggregate)
-            }
-            if let installedTaps {
-                destroyTapSet(installedTaps)
-            }
-            if let taps, !installedTapsMatch {
-                destroyTapSet(taps)
-            }
+            if let preparedAggregate { disposeDetachedCombinedAggregate(preparedAggregate.resources) }
+            if let taps { destroyTapSet(taps) }
             throw error
+        }
+    }
+
+    private func recordFailure(
+        _ error: Error, detachActive: Bool
+    ) -> (renderer: DetachedCombinedAggregate, taps: CombinedTapSet)? {
+        let status = Self.status(from: error)
+        let description: String =
+            switch status {
+            case .permissionRequired(let failure), .failed(let failure): failure.description
+            default: String(describing: error)
+            }
+        return control.withLock { state in
+            state.state = .failed(description)
+            state.status = status
+            return detachActive ? detachActiveRenderer(&state) : nil
         }
     }
 
     private func qualifyAndActivate(
         _ prepared: PreparedCombinedAggregate, validateBeforeActivation: () throws -> Void
     ) throws {
-        let qualificationCallbacks = Self.startupQualificationCallbacks
-        let qualificationTimeout = Self.startupQualificationTimeout(
-            frameCount: Int(prepared.output.bufferFrameSize),
-            sampleRate: prepared.output.nominalSampleRate,
-            minimumConsecutiveCallbacks: qualificationCallbacks
-        )
-        let qualification = prepared.runtime.waitForQualifiedStartup(
-            minimumConsecutiveCallbacks: qualificationCallbacks,
-            timeout: qualificationTimeout
-        )
-        if let firstCallbackHostTime = prepared.runtime.firstRenderCallbackHostTime() {
-            traceDiagnostic(hostTimeNanoseconds: firstCallbackHostTime) {
-                "combined first callback device=\(prepared.deviceID)"
+        func qualify(callbacks: UInt64) throws {
+            let frameCount = Int(prepared.output.bufferFrameSize)
+            let validCallbackStreak = prepared.runtime.waitForQualifiedStartup(
+                minimumConsecutiveCallbacks: callbacks,
+                timeout: Self.startupQualificationTimeout(
+                    frameCount: frameCount, sampleRate: prepared.output.nominalSampleRate,
+                    minimumConsecutiveCallbacks: callbacks))
+            try Task.checkCancellation()
+            guard validCallbackStreak >= callbacks else {
+                throw AggregateStartupQualificationError(expectedFrameCount: frameCount)
             }
         }
-        traceDiagnostic {
-            "combined startup qualification validStreak=\(qualification.validCallbackStreak) observed=\(qualification.observedCallbacks) rejected=\(qualification.rejectedCallbacks)"
-        }
-        try Task.checkCancellation()
-        guard qualification.validCallbackStreak >= qualificationCallbacks else {
-            throw AggregateStartupQualificationError(
-                expectedFrameCount: Int(prepared.output.bufferFrameSize),
-                snapshot: qualification
-            )
-        }
+        try qualify(callbacks: Self.startupQualificationCallbacks)
         prepared.runtime.beginStartupProbation()
-        let probationCallbacks = Self.probationCallbackCount(for: prepared.output)
-        let probation = prepared.runtime.waitForQualifiedStartup(
-            minimumConsecutiveCallbacks: probationCallbacks,
-            timeout: Self.startupQualificationTimeout(
-                frameCount: Int(prepared.output.bufferFrameSize),
-                sampleRate: prepared.output.nominalSampleRate,
-                minimumConsecutiveCallbacks: probationCallbacks
-            )
-        )
-        traceDiagnostic {
-            "combined startup probation validStreak=\(probation.validCallbackStreak) observed=\(probation.observedCallbacks) rejected=\(probation.rejectedCallbacks)"
-        }
-        try Task.checkCancellation()
-        guard probation.validCallbackStreak >= probationCallbacks else {
-            throw AggregateStartupQualificationError(
-                expectedFrameCount: Int(prepared.output.bufferFrameSize),
-                snapshot: probation
-            )
-        }
-
+        try qualify(callbacks: Self.probationCallbackCount(for: prepared.output))
         try validateBeforeActivation()
         try Task.checkCancellation()
-        prepared.runtime.activate()
+        prepared.runtime.setOutputMuted(false)
     }
 
     static func probationCallbackCount(for output: AudioOutputDevice) -> UInt64 {
@@ -3026,6 +2141,10 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         let freshOutput = try CoreAudioDeviceQuery.outputDevice(id: output.id)
         _ = try Self.supportedRuntimeChannelCount(for: freshOutput)
         try Self.validatePlaybackCallbackCapacity(for: freshOutput)
+        return try resolveChannelLayout(for: freshOutput)
+    }
+
+    private func resolveChannelLayout(for freshOutput: AudioOutputDevice) throws -> CombinedRoutePreparation {
         let preferredChannels = try? CoreAudioDeviceQuery.preferredStereoChannels(
             objectID: freshOutput.id
         )
@@ -3056,354 +2175,109 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     }
 
     private func prepareCombinedAggregate(
-        taps: CombinedTapSet,
-        route: CombinedRoutePreparation,
-        profile: EQProfile,
-        targetFrameSize: UInt32
+        taps: CombinedTapSet, route: CombinedRoutePreparation, profile: EQProfile,
+        targetFrameSize: UInt32, physicalFirst: Bool
     ) throws -> PreparedCombinedAggregate {
-        var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
-        var ioProcID: AudioDeviceIOProcID?
-        var runtime: AudioRuntime?
-
+        let counts = try validatedTapChannelCounts(taps: taps, route: route)
+        let tapChannels = counts.main + counts.systemSounds
+        let ordering = physicalFirst ? "physical-first" : "combined"
+        let initialTaps = physicalFirst ? nil : try taps.readUIDs()
+        let device = try createAggregateDevice(output: route.output, tapUIDs: initialTaps)
+        var resources = DetachedCombinedAggregate(deviceID: device)
         do {
-            let tapChannelCounts = try validatedTapChannelCounts(
-                taps: taps,
-                route: route
-            )
-            traceDiagnostic {
-                "prepare combined aggregate begin physicalDevice=\(route.output.id) targetBuffer=\(targetFrameSize)"
-            }
-            let aggregateCreation = try createCombinedAggregateDevice(
-                tapID: taps.main,
-                systemSoundTapID: taps.systemSounds,
-                output: route.output
-            )
-            aggregateDeviceID = aggregateCreation.deviceID
-            try waitUntilAggregateIsAlive(aggregateDeviceID)
-            traceDiagnostic {
-                "verify aggregate composition begin device=\(aggregateDeviceID)"
-            }
-            let tapUIDOrder = try verifyAggregateComposition(
-                aggregateDeviceID,
-                output: route.output,
-                expectedTapDriftCompensation: [
-                    aggregateCreation.mainTapUID: true,
-                    aggregateCreation.systemSoundTapUID: true,
-                ]
-            )
-            traceDiagnostic {
-                "verify aggregate composition end device=\(aggregateDeviceID)"
-            }
-
-            let aggregate = try tuneAggregateBufferFrameSize(
-                deviceID: aggregateDeviceID,
-                targetFrameSize: targetFrameSize
-            )
-            traceDiagnostic {
-                "aggregate buffer ready device=\(aggregateDeviceID) requested=\(targetFrameSize) actual=\(aggregate.bufferFrameSize)"
+            try waitUntilAggregateIsAlive(device)
+            var aggregate: AudioOutputDevice
+            let mainTapIndex: Int
+            if let initialTaps {
+                let order = try verifyAggregateComposition(
+                    device, output: route.output,
+                    expectedTapDriftCompensation: [initialTaps.main: true, initialTaps.systemSounds: true])
+                // Composition verification establishes exact membership, but HAL may reorder the taps.
+                mainTapIndex = order.first == initialTaps.main ? 0 : 1
+                aggregate = try tuneAggregateBufferFrameSize(deviceID: device, targetFrameSize: targetFrameSize)
+            } else {
+                mainTapIndex = 0
+                aggregate = try CoreAudioDeviceQuery.outputDevice(id: device)
             }
             try Self.validatePlaybackCallbackCapacity(for: aggregate)
-            let mainTapChannelCount = tapChannelCounts.main
-            let systemSoundTapChannelCount = tapChannelCounts.systemSounds
-            let physicalInputChannelCount = try CoreAudioDeviceQuery.getChannelCount(
-                objectID: route.output.id,
-                scope: kAudioDevicePropertyScopeInput
-            )
-            let aggregateInputChannelCount = try CoreAudioDeviceQuery.getChannelCount(
-                objectID: aggregateDeviceID,
-                scope: kAudioDevicePropertyScopeInput
-            )
-            guard let mainTapIndex = tapUIDOrder.firstIndex(of: aggregateCreation.mainTapUID),
-                let systemSoundTapIndex = tapUIDOrder.firstIndex(
-                    of: aggregateCreation.systemSoundTapUID
-                ),
-                let tapInputChannelOffsets = Self.tapInputChannelOffsets(
-                    physicalInputChannelCount: physicalInputChannelCount,
-                    aggregateInputChannelCount: aggregateInputChannelCount,
-                    mainTapChannelCount: mainTapChannelCount,
-                    systemSoundTapChannelCount: systemSoundTapChannelCount,
-                    mainTapIndex: mainTapIndex,
-                    systemSoundTapIndex: systemSoundTapIndex
+            let physicalChannels = try CoreAudioDeviceQuery.getChannelCount(
+                objectID: route.output.id, scope: kAudioDevicePropertyScopeInput)
+            let aggregateChannels =
+                physicalFirst
+                ? physicalChannels + tapChannels
+                : try CoreAudioDeviceQuery.getChannelCount(objectID: device, scope: kAudioDevicePropertyScopeInput)
+            guard
+                let offsets = Self.tapInputChannelOffsets(
+                    physicalInputChannelCount: physicalChannels, aggregateInputChannelCount: aggregateChannels,
+                    mainTapChannelCount: counts.main, systemSoundTapChannelCount: counts.systemSounds,
+                    mainTapIndex: mainTapIndex, systemSoundTapIndex: 1 - mainTapIndex
                 )
             else {
                 throw AudioEngineInternalError(
-                    message: "The aggregate input layout does not match its physical output and process taps."
-                )
+                    message: physicalFirst
+                        ? "The anticipated physical-first aggregate input layout is invalid."
+                        : "The aggregate input layout does not match its physical output and process taps.")
             }
-
-            let renderConfiguration = try EQRenderConfiguration.prepare(
-                profile: profile,
-                sampleRate: aggregate.nominalSampleRate,
-                channelCount: mainTapChannelCount,
-                maximumUsableFrequency: EQRouteFrequencyPolicy.maximumUsableFrequency(
-                    sampleRate: aggregate.nominalSampleRate
-                )
-            )
-            let preparedRuntime = AudioRuntime(
-                renderConfiguration: renderConfiguration,
-                inputChannelOffset: tapInputChannelOffsets.main,
-                systemSoundInputChannelOffset: tapInputChannelOffsets.systemSounds,
+            let configuration = try Self.prepareDSP(
+                profile, sampleRate: aggregate.nominalSampleRate, channelCount: counts.main)
+            let runtime = AudioRuntime(
+                renderConfiguration: configuration, inputChannelOffset: offsets.main,
+                systemSoundInputChannelOffset: offsets.systemSounds,
                 expectedCallbackFrames: Int(aggregate.bufferFrameSize),
-                maxCallbackFrames: Self.maximumSupportedCallbackFrames
-            )
-            runtime = preparedRuntime
-            preparedRuntime.setPlaybackChannelPair(
-                left: route.channelPair.left,
-                right: route.channelPair.right
-            )
-
-            guard
-                let preparedIOProcID = try createCombinedIOProc(
-                    deviceID: aggregateDeviceID,
-                    runtime: preparedRuntime
-                )
-            else {
+                maxCallbackFrames: Self.maximumSupportedCallbackFrames)
+            resources.runtime = runtime
+            runtime.setPlaybackChannelPair(left: route.channelPair.left, right: route.channelPair.right)
+            guard let proc = try createCombinedIOProc(deviceID: device, runtime: runtime) else {
                 throw CoreAudioError(
-                    operation: "AudioDeviceCreateIOProcIDWithBlock(combined aggregate) returned nil",
-                    status: kAudioHardwareUnspecifiedError
+                    operation: "AudioDeviceCreateIOProcIDWithBlock(\(ordering) aggregate) returned nil",
+                    status: kAudioHardwareUnspecifiedError)
+            }
+            resources.ioProcID = proc
+            let tapInputChannelOffset = min(offsets.main, offsets.systemSounds)
+            if physicalFirst {
+                try disableAllInputStreams(deviceID: device, ioProcID: proc)
+                try startAggregateIO(device: device, proc: proc, ordering: ordering)
+                // Keep the physical clock running with inputs disabled while HAL attaches and publishes the taps.
+                let uids = try taps.readUIDs()
+                try attachTapsToRunningAggregate(taps: taps, aggregateDeviceID: device)
+                try waitUntilAggregateHasSubtaps(device, expectedTapIDs: [taps.main, taps.systemSounds])
+                try verifyPhysicalFirstAggregateComposition(
+                    device, output: route.output, expectedTapUIDOrder: [uids.main, uids.systemSounds])
+                let usage = try Self.waitForPhysicalFirstAggregateTapLayout(
+                    tapChannelOffset: tapInputChannelOffset,
+                    tapChannelCount: tapChannels,
+                    readStreamChannelCounts: {
+                        try CoreAudioDeviceQuery.streamChannelCounts(
+                            objectID: device,
+                            scope: kAudioDevicePropertyScopeInput
+                        )
+                    }
                 )
+                try applyInputStreamUsage(
+                    usage, deviceID: device, ioProcID: proc,
+                    failure: "Core Audio did not disable the aggregate's physical input streams.")
+                aggregate = try tuneAggregateBufferFrameSize(deviceID: device, targetFrameSize: targetFrameSize)
+                try Self.validatePlaybackCallbackCapacity(for: aggregate)
+                runtime.updateExpectedCallbackFrames(appliedFrameCount: aggregate.bufferFrameSize)
+            } else {
+                try configureInputStreamUsage(
+                    deviceID: device, ioProcID: proc,
+                    tapInputChannelOffset: tapInputChannelOffset, tapChannelCount: tapChannels)
             }
-            ioProcID = preparedIOProcID
-            traceDiagnostic {
-                "set aggregate IOProc stream usage begin device=\(aggregateDeviceID)"
-            }
-            try configureInputStreamUsage(
-                deviceID: aggregateDeviceID,
-                ioProcID: preparedIOProcID,
-                tapInputChannelOffset: min(
-                    tapInputChannelOffsets.main,
-                    tapInputChannelOffsets.systemSounds
-                ),
-                tapChannelCount: mainTapChannelCount + systemSoundTapChannelCount
-            )
-            traceDiagnostic {
-                "set aggregate IOProc stream usage end device=\(aggregateDeviceID)"
-            }
-            var activeOutput = route.output
-            activeOutput.bufferFrameSize = aggregate.bufferFrameSize
+
+            var output = route.output
+            output.bufferFrameSize = aggregate.bufferFrameSize
             return PreparedCombinedAggregate(
-                taps: taps,
-                deviceID: aggregateDeviceID,
-                ioProcID: preparedIOProcID,
-                runtime: preparedRuntime,
-                output: activeOutput,
-                profile: profile,
-                ioStarted: false
-            )
+                taps: taps, deviceID: device, ioProcID: proc, runtime: runtime,
+                output: output, profile: profile)
         } catch {
-            disposeDetachedCombinedAggregate(
-                DetachedCombinedAggregate(
-                    deviceID: aggregateDeviceID,
-                    ioProcID: ioProcID,
-                    runtime: runtime
-                ),
-                fadeOut: false
-            )
+            disposeDetachedCombinedAggregate(resources, fadeOut: false)
             throw error
         }
     }
 
-    private func preparePhysicalFirstCombinedAggregate(
-        taps: CombinedTapSet,
-        route: CombinedRoutePreparation,
-        profile: EQProfile,
-        targetFrameSize: UInt32
-    ) throws -> PreparedCombinedAggregate {
-        var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
-        var ioProcID: AudioDeviceIOProcID?
-        var runtime: AudioRuntime?
-
-        do {
-            let tapChannelCounts = try validatedTapChannelCounts(
-                taps: taps,
-                route: route
-            )
-            traceDiagnostic {
-                "prepare physical-first aggregate begin physicalDevice=\(route.output.id) incumbentBuffer=\(route.output.bufferFrameSize) targetBuffer=\(targetFrameSize)"
-            }
-            aggregateDeviceID = try createPhysicalOnlyAggregateDevice(output: route.output)
-            try waitUntilAggregateIsAlive(aggregateDeviceID)
-            let initialAggregate = try CoreAudioDeviceQuery.outputDevice(id: aggregateDeviceID)
-            traceDiagnostic {
-                "physical-first aggregate alive device=\(aggregateDeviceID) buffer=\(initialAggregate.bufferFrameSize)"
-            }
-            try Self.validatePlaybackCallbackCapacity(for: initialAggregate)
-
-            let mainTapChannelCount = tapChannelCounts.main
-            let systemSoundTapChannelCount = tapChannelCounts.systemSounds
-            let physicalInputChannelCount = try CoreAudioDeviceQuery.getChannelCount(
-                objectID: route.output.id,
-                scope: kAudioDevicePropertyScopeInput
-            )
-            let expectedAggregateInputChannelCount =
-                physicalInputChannelCount
-                + mainTapChannelCount
-                + systemSoundTapChannelCount
-            guard
-                let expectedTapInputChannelOffsets = Self.tapInputChannelOffsets(
-                    physicalInputChannelCount: physicalInputChannelCount,
-                    aggregateInputChannelCount: expectedAggregateInputChannelCount,
-                    mainTapChannelCount: mainTapChannelCount,
-                    systemSoundTapChannelCount: systemSoundTapChannelCount
-                )
-            else {
-                throw AudioEngineInternalError(
-                    message: "The anticipated physical-first aggregate input layout is invalid."
-                )
-            }
-
-            let renderConfiguration = try EQRenderConfiguration.prepare(
-                profile: profile,
-                sampleRate: initialAggregate.nominalSampleRate,
-                channelCount: mainTapChannelCount,
-                maximumUsableFrequency: EQRouteFrequencyPolicy.maximumUsableFrequency(
-                    sampleRate: initialAggregate.nominalSampleRate
-                )
-            )
-            let preparedRuntime = AudioRuntime(
-                renderConfiguration: renderConfiguration,
-                inputChannelOffset: expectedTapInputChannelOffsets.main,
-                systemSoundInputChannelOffset: expectedTapInputChannelOffsets.systemSounds,
-                expectedCallbackFrames: Int(initialAggregate.bufferFrameSize),
-                maxCallbackFrames: Self.maximumSupportedCallbackFrames
-            )
-            runtime = preparedRuntime
-            preparedRuntime.setPlaybackChannelPair(
-                left: route.channelPair.left,
-                right: route.channelPair.right
-            )
-            guard
-                let preparedIOProcID = try createCombinedIOProc(
-                    deviceID: aggregateDeviceID,
-                    runtime: preparedRuntime
-                )
-            else {
-                throw CoreAudioError(
-                    operation: "AudioDeviceCreateIOProcIDWithBlock(physical-first aggregate) returned nil",
-                    status: kAudioHardwareUnspecifiedError
-                )
-            }
-            ioProcID = preparedIOProcID
-
-            traceDiagnostic {
-                "disable physical-first aggregate input streams begin device=\(aggregateDeviceID)"
-            }
-            try disableAllInputStreams(
-                deviceID: aggregateDeviceID,
-                ioProcID: preparedIOProcID
-            )
-            traceDiagnostic {
-                "disable physical-first aggregate input streams end device=\(aggregateDeviceID)"
-            }
-
-            traceDiagnostic {
-                "AudioDeviceStart(physical-first aggregate) begin device=\(aggregateDeviceID) buffer=\(initialAggregate.bufferFrameSize)"
-            }
-            let startStatus = AudioDeviceStart(aggregateDeviceID, preparedIOProcID)
-            traceDiagnostic {
-                "AudioDeviceStart(physical-first aggregate) return status=\(startStatus) device=\(aggregateDeviceID)"
-            }
-            try checkOSStatus(
-                startStatus,
-                operation: "AudioDeviceStart(physical-first aggregate)"
-            )
-
-            // The running physical-only IOProc keeps the hardware timebase stable. Its physical
-            // input streams are disabled above; setSubtaps publishes only the tap inputs below.
-            let aggregateCreation = try attachTapsToRunningAggregate(
-                taps: taps,
-                aggregateDeviceID: aggregateDeviceID
-            )
-            try waitUntilAggregateHasSubtaps(
-                aggregateDeviceID,
-                expectedTapIDs: [taps.main, taps.systemSounds]
-            )
-            let tapUIDOrder = try verifyPhysicalFirstAggregateComposition(
-                aggregateDeviceID,
-                output: route.output,
-                expectedTapUIDOrder: [
-                    aggregateCreation.mainTapUID,
-                    aggregateCreation.systemSoundTapUID,
-                ]
-            )
-            let aggregateInputChannelCount = try CoreAudioDeviceQuery.getChannelCount(
-                objectID: aggregateDeviceID,
-                scope: kAudioDevicePropertyScopeInput
-            )
-            guard
-                let mainTapIndex = tapUIDOrder.firstIndex(
-                    of: aggregateCreation.mainTapUID
-                ),
-                let systemSoundTapIndex = tapUIDOrder.firstIndex(
-                    of: aggregateCreation.systemSoundTapUID
-                ),
-                let actualTapInputChannelOffsets = Self.tapInputChannelOffsets(
-                    physicalInputChannelCount: physicalInputChannelCount,
-                    aggregateInputChannelCount: aggregateInputChannelCount,
-                    mainTapChannelCount: mainTapChannelCount,
-                    systemSoundTapChannelCount: systemSoundTapChannelCount,
-                    mainTapIndex: mainTapIndex,
-                    systemSoundTapIndex: systemSoundTapIndex
-                ),
-                actualTapInputChannelOffsets.main == expectedTapInputChannelOffsets.main,
-                actualTapInputChannelOffsets.systemSounds
-                    == expectedTapInputChannelOffsets.systemSounds
-            else {
-                throw AudioEngineInternalError(
-                    message: "The live aggregate tap layout does not match the prepared audio runtime."
-                )
-            }
-
-            traceDiagnostic {
-                "set physical-first aggregate IOProc stream usage begin device=\(aggregateDeviceID)"
-            }
-            try configureInputStreamUsage(
-                deviceID: aggregateDeviceID,
-                ioProcID: preparedIOProcID,
-                tapInputChannelOffset: min(
-                    actualTapInputChannelOffsets.main,
-                    actualTapInputChannelOffsets.systemSounds
-                ),
-                tapChannelCount: mainTapChannelCount + systemSoundTapChannelCount
-            )
-            traceDiagnostic {
-                "set physical-first aggregate IOProc stream usage end device=\(aggregateDeviceID)"
-            }
-
-            let aggregate = try tuneAggregateBufferFrameSize(
-                deviceID: aggregateDeviceID,
-                targetFrameSize: targetFrameSize
-            )
-            traceDiagnostic {
-                "physical-first aggregate buffer ready device=\(aggregateDeviceID) requested=\(targetFrameSize) actual=\(aggregate.bufferFrameSize)"
-            }
-            try Self.validatePlaybackCallbackCapacity(for: aggregate)
-            preparedRuntime.updateExpectedCallbackFrames(
-                appliedFrameCount: aggregate.bufferFrameSize
-            )
-
-            var activeOutput = route.output
-            activeOutput.bufferFrameSize = aggregate.bufferFrameSize
-            return PreparedCombinedAggregate(
-                taps: taps,
-                deviceID: aggregateDeviceID,
-                ioProcID: preparedIOProcID,
-                runtime: preparedRuntime,
-                output: activeOutput,
-                profile: profile,
-                ioStarted: true
-            )
-        } catch {
-            disposeDetachedCombinedAggregate(
-                DetachedCombinedAggregate(
-                    deviceID: aggregateDeviceID,
-                    ioProcID: ioProcID,
-                    runtime: runtime
-                ),
-                fadeOut: false
-            )
-            throw error
-        }
+    private func startAggregateIO(device: AudioObjectID, proc: AudioDeviceIOProcID, ordering: String) throws {
+        try checkOSStatus(AudioDeviceStart(device, proc), operation: "AudioDeviceStart(\(ordering) aggregate)")
     }
 
     public func update(profile: EQProfile) throws {
@@ -3412,7 +2286,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 return
             }
             let output = try Self.profileUpdateOutput(
-                control.withLock { $0.activeOutput }
+                control.withLock { $0.active?.output }
             )
             try startProtectedAggregate(output: output, profile: profile)
         }
@@ -3422,99 +2296,27 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     public func updateDSP(
         profile: EQProfile
     ) -> DSPTransitionProgress.Target? {
-        guard
-            let preparation = control.withLock({ state -> (AudioRuntime, EQProfile, Double)? in
-                guard let runtime = state.runtime,
-                    let activeProfile = state.activeProfile
-                else {
-                    return nil
-                }
-                let maximumUsableFrequency = EQRouteFrequencyPolicy.maximumUsableFrequency(
-                    sampleRate: runtime.sampleRate
-                )
-                return (runtime, activeProfile, maximumUsableFrequency)
-            })
-        else {
-            return nil
-        }
-        let (runtime, activeProfile, maximumUsableFrequency) = preparation
-        guard
-            let preparedConfig = try? EQRenderConfiguration.prepare(
-                profile: profile,
-                sampleRate: runtime.sampleRate,
-                channelCount: runtime.channelCount,
-                maximumUsableFrequency: maximumUsableFrequency
-            )
-        else {
-            return nil
-        }
-        return control.withLock { state in
-            guard state.runtime === runtime,
-                state.activeProfile == activeProfile
-            else {
-                return nil
-            }
-            guard
-                Self.canHotSwapDSP(
-                    from: activeProfile,
-                    to: profile,
-                    sampleRate: runtime.sampleRate,
-                    channelCount: runtime.channelCount,
-                    maximumUsableFrequency: maximumUsableFrequency,
-                    preparedConfiguration: preparedConfig
-                )
-            else {
-                return nil
-            }
-            runtime.setProgrammeComparisonSelection(.equalized)
-            runtime.drainDSPConfigBoxes()
-            let target = runtime.publishPendingDSPConfig(preparedConfig)
-            state.activeProfile = profile
-            return target
-        }
+        publishDSP(profile, startsComparison: false)
     }
 
     @discardableResult
     public func beginProgrammeComparison(profile: EQProfile) -> Bool {
-        guard !profile.isBypassed else {
-            return false
-        }
-        guard
-            let preparation = control.withLock({ state -> (AudioRuntime, EQProfile)? in
-                guard let runtime = state.runtime,
-                    let activeProfile = state.activeProfile
-                else {
-                    return nil
-                }
-                return (runtime, activeProfile)
-            })
-        else {
-            return false
-        }
-        let (runtime, activeProfile) = preparation
-        let maximumUsableFrequency = EQRouteFrequencyPolicy.maximumUsableFrequency(
-            sampleRate: runtime.sampleRate
-        )
-        guard
-            let equalizedConfig = try? EQRenderConfiguration.prepare(
-                profile: profile,
-                sampleRate: runtime.sampleRate,
-                channelCount: runtime.channelCount,
-                maximumUsableFrequency: maximumUsableFrequency
-            )
-        else {
-            return false
-        }
+        !profile.isBypassed && publishDSP(profile, startsComparison: true) != nil
+    }
+
+    private func publishDSP(_ profile: EQProfile, startsComparison: Bool) -> DSPTransitionProgress.Target? {
+        guard let (runtime, activeProfile) = control.withLock({ $0.active.map { ($0.runtime, $0.profile) } }),
+            let config = try? Self.prepareDSP(
+                profile, sampleRate: runtime.sampleRate, channelCount: runtime.channelCount)
+        else { return nil }
+
         return control.withLock { state in
-            guard state.runtime === runtime,
-                state.activeProfile == activeProfile
-            else {
-                return false
-            }
+            guard state.active?.runtime === runtime, state.active?.profile == activeProfile else { return nil }
             runtime.setProgrammeComparisonSelection(.equalized)
             runtime.drainDSPConfigBoxes()
-            runtime.publishPendingDSPConfig(equalizedConfig, startsComparison: true)
-            return true
+            let target = runtime.publishPendingDSPConfig(config, startsComparison: startsComparison)
+            if !startsComparison { state.active?.profile = profile }
+            return target
         }
     }
 
@@ -3522,17 +2324,17 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         _ selection: EQProgrammeComparisonSelection
     ) {
         control.withLock { state in
-            state.runtime?.setProgrammeComparisonSelection(selection)
+            state.active?.runtime.setProgrammeComparisonSelection(selection)
         }
     }
 
     public func snapshotProgrammeComparison() -> EQProgrammeComparisonSnapshot {
-        return control.withLock { $0.runtime }?.snapshotProgrammeComparison()
+        return control.withLock { $0.active?.runtime }?.snapshotProgrammeComparison()
             ?? EQProgrammeComparisonSnapshot()
     }
 
     public func dspTransitionProgress() -> DSPTransitionProgress {
-        return control.withLock { $0.runtime }?.dspTransitionProgress() ?? DSPTransitionProgress()
+        return control.withLock { $0.active?.runtime }?.dspTransitionProgress() ?? DSPTransitionProgress()
     }
 
     public func setPreferredAggregateBufferFrameSize(_ frameSize: UInt32) {
@@ -3545,15 +2347,11 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     }
 
     public func muteOutputForTransition() {
-        control.withLock { state in
-            state.runtime?.muteOutputForTransition()
-        }
+        control.withLock { $0.active?.runtime.setOutputMuted(true) }
     }
 
     public func resumeOutputAfterCancelledTransition() {
-        control.withLock { state in
-            state.runtime?.resumeOutputAfterCancelledTransition()
-        }
+        control.withLock { $0.active?.runtime.setOutputMuted(false) }
     }
 
     public func stop() {
@@ -3569,25 +2367,11 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     }
 
     public func snapshotMetrics() -> AudioEngineMetrics {
-        return control.withLock { $0.runtime }?.snapshotMetrics() ?? AudioEngineMetrics()
-    }
-
-    public func snapshotTimestampProbeRecords() -> [AudioTimestampProbeRecord] {
-        control.withLock { $0.lastTimestampProbe }?.records ?? []
+        control.withLock { $0.active?.runtime }?.snapshotMetrics() ?? AudioEngineMetrics()
     }
 
     public func snapshotLatencyMetadata() -> AudioEngineLatencyMetadata? {
-        let route = control.withLock { state -> (AudioObjectID, AudioObjectID)? in
-            guard let output = state.activeOutput,
-                state.aggregateDeviceID != kAudioObjectUnknown
-            else {
-                return nil
-            }
-            return (output.id, state.aggregateDeviceID)
-        }
-        guard let route else {
-            return nil
-        }
+        guard let route = control.withLock({ $0.active.map { ($0.output.id, $0.deviceID) } }) else { return nil }
         return AudioEngineLatencyMetadata(
             physicalDevice: Self.latencyMetadata(deviceID: route.0),
             aggregateDevice: Self.latencyMetadata(deviceID: route.1)
@@ -3595,61 +2379,36 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     }
 
     public func resetDiagnostics() {
-        control.withLock { $0.runtime }?.resetMetrics()
+        control.withLock { $0.active?.runtime }?.resetMetrics()
     }
 
     #if DEBUG
         public func simulateRenderStallForTesting() {
-            control.withLock { $0.runtime }?.simulateRenderStallForTesting()
+            control.withLock { $0.active?.runtime }?.simulateRenderStallForTesting()
         }
     #endif
 
     private func stopCombinedResourcesSerialized(
         restoringDirectPlayback: Bool = false
     ) {
-        var detachedAggregate: DetachedCombinedAggregate?
-        var detachedTaps: CombinedTapSet?
-        control.withLock { state in
-            detachedAggregate = detachCombinedAggregateLocked(&state)
-            detachedTaps = detachTapSetLocked(&state)
-            state.activeProfile = nil
+        let previous = control.withLock { state in
             state.state = .stopped
             state.status = .stopped
+            return detachActiveRenderer(&state)
         }
-        // Explicit handback skips the fade and destroys the taps immediately after the aggregate;
-        // rebuild teardown retains the fade before replacing the graph.
-        if let detachedAggregate {
-            disposeDetachedCombinedAggregate(
-                detachedAggregate,
-                fadeOut: !restoringDirectPlayback
-            )
-        }
-        if let detachedTaps {
-            destroyTapSet(detachedTaps)
+        // Explicit handback releases capture immediately. Route rebuilds fade first.
+        if let previous {
+            disposeDetachedCombinedAggregate(previous.renderer, fadeOut: !restoringDirectPlayback)
+            destroyTapSet(previous.taps)
         }
     }
 
-    private func detachCombinedAggregateLocked(
+    private func detachActiveRenderer(
         _ state: inout ControlState
-    ) -> DetachedCombinedAggregate? {
-        guard
-            state.aggregateDeviceID != kAudioObjectUnknown || state.ioProcID != nil || state.runtime != nil
-        else {
-            return nil
-        }
-        let snapshot = TimestampProbeSnapshot()
-        state.lastTimestampProbe = snapshot
-        let detached = DetachedCombinedAggregate(
-            deviceID: state.aggregateDeviceID,
-            ioProcID: state.ioProcID,
-            runtime: state.runtime,
-            timestampProbe: snapshot
-        )
-        state.aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
-        state.ioProcID = nil
-        state.runtime = nil
-        state.activeOutput = nil
-        return detached
+    ) -> (renderer: DetachedCombinedAggregate, taps: CombinedTapSet)? {
+        guard let active = state.active else { return nil }
+        state.active = nil
+        return (active.resources, active.taps)
     }
 
     private func disposeDetachedCombinedAggregate(
@@ -3663,71 +2422,22 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         let runtime = detached.runtime
         var resources = CoreAudioResourceCleanupLedger.PendingResources(
             operation: "dispose combined aggregate",
-            completion: { [snapshot = detached.timestampProbe] in
-                if let snapshot, let runtime {
-                    snapshot.publish(runtime.snapshotTimestampProbeRecords())
-                }
-                runtime?.drainDSPConfigBoxes()
-            }
+            completion: { runtime?.drainDSPConfigBoxes() }
         )
         if detached.deviceID != kAudioObjectUnknown,
             let ioProcID = detached.ioProcID
         {
-            resources.ioProcs.append(
-                .init(
-                    deviceID: detached.deviceID,
-                    ioProcID: ioProcID
-                ))
+            resources.ioProcs.append(.init(deviceID: detached.deviceID, ioProcID: ioProcID))
         }
         if detached.deviceID != kAudioObjectUnknown {
             resources.aggregateDeviceIDs.append(detached.deviceID)
         }
-        if !cleanupLedger.dispose(resources) {
-            traceDiagnostic {
-                "Core Audio cleanup deferred operation=dispose combined aggregate pending=\(cleanupLedger.pendingCount)"
-            }
-        }
-    }
-
-    private func detachTapSetLocked(_ state: inout ControlState) -> CombinedTapSet? {
-        let tapSet: CombinedTapSet?
-        if state.tapID != kAudioObjectUnknown || state.systemSoundTapID != kAudioObjectUnknown {
-            tapSet = CombinedTapSet(
-                main: state.tapID,
-                systemSounds: state.systemSoundTapID,
-                outputUID: state.tapOutputUID ?? "",
-                outputStreamIndex: state.tapOutputStreamIndex ?? 0,
-                outputNominalSampleRate: state.tapOutputNominalSampleRate ?? 0
-            )
-        } else {
-            tapSet = nil
-        }
-        state.tapID = AudioObjectID(kAudioObjectUnknown)
-        state.systemSoundTapID = AudioObjectID(kAudioObjectUnknown)
-        state.tapOutputUID = nil
-        state.tapOutputStreamIndex = nil
-        state.tapOutputNominalSampleRate = nil
-        return tapSet
+        _ = cleanupLedger.dispose(resources)
     }
 
     private func destroyTapSet(_ taps: CombinedTapSet) {
-        var resources = CoreAudioResourceCleanupLedger.PendingResources(
-            operation: "destroy combined process taps"
-        )
-        if taps.main != kAudioObjectUnknown {
-            resources.tapIDs.append(taps.main)
-        }
-        if taps.systemSounds != kAudioObjectUnknown {
-            resources.tapIDs.append(taps.systemSounds)
-        }
-        guard !resources.tapIDs.isEmpty else {
-            return
-        }
-        if !cleanupLedger.dispose(resources) {
-            traceDiagnostic {
-                "Core Audio cleanup deferred operation=destroy combined process taps pending=\(cleanupLedger.pendingCount)"
-            }
-        }
+        _ = cleanupLedger.dispose(
+            .init(operation: "destroy combined process taps", tapIDs: [taps.main, taps.systemSounds]))
     }
 
     private func requireCompletedCoreAudioCleanup(operation: String) throws {
@@ -3739,9 +2449,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 0.01)
             }
         }
-        traceDiagnostic {
-            "Core Audio cleanup still pending before \(operation) count=\(cleanupLedger.pendingCount)"
-        }
         throw CoreAudioError(
             operation: "Complete prior Core Audio cleanup before \(operation)",
             status: kAudioHardwareUnspecifiedError
@@ -3749,63 +2456,46 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     }
 
     private func retryCoreAudioCleanup() {
-        do {
-            try requireCompletedCoreAudioCleanup(operation: "finish stopping audio")
-        } catch {
-            traceDiagnostic { "Core Audio cleanup remains owned for retry error=\(error)" }
-        }
+        _ = try? requireCompletedCoreAudioCleanup(operation: "finish stopping audio")
     }
 
     private func createSystemTaps(
         output: AudioOutputDevice,
         streamIndex: Int
-    ) throws -> (main: AudioObjectID, systemSounds: AudioObjectID) {
-        let ownProcess = try currentAudioProcessObjectID()
-        let mainDescription = Self.makeSystemTapDescription(
-            excluding: [ownProcess],
-            outputUID: output.uid,
-            streamIndex: streamIndex
-        )
-        let systemSoundDescription = Self.makeSystemSoundTapDescription(
-            outputUID: output.uid,
-            streamIndex: streamIndex
-        )
-
-        var mainTapID = AudioObjectID(kAudioObjectUnknown)
-        traceDiagnostic { "AudioHardwareCreateProcessTap(main) begin output=\(output.id)" }
-        let mainStatus = AudioHardwareCreateProcessTap(mainDescription, &mainTapID)
-        traceDiagnostic {
-            "AudioHardwareCreateProcessTap(main) return status=\(mainStatus) tap=\(mainTapID)"
-        }
-        try checkOSStatus(mainStatus, operation: "AudioHardwareCreateProcessTap(main)")
-        do {
-            var systemSoundTapID = AudioObjectID(kAudioObjectUnknown)
-            traceDiagnostic {
-                "AudioHardwareCreateProcessTap(system sounds) begin output=\(output.id)"
-            }
-            let systemSoundStatus = AudioHardwareCreateProcessTap(
-                systemSoundDescription,
-                &systemSoundTapID
-            )
-            traceDiagnostic {
-                "AudioHardwareCreateProcessTap(system sounds) return status=\(systemSoundStatus) tap=\(systemSoundTapID)"
-            }
+    ) throws -> CombinedTapSet {
+        func createTap(_ description: CATapDescription, label: String) throws -> AudioObjectID {
+            var tapID = AudioObjectID(kAudioObjectUnknown)
             try checkOSStatus(
-                systemSoundStatus,
-                operation: "AudioHardwareCreateProcessTap(system sounds)"
-            )
-            return (mainTapID, systemSoundTapID)
+                AudioHardwareCreateProcessTap(description, &tapID),
+                operation: "AudioHardwareCreateProcessTap(\(label))")
+            return tapID
+        }
+        let ownProcess = try currentAudioProcessObjectID()
+        let mainTapID = try createTap(
+            Self.makeSystemTapDescription(excluding: [ownProcess], outputUID: output.uid, streamIndex: streamIndex),
+            label: "main")
+        do {
+            let systemSoundTapID = try createTap(
+                Self.makeSystemSoundTapDescription(outputUID: output.uid, streamIndex: streamIndex),
+                label: "system sounds")
+            return CombinedTapSet(
+                main: mainTapID, systemSounds: systemSoundTapID, outputUID: output.uid,
+                outputStreamIndex: streamIndex, outputNominalSampleRate: Int64(output.nominalSampleRate.rounded()))
         } catch {
-            destroyTapSet(
-                CombinedTapSet(
-                    main: mainTapID,
-                    systemSounds: AudioObjectID(kAudioObjectUnknown),
-                    outputUID: output.uid,
-                    outputStreamIndex: streamIndex,
-                    outputNominalSampleRate: Int64(output.nominalSampleRate.rounded())
-                ))
+            cleanupLedger.dispose(.init(operation: "destroy combined process taps", tapIDs: [mainTapID]))
             throw error
         }
+    }
+
+    private static func configuredTapDescription(_ description: CATapDescription, name: String) -> CATapDescription {
+        description.name = name
+        description.uuid = UUID()
+        description.isPrivate = true
+        description.muteBehavior = .mutedWhenTapped
+        description.isMixdown = false
+        description.bundleIDs = [Self.systemSoundServerBundleID]
+        description.isProcessRestoreEnabled = true
+        return description
     }
 
     static func makeSystemTapDescription(
@@ -3813,44 +2503,26 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         outputUID: String,
         streamIndex: Int
     ) -> CATapDescription {
-        let description = CATapDescription(
-            excludingProcesses: processes,
-            deviceUID: outputUID,
-            stream: UInt(streamIndex)
+        configuredTapDescription(
+            CATapDescription(excludingProcesses: processes, deviceUID: outputUID, stream: UInt(streamIndex)),
+            name: "GlassEQ System Output Tap"
         )
-        description.name = "GlassEQ System Output Tap"
-        description.uuid = UUID()
-        description.isPrivate = true
-        description.muteBehavior = .mutedWhenTapped
-        description.isMixdown = false
-        description.bundleIDs = [Self.systemSoundServerBundleID]
-        description.isProcessRestoreEnabled = true
-        return description
     }
 
     static func makeSystemSoundTapDescription(
         outputUID: String,
         streamIndex: Int
     ) -> CATapDescription {
-        let description = CATapDescription(
-            processes: [],
-            deviceUID: outputUID,
-            stream: UInt(streamIndex)
+        configuredTapDescription(
+            CATapDescription(processes: [], deviceUID: outputUID, stream: UInt(streamIndex)),
+            name: "GlassEQ System Sounds Tap"
         )
-        description.name = "GlassEQ System Sounds Tap"
-        description.uuid = UUID()
-        description.isPrivate = true
-        description.muteBehavior = .mutedWhenTapped
-        description.isMixdown = false
-        description.bundleIDs = [Self.systemSoundServerBundleID]
-        description.isProcessRestoreEnabled = true
-        return description
     }
 
-    private func createPhysicalOnlyAggregateDevice(
-        output: AudioOutputDevice
+    private func createAggregateDevice(
+        output: AudioOutputDevice, tapUIDs: (main: String, systemSounds: String)?
     ) throws -> AudioObjectID {
-        let description: [String: Any] = [
+        var description: [String: Any] = [
             kAudioAggregateDeviceNameKey: "GlassEQ Private Output Device",
             kAudioAggregateDeviceUIDKey: "com.glasseq.aggregate.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: true,
@@ -3865,110 +2537,34 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             ],
         ]
         var deviceID = AudioObjectID(kAudioObjectUnknown)
-        traceDiagnostic {
-            "AudioHardwareCreateAggregateDevice(physical-first) begin physicalDevice=\(output.id) physicalBuffer=\(output.bufferFrameSize)"
-        }
-        let status = AudioHardwareCreateAggregateDevice(description as CFDictionary, &deviceID)
-        traceDiagnostic {
-            "AudioHardwareCreateAggregateDevice(physical-first) return status=\(status) device=\(deviceID)"
+        let ordering = tapUIDs == nil ? "physical-first" : "combined"
+        let operation = "AudioHardwareCreateAggregateDevice(\(ordering))"
+        if let tapUIDs {
+            description[kAudioAggregateDeviceTapListKey] = [tapUIDs.main, tapUIDs.systemSounds].map {
+                uid -> [String: Any] in
+                [
+                    kAudioSubTapUIDKey: uid, kAudioSubTapDriftCompensationKey: true,
+                    kAudioSubTapDriftCompensationQualityKey: kAudioAggregateDriftCompensationHighQuality,
+                ]
+            }
         }
         try checkOSStatus(
-            status,
-            operation: "AudioHardwareCreateAggregateDevice(physical-first)"
-        )
+            AudioHardwareCreateAggregateDevice(description as CFDictionary, &deviceID), operation: operation)
         return deviceID
     }
 
     private func attachTapsToRunningAggregate(
         taps: CombinedTapSet,
         aggregateDeviceID: AudioObjectID
-    ) throws -> CombinedAggregateCreation {
-        let mainTapUID = try CoreAudioDeviceQuery.getStringProperty(
-            objectID: taps.main,
-            selector: kAudioTapPropertyUID,
-            scope: kAudioObjectPropertyScopeGlobal
-        )
-        let systemSoundTapUID = try CoreAudioDeviceQuery.getStringProperty(
-            objectID: taps.systemSounds,
-            selector: kAudioTapPropertyUID,
-            scope: kAudioObjectPropertyScopeGlobal
-        )
-        traceDiagnostic {
-            "AudioHardwareAggregateDevice.setSubtaps begin device=\(aggregateDeviceID) taps=[\(taps.main), \(taps.systemSounds)]"
+    ) throws {
+        do {
+            try AudioHardwareAggregateDevice(id: aggregateDeviceID).setSubtaps([
+                AudioHardwareTap(id: taps.main),
+                AudioHardwareTap(id: taps.systemSounds),
+            ])
+        } catch let error as AudioHardwareError {
+            throw CoreAudioError(operation: "AudioHardwareAggregateDevice.setSubtaps", status: error.error)
         }
-        try AudioHardwareAggregateDevice(id: aggregateDeviceID).setSubtaps([
-            AudioHardwareTap(id: taps.main),
-            AudioHardwareTap(id: taps.systemSounds),
-        ])
-        traceDiagnostic {
-            "AudioHardwareAggregateDevice.setSubtaps return device=\(aggregateDeviceID)"
-        }
-        return CombinedAggregateCreation(
-            deviceID: aggregateDeviceID,
-            mainTapUID: mainTapUID,
-            systemSoundTapUID: systemSoundTapUID
-        )
-    }
-
-    private func createCombinedAggregateDevice(
-        tapID: AudioObjectID,
-        systemSoundTapID: AudioObjectID,
-        output: AudioOutputDevice
-    ) throws -> CombinedAggregateCreation {
-        let tapUID = try CoreAudioDeviceQuery.getStringProperty(
-            objectID: tapID,
-            selector: kAudioTapPropertyUID,
-            scope: kAudioObjectPropertyScopeGlobal
-        )
-        let systemSoundTapUID = try CoreAudioDeviceQuery.getStringProperty(
-            objectID: systemSoundTapID,
-            selector: kAudioTapPropertyUID,
-            scope: kAudioObjectPropertyScopeGlobal
-        )
-        let tapDescription: (String, Bool) -> [String: Any] = { uid, driftCompensation in
-            var description: [String: Any] = [
-                kAudioSubTapUIDKey: uid,
-                kAudioSubTapDriftCompensationKey: driftCompensation,
-            ]
-            if driftCompensation {
-                description[kAudioSubTapDriftCompensationQualityKey] =
-                    kAudioAggregateDriftCompensationHighQuality
-            }
-            return description
-        }
-        let description: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "GlassEQ Private Output Device",
-            kAudioAggregateDeviceUIDKey: "com.glasseq.aggregate.\(UUID().uuidString)",
-            kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceMainSubDeviceKey: output.uid,
-            kAudioAggregateDeviceSubDeviceListKey: [
-                [
-                    kAudioSubDeviceUIDKey: output.uid,
-                    kAudioSubDeviceInputChannelsKey: 0,
-                    kAudioSubDeviceOutputChannelsKey: output.outputChannelCount,
-                    kAudioSubDeviceDriftCompensationKey: false,
-                ]
-            ],
-            kAudioAggregateDeviceTapListKey: [
-                tapDescription(tapUID, true),
-                tapDescription(systemSoundTapUID, true),
-            ],
-        ]
-
-        var deviceID = AudioObjectID(kAudioObjectUnknown)
-        traceDiagnostic {
-            "AudioHardwareCreateAggregateDevice(combined) begin physicalDevice=\(output.id) physicalBuffer=\(output.bufferFrameSize)"
-        }
-        let status = AudioHardwareCreateAggregateDevice(description as CFDictionary, &deviceID)
-        traceDiagnostic {
-            "AudioHardwareCreateAggregateDevice(combined) return status=\(status) device=\(deviceID)"
-        }
-        try checkOSStatus(status, operation: "AudioHardwareCreateAggregateDevice(combined)")
-        return CombinedAggregateCreation(
-            deviceID: deviceID,
-            mainTapUID: tapUID,
-            systemSoundTapUID: systemSoundTapUID
-        )
     }
 
     private func validatedTapChannelCounts(
@@ -3978,9 +2574,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         let mainFormat = try processTapFormat(taps.main)
         let systemSoundFormat = try processTapFormat(taps.systemSounds)
         let expectedChannelCount = route.outputStreamChannelCounts[route.outputStreamIndex]
-        traceDiagnostic {
-            "process tap formats output=\(route.output.id) expectedRate=\(route.output.nominalSampleRate) mainRate=\(mainFormat.sampleRate) systemRate=\(systemSoundFormat.sampleRate) mainChannels=\(mainFormat.channelCount) systemChannels=\(systemSoundFormat.channelCount)"
-        }
         guard mainFormat.channelCount == expectedChannelCount,
             systemSoundFormat.channelCount == mainFormat.channelCount
         else {
@@ -4008,29 +2601,9 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     }
 
     private func processTapFormat(_ tapID: AudioObjectID) throws -> ProcessTapFormat {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioTapPropertyFormat,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var format = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        try checkOSStatus(
-            AudioObjectGetPropertyData(
-                tapID,
-                &address,
-                0,
-                nil,
-                &size,
-                &format
-            ),
-            operation: "AudioObjectGetPropertyData(tap format)"
-        )
-        guard size == UInt32(MemoryLayout<AudioStreamBasicDescription>.size) else {
-            throw AudioEngineInternalError(
-                message: "Core Audio returned an invalid process-tap format."
-            )
-        }
+        let format = try CoreAudioDeviceQuery.readProperty(
+            objectID: tapID, selector: kAudioTapPropertyFormat,
+            initialValue: AudioStreamBasicDescription(), name: "tap format")
         guard format.mFormatID == kAudioFormatLinearPCM,
             format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
             format.mBitsPerChannel == 32
@@ -4039,71 +2612,89 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 message: "Core Audio returned an unsupported process-tap sample format."
             )
         }
-        return ProcessTapFormat(
-            sampleRate: format.mSampleRate,
-            channelCount: Int(format.mChannelsPerFrame)
-        )
+        return ProcessTapFormat(sampleRate: format.mSampleRate, channelCount: Int(format.mChannelsPerFrame))
     }
 
     private func waitUntilAggregateIsAlive(_ deviceID: AudioObjectID) throws {
-        traceDiagnostic { "wait aggregate alive begin device=\(deviceID)" }
-        let deadline = Date().addingTimeInterval(3)
-        var lastError: Error?
-        repeat {
-            try Task.checkCancellation()
-            do {
-                if try CoreAudioDeviceQuery.isDeviceAlive(id: deviceID) {
-                    traceDiagnostic { "wait aggregate alive end device=\(deviceID) alive=true" }
-                    return
-                }
-            } catch {
-                lastError = error
+        _ = try Self.pollUntil(
+            timeout: .seconds(3), pollInterval: 0.1,
+            timeoutError: {
+                CoreAudioError(
+                    operation: "combined aggregate did not become alive", status: kAudioHardwareNotRunningError)
             }
-            Thread.sleep(forTimeInterval: 0.1)
-        } while Date() < deadline
-
-        if let lastError {
-            throw lastError
+        ) {
+            try CoreAudioDeviceQuery.isDeviceAlive(id: deviceID) ? () : nil
         }
-        throw CoreAudioError(
-            operation: "combined aggregate did not become alive",
-            status: kAudioHardwareNotRunningError
-        )
     }
 
-    private func waitUntilAggregateHasSubtaps(
-        _ deviceID: AudioObjectID,
-        expectedTapIDs: [AudioObjectID]
-    ) throws {
-        traceDiagnostic {
-            "wait aggregate subtaps begin device=\(deviceID) expected=\(expectedTapIDs)"
-        }
+    private func waitUntilAggregateHasSubtaps(_ deviceID: AudioObjectID, expectedTapIDs: [AudioObjectID]) throws {
         let aggregate = AudioHardwareAggregateDevice(id: deviceID)
-        let deadline = Date().addingTimeInterval(3)
-        var lastError: Error?
-        repeat {
+        _ = try Self.pollUntil(
+            timeout: .seconds(3), pollInterval: 0.001,
+            timeoutError: {
+                CoreAudioError(
+                    operation: "combined aggregate did not publish its process taps",
+                    status: kAudioHardwareNotRunningError)
+            }
+        ) {
+            do {
+                return try aggregate.subtaps.map(\.id) == expectedTapIDs ? () : nil
+            } catch let error as AudioHardwareError {
+                throw CoreAudioError(operation: "AudioHardwareAggregateDevice.subtaps", status: error.error)
+            }
+        }
+    }
+
+    private static func pollUntil<Value>(
+        timeout: Duration,
+        pollInterval: TimeInterval,
+        now: () -> ContinuousClock.Instant = { ContinuousClock.now },
+        sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+        timeoutError: () -> any Error,
+        attempt: () throws -> Value?
+    ) throws -> Value {
+        let deadline = now().advanced(by: timeout)
+        var lastError: (any Error)?
+        while true {
             try Task.checkCancellation()
             do {
-                let tapIDs = try aggregate.subtaps.map(\.id)
-                if tapIDs == expectedTapIDs {
-                    traceDiagnostic {
-                        "wait aggregate subtaps end device=\(deviceID) active=\(tapIDs)"
-                    }
-                    return
-                }
+                let value = try attempt()
+                lastError = nil
+                if let value { return value }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 lastError = error
             }
-            Thread.sleep(forTimeInterval: 0.001)
-        } while Date() < deadline
-
-        if let lastError {
-            throw lastError
+            guard now() < deadline else { break }
+            sleep(pollInterval)
         }
-        throw CoreAudioError(
-            operation: "combined aggregate did not publish its process taps",
-            status: kAudioHardwareNotRunningError
-        )
+        try Task.checkCancellation()
+        throw lastError ?? timeoutError()
+    }
+
+    static func waitForPhysicalFirstAggregateTapLayout(
+        tapChannelOffset: Int,
+        tapChannelCount: Int,
+        timeout: Duration = .seconds(3),
+        pollInterval: TimeInterval = 0.001,
+        now: () -> ContinuousClock.Instant = { ContinuousClock.now },
+        sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+        readStreamChannelCounts: () throws -> [Int]
+    ) throws -> [UInt32] {
+        try pollUntil(
+            timeout: timeout, pollInterval: pollInterval, now: now, sleep: sleep,
+            timeoutError: {
+                AudioEngineInternalError(
+                    message: "The live aggregate tap layout does not match the prepared audio runtime.")
+            }
+        ) {
+            inputStreamUsage(
+                streamChannelCounts: try readStreamChannelCounts(),
+                tapChannelOffset: tapChannelOffset,
+                tapChannelCount: tapChannelCount
+            )
+        }
     }
 
     private func tuneAggregateBufferFrameSize(
@@ -4113,37 +2704,16 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         var aggregate = try CoreAudioDeviceQuery.outputDevice(id: deviceID)
         let range = try CoreAudioDeviceQuery.bufferFrameSizeRangeValue(objectID: deviceID)
         let requested = min(max(targetFrameSize, range.minimum), range.maximum)
-        traceDiagnostic {
-            "aggregate buffer inspect device=\(deviceID) current=\(aggregate.bufferFrameSize) target=\(targetFrameSize) clamped=\(requested) range=\(range.minimum)...\(range.maximum)"
-        }
-        guard aggregate.bufferFrameSize != requested else {
-            return aggregate
-        }
+        guard aggregate.bufferFrameSize != requested else { return aggregate }
         do {
-            traceDiagnostic {
-                "set aggregate buffer begin device=\(deviceID) requested=\(requested)"
-            }
             try CoreAudioDeviceQuery.setBufferFrameSize(requested, objectID: deviceID)
             for attempt in 0..<3 {
                 aggregate = try CoreAudioDeviceQuery.outputDevice(id: deviceID)
-                if aggregate.bufferFrameSize == requested {
-                    traceDiagnostic {
-                        "set aggregate buffer end device=\(deviceID) actual=\(aggregate.bufferFrameSize)"
-                    }
-                    return aggregate
-                }
-                if attempt < 2 {
-                    Thread.sleep(forTimeInterval: 0.01)
-                }
+                if aggregate.bufferFrameSize == requested { return aggregate }
+                if attempt < 2 { Thread.sleep(forTimeInterval: 0.01) }
             }
         } catch {
-            traceDiagnostic {
-                "set aggregate buffer failed device=\(deviceID) actual=\(aggregate.bufferFrameSize) error=\(error)"
-            }
             return aggregate
-        }
-        traceDiagnostic {
-            "set aggregate buffer not applied device=\(deviceID) actual=\(aggregate.bufferFrameSize)"
         }
         return aggregate
     }
@@ -4153,21 +2723,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         output: AudioOutputDevice,
         expectedTapDriftCompensation: [String: Bool]
     ) throws -> [String] {
-        let mainUID = try CoreAudioDeviceQuery.getStringProperty(
-            objectID: deviceID,
-            selector: kAudioAggregateDevicePropertyMainSubDevice,
-            scope: kAudioObjectPropertyScopeGlobal
-        )
-        guard mainUID == output.uid else {
-            throw AudioEngineInternalError(
-                message: "The aggregate clock source does not match the selected output."
-            )
-        }
-
-        let composition = try dictionaryProperty(
-            objectID: deviceID,
-            selector: kAudioAggregateDevicePropertyComposition
-        )
+        let composition = try checkedComposition(deviceID: deviceID, output: output)
         guard
             let tapEntries = composition[kAudioAggregateDeviceTapListKey]
                 as? [NSDictionary],
@@ -4187,21 +2743,8 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         _ deviceID: AudioObjectID,
         output: AudioOutputDevice,
         expectedTapUIDOrder: [String]
-    ) throws -> [String] {
-        let mainUID = try CoreAudioDeviceQuery.getStringProperty(
-            objectID: deviceID,
-            selector: kAudioAggregateDevicePropertyMainSubDevice,
-            scope: kAudioObjectPropertyScopeGlobal
-        )
-        guard mainUID == output.uid else {
-            throw AudioEngineInternalError(
-                message: "The aggregate clock source does not match the selected output."
-            )
-        }
-        let composition = try dictionaryProperty(
-            objectID: deviceID,
-            selector: kAudioAggregateDevicePropertyComposition
-        )
+    ) throws {
+        let composition = try checkedComposition(deviceID: deviceID, output: output)
         guard
             let tapEntries = composition[kAudioAggregateDeviceTapListKey]
                 as? [NSDictionary]
@@ -4210,26 +2753,30 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 message: "Core Audio did not publish the live process-tap composition."
             )
         }
-        let publishedDriftMetadata = tapEntries.map { entry in
-            let uid = entry[kAudioSubTapUIDKey] as? String ?? "unknown"
-            let drift = (entry[kAudioSubTapDriftCompensationKey] as? NSNumber)?
-                .uint32Value
-            let quality = (entry[kAudioSubTapDriftCompensationQualityKey] as? NSNumber)?
-                .uint32Value
-            return "\(uid):drift=\(drift.map(String.init) ?? "unset"),quality=\(quality.map(String.init) ?? "unset")"
-        }
-        traceDiagnostic {
-            "physical-first published tap drift metadata [\(publishedDriftMetadata.joined(separator: ", "))]"
-        }
         let tapUIDOrder = tapEntries.compactMap {
             $0[kAudioSubTapUIDKey] as? String
         }
-        guard tapUIDOrder == expectedTapUIDOrder else {
+        guard tapEntries.count == expectedTapUIDOrder.count, tapUIDOrder == expectedTapUIDOrder else {
             throw AudioEngineInternalError(
                 message: "Core Audio changed the live process-tap membership or order."
             )
         }
-        return tapUIDOrder
+    }
+
+    private func checkedComposition(deviceID: AudioObjectID, output: AudioOutputDevice) throws -> [String: Any] {
+        let mainUID = try CoreAudioDeviceQuery.getStringProperty(
+            objectID: deviceID, selector: kAudioAggregateDevicePropertyMainSubDevice)
+        guard mainUID == output.uid else {
+            throw AudioEngineInternalError(
+                message: "The aggregate clock source does not match the selected output."
+            )
+        }
+
+        do {
+            return try AudioHardwareAggregateDevice(id: deviceID).composition
+        } catch let error as AudioHardwareError {
+            throw CoreAudioError(operation: "AudioObjectGetPropertyData(aggregate composition)", status: error.error)
+        }
     }
 
     static func validatedAggregateTapUIDOrder(
@@ -4271,14 +2818,8 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         runtime: AudioRuntime
     ) throws -> AudioDeviceIOProcID? {
         var ioProcID: AudioDeviceIOProcID?
-        traceDiagnostic {
-            "AudioDeviceCreateIOProcIDWithBlock(combined aggregate) begin device=\(deviceID)"
-        }
-        let status = AudioDeviceCreateIOProcIDWithBlock(
-            &ioProcID,
-            deviceID,
-            nil
-        ) { _, inputData, inputTime, outputData, outputTime in
+        let status = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, deviceID, nil) {
+            _, inputData, inputTime, outputData, outputTime in
             runtime.render(
                 inputData: inputData,
                 inputTime: inputTime.pointee,
@@ -4286,13 +2827,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 outputTime: outputTime.pointee
             )
         }
-        traceDiagnostic {
-            "AudioDeviceCreateIOProcIDWithBlock(combined aggregate) return status=\(status) device=\(deviceID)"
-        }
-        try checkOSStatus(
-            status,
-            operation: "AudioDeviceCreateIOProcIDWithBlock(combined aggregate)"
-        )
+        try checkOSStatus(status, operation: "AudioDeviceCreateIOProcIDWithBlock(combined aggregate)")
         return ioProcID
     }
 
@@ -4317,21 +2852,9 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 message: "The aggregate input streams cannot isolate the process tap from physical input."
             )
         }
-        try setIOProcStreamUsage(
-            usage,
-            deviceID: deviceID,
-            ioProcID: ioProcID
-        )
-        let appliedUsage = try ioProcStreamUsage(
-            streamCount: usage.count,
-            deviceID: deviceID,
-            ioProcID: ioProcID
-        )
-        guard appliedUsage == usage else {
-            throw AudioEngineInternalError(
-                message: "Core Audio did not disable the aggregate's physical input streams."
-            )
-        }
+        try applyInputStreamUsage(
+            usage, deviceID: deviceID, ioProcID: ioProcID,
+            failure: "Core Audio did not disable the aggregate's physical input streams.")
     }
 
     private func disableAllInputStreams(
@@ -4346,191 +2869,93 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             return
         }
         let usage = Array(repeating: UInt32(0), count: streamCount)
-        try setIOProcStreamUsage(
-            usage,
-            deviceID: deviceID,
-            ioProcID: ioProcID
-        )
-        let appliedUsage = try ioProcStreamUsage(
-            streamCount: streamCount,
-            deviceID: deviceID,
-            ioProcID: ioProcID
-        )
-        guard appliedUsage == usage else {
-            throw AudioEngineInternalError(
-                message: "Core Audio did not disable the physical-first aggregate's input streams."
-            )
-        }
+        try applyInputStreamUsage(
+            usage, deviceID: deviceID, ioProcID: ioProcID,
+            failure: "Core Audio did not disable the physical-first aggregate's input streams.")
     }
 
-    private func setIOProcStreamUsage(
+    private func applyInputStreamUsage(
+        _ usage: [UInt32], deviceID: AudioObjectID, ioProcID: AudioDeviceIOProcID, failure: String
+    ) throws {
+        try Self.setIOProcStreamUsage(usage, deviceID: deviceID, ioProcID: ioProcID)
+        let actual = try Self.ioProcStreamUsage(streamCount: usage.count, deviceID: deviceID, ioProcID: ioProcID)
+        guard actual == usage else { throw AudioEngineInternalError(message: failure) }
+    }
+
+    private static func setIOProcStreamUsage(
         _ usage: [UInt32],
         deviceID: AudioObjectID,
         ioProcID: AudioDeviceIOProcID
     ) throws {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyIOProcStreamUsage,
-            mScope: kAudioDevicePropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let storage = ioProcStreamUsageStorage(usage, ioProcID: ioProcID)
-        defer { storage.deallocate() }
-        let size = UInt32(Self.ioProcStreamUsageByteCount(streamCount: usage.count))
-        try checkOSStatus(
-            AudioObjectSetPropertyData(
-                deviceID,
-                &address,
-                0,
-                nil,
-                size,
-                storage
-            ),
-            operation: "AudioObjectSetPropertyData(input IOProc stream usage)"
-        )
+        var address = PropertyAddress(kAudioDevicePropertyIOProcStreamUsage, scope: kAudioDevicePropertyScopeInput)
+        try withIOProcStreamUsageStorage(streamCount: usage.count, usage: usage, ioProcID: ioProcID) { storage, size in
+            try checkOSStatus(
+                AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, storage),
+                operation: "AudioObjectSetPropertyData(input IOProc stream usage)"
+            )
+        }
     }
 
-    private func ioProcStreamUsage(
+    private static func ioProcStreamUsage(
         streamCount: Int,
         deviceID: AudioObjectID,
         ioProcID: AudioDeviceIOProcID
     ) throws -> [UInt32] {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyIOProcStreamUsage,
-            mScope: kAudioDevicePropertyScopeInput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let storage = ioProcStreamUsageStorage(
-            Array(repeating: 0, count: streamCount),
-            ioProcID: ioProcID
-        )
-        defer { storage.deallocate() }
-        let expectedSize = Self.ioProcStreamUsageByteCount(streamCount: streamCount)
-        var size = UInt32(expectedSize)
-        try checkOSStatus(
-            AudioObjectGetPropertyData(
-                deviceID,
-                &address,
-                0,
-                nil,
-                &size,
-                storage
-            ),
-            operation: "AudioObjectGetPropertyData(input IOProc stream usage)"
-        )
-        guard size == UInt32(expectedSize) else {
-            throw AudioEngineInternalError(
-                message: "Core Audio returned invalid input stream-usage metadata."
+        var address = PropertyAddress(kAudioDevicePropertyIOProcStreamUsage, scope: kAudioDevicePropertyScopeInput)
+        return try withIOProcStreamUsageStorage(streamCount: streamCount, ioProcID: ioProcID) { storage, expectedSize in
+            var size = expectedSize
+            try checkOSStatus(
+                AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, storage),
+                operation: "AudioObjectGetPropertyData(input IOProc stream usage)"
             )
+            guard size == expectedSize else {
+                throw AudioEngineInternalError(message: "Core Audio returned invalid input stream-usage metadata.")
+            }
+            let header = storage.assumingMemoryBound(to: AudioHardwareIOProcStreamUsage.self)
+            guard Int(header.pointee.mNumberStreams) == streamCount else {
+                throw AudioEngineInternalError(
+                    message: "Core Audio returned the wrong number of input stream-usage entries."
+                )
+            }
+            let values = storage.advanced(by: Self.ioProcStreamUsageValuesOffset).assumingMemoryBound(to: UInt32.self)
+            return (0..<streamCount).map { values[$0] }
         }
-        let header = storage.assumingMemoryBound(to: AudioHardwareIOProcStreamUsage.self)
-        guard Int(header.pointee.mNumberStreams) == streamCount else {
-            throw AudioEngineInternalError(
-                message: "Core Audio returned the wrong number of input stream-usage entries."
-            )
-        }
-        let values =
-            storage
-            .advanced(by: Self.ioProcStreamUsageValuesOffset)
-            .assumingMemoryBound(to: UInt32.self)
-        return (0..<streamCount).map { values[$0] }
     }
 
-    private func ioProcStreamUsageStorage(
-        _ usage: [UInt32],
-        ioProcID: AudioDeviceIOProcID
-    ) -> UnsafeMutableRawPointer {
-        let byteCount = Self.ioProcStreamUsageByteCount(streamCount: usage.count)
+    private static func withIOProcStreamUsageStorage<Result>(
+        streamCount: Int,
+        usage: [UInt32]? = nil,
+        ioProcID: AudioDeviceIOProcID,
+        _ body: (UnsafeMutableRawPointer, UInt32) throws -> Result
+    ) rethrows -> Result {
+        let byteCount = ioProcStreamUsageValuesOffset + streamCount * MemoryLayout<UInt32>.stride
         let storage = UnsafeMutableRawPointer.allocate(
-            byteCount: byteCount,
-            alignment: MemoryLayout<AudioHardwareIOProcStreamUsage>.alignment
-        )
-        storage.initializeMemory(
-            as: UInt8.self,
-            repeating: 0,
-            count: byteCount
-        )
+            byteCount: byteCount, alignment: MemoryLayout<AudioHardwareIOProcStreamUsage>.alignment)
+        defer { storage.deallocate() }
+        storage.initializeMemory(as: UInt8.self, repeating: 0, count: byteCount)
         let header = storage.assumingMemoryBound(to: AudioHardwareIOProcStreamUsage.self)
         header.pointee.mIOProc = unsafeBitCast(ioProcID, to: UnsafeMutableRawPointer.self)
-        header.pointee.mNumberStreams = UInt32(usage.count)
-        let values =
-            storage
-            .advanced(by: Self.ioProcStreamUsageValuesOffset)
-            .assumingMemoryBound(to: UInt32.self)
-        for (index, enabled) in usage.enumerated() {
-            values[index] = enabled
+        header.pointee.mNumberStreams = UInt32(streamCount)
+        if let usage {
+            let values = storage.advanced(by: ioProcStreamUsageValuesOffset).assumingMemoryBound(to: UInt32.self)
+            for (index, enabled) in usage.enumerated() { values[index] = enabled }
         }
-        return storage
+        return try body(storage, UInt32(byteCount))
     }
 
     private static let ioProcStreamUsageValuesOffset =
         MemoryLayout<AudioHardwareIOProcStreamUsage>.offset(of: \.mStreamIsOn)!
 
-    private static func ioProcStreamUsageByteCount(streamCount: Int) -> Int {
-        ioProcStreamUsageValuesOffset + streamCount * MemoryLayout<UInt32>.stride
-    }
-
-    private func dictionaryProperty(
-        objectID: AudioObjectID,
-        selector: AudioObjectPropertySelector
-    ) throws -> NSDictionary {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let pointer = UnsafeMutablePointer<CFDictionary?>.allocate(capacity: 1)
-        pointer.initialize(to: nil)
-        defer {
-            pointer.deinitialize(count: 1)
-            pointer.deallocate()
-        }
-        var size = UInt32(MemoryLayout<CFDictionary?>.size)
-        try checkOSStatus(
-            AudioObjectGetPropertyData(
-                objectID,
-                &address,
-                0,
-                nil,
-                &size,
-                UnsafeMutableRawPointer(pointer)
-            ),
-            operation: "AudioObjectGetPropertyData(aggregate composition)"
-        )
-        guard let value = pointer.pointee else {
-            throw CoreAudioError(
-                operation: "AudioObjectGetPropertyData(aggregate composition) returned nil",
-                status: kAudioHardwareBadObjectError
-            )
-        }
-        return value as NSDictionary
-    }
-
     private func currentAudioProcessObjectID() throws -> AudioObjectID {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var pid = getpid()
-        var processID = AudioObjectID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout<AudioObjectID>.size)
-        try checkOSStatus(
-            AudioObjectGetPropertyData(
-                AudioObjectID(kAudioObjectSystemObject),
-                &address,
-                UInt32(MemoryLayout<pid_t>.size),
-                &pid,
-                &size,
-                &processID
-            ),
-            operation: "AudioObjectGetPropertyData(translate pid)"
-        )
-        guard processID != kAudioObjectUnknown else {
-            throw AudioEngineInternalError(
-                message: "Core Audio did not publish the GlassEQ process object."
-            )
+        do {
+            guard let process = try AudioHardwareSystem.shared.process(for: getpid()), process.id != kAudioObjectUnknown
+            else {
+                throw AudioEngineInternalError(message: "Core Audio did not publish the GlassEQ process object.")
+            }
+            return process.id
+        } catch let error as AudioHardwareError {
+            throw CoreAudioError(operation: "AudioObjectGetPropertyData(translate pid)", status: error.error)
         }
-        return processID
     }
 
     static func systemSoundPreampGains(
@@ -4550,19 +2975,21 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         return (left, right)
     }
 
-    private func audioEngineFailure(from error: Error) -> AudioEngineFailure {
+    package static func status(from error: Error) -> AudioEngineStatus {
+        let failure = failure(from: error)
+        return failure.category == .systemAudioCapturePermission ? .permissionRequired(failure) : .failed(failure)
+    }
+
+    private static func failure(from error: Error) -> AudioEngineFailure {
         if let coreAudioError = error as? CoreAudioError {
             return classifyCoreAudioError(coreAudioError)
         }
         if let availabilityError = error as? AudioDeviceAvailabilityError {
-            let category: AudioEngineFailure.Category
-            switch availabilityError {
-            case .unsupportedOutputChannelCount,
-                .unsupportedOutputBufferFrameSize:
-                category = .deviceFormatUnsupported
-            default:
-                category = .outputDeviceUnavailable
-            }
+            let category: AudioEngineFailure.Category =
+                switch availabilityError {
+                case .unsupportedOutputChannelCount, .unsupportedOutputBufferFrameSize: .deviceFormatUnsupported
+                default: .outputDeviceUnavailable
+                }
             return AudioEngineFailure(
                 category: category,
                 userMessage: availabilityError.description,
@@ -4576,24 +3003,11 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         )
     }
 
-    static func canHotSwapDSP(
-        from _: EQProfile,
-        to nextProfile: EQProfile,
-        sampleRate: Double,
-        channelCount: Int,
-        maximumUsableFrequency: Double? = nil,
-        preparedConfiguration: EQRenderConfiguration? = nil
-    ) -> Bool {
-        if let preparedConfiguration {
-            return preparedConfiguration.isNumericallySafe
-        }
-        return
-            (try? EQRenderConfiguration.prepare(
-                profile: nextProfile,
-                sampleRate: sampleRate,
-                channelCount: channelCount,
-                maximumUsableFrequency: maximumUsableFrequency
-            )) != nil
+    static func prepareDSP(_ profile: EQProfile, sampleRate: Double, channelCount: Int) throws -> EQRenderConfiguration
+    {
+        try EQRenderConfiguration.prepare(
+            profile: profile, sampleRate: sampleRate, channelCount: channelCount,
+            maximumUsableFrequency: EQRouteFrequencyPolicy.maximumUsableFrequency(sampleRate: sampleRate))
     }
 
     static func supportedRuntimeChannelCount(
@@ -4955,17 +3369,19 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             }
             let gain = channel == 1 ? preampGains.right : preampGains.left
             let targetGain = channel == 1 ? targetPreampGains.right : targetPreampGains.left
+            let isBlending = incomingPreampGains != nil
+            let gainDelta = targetGain - gain
             for frame in 0..<min(frameCount, source.frameCount) {
-                let weight =
-                    incomingPreampGains == nil
-                    ? 0
-                    : transition.incomingBlendWeight(frameOffset: frame)
-                let additionalSample = source.data[frame * source.stride] * (gain + (targetGain - gain) * weight)
+                let effectiveGain =
+                    isBlending
+                    ? gain + gainDelta * transition.incomingBlendWeight(frameOffset: frame)
+                    : gain
+                let additionalSample = source.data[frame * source.stride] * effectiveGain
                 guard additionalSample != 0 else {
                     continue
                 }
                 let index = frame * channelCount + channel
-                let output = saturateOutputSample(samples[index] + additionalSample)
+                let output = EQProcessor.saturate(samples[index] + additionalSample)
                 samples[index] = output.sample
                 if output.saturated {
                     saturatedSamples += 1
@@ -4973,28 +3389,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             }
         }
         return saturatedSamples
-    }
-
-    private static func saturateOutputSample(
-        _ value: Float
-    ) -> (sample: Float, saturated: Bool) {
-        guard value.isFinite else {
-            return (0, true)
-        }
-        let threshold: Float = 0.98
-        if value > threshold {
-            return (
-                threshold + (1 - threshold) * tanh((value - threshold) / (1 - threshold)),
-                true
-            )
-        }
-        if value < -threshold {
-            return (
-                -threshold + (1 - threshold) * tanh((value + threshold) / (1 - threshold)),
-                true
-            )
-        }
-        return (value, false)
     }
 
     private static func inputChannel(
@@ -5112,7 +3506,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         }
         let sourceRightChannel = min(1, sourceChannelCount - 1)
         var globalChannelOffset = 0
-        for bufferIndex in buffers.indices {
+        for bufferIndex in 0..<buffers.count {
             let bufferChannels = Int(buffers[bufferIndex].mNumberChannels)
             guard bufferChannels > 0,
                 let data = buffers[bufferIndex].mData?
@@ -5334,69 +3728,28 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     }
 
     private static func latencyMetadata(deviceID: AudioObjectID) -> AudioDeviceLatencyMetadata {
-        AudioDeviceLatencyMetadata(
-            objectID: deviceID,
-            bufferFrameSize: try? CoreAudioDeviceQuery.getUInt32Property(
-                objectID: deviceID,
-                selector: kAudioDevicePropertyBufferFrameSize,
-                scope: kAudioObjectPropertyScopeGlobal
-            ),
-            inputStreamChannelCounts: try? CoreAudioDeviceQuery.streamChannelCounts(
-                objectID: deviceID,
-                scope: kAudioDevicePropertyScopeInput
-            ),
-            outputStreamChannelCounts: try? CoreAudioDeviceQuery.streamChannelCounts(
-                objectID: deviceID,
-                scope: kAudioDevicePropertyScopeOutput
-            ),
-            inputLatencyFrames: try? CoreAudioDeviceQuery.getUInt32Property(
-                objectID: deviceID,
-                selector: kAudioDevicePropertyLatency,
-                scope: kAudioDevicePropertyScopeInput
-            ),
-            inputSafetyOffsetFrames: try? CoreAudioDeviceQuery.getUInt32Property(
-                objectID: deviceID,
-                selector: kAudioDevicePropertySafetyOffset,
-                scope: kAudioDevicePropertyScopeInput
-            ),
-            inputSafetyOffsetSettable: propertyIsSettable(
-                objectID: deviceID,
-                selector: kAudioDevicePropertySafetyOffset,
-                scope: kAudioDevicePropertyScopeInput
-            ),
-            outputLatencyFrames: try? CoreAudioDeviceQuery.getUInt32Property(
-                objectID: deviceID,
-                selector: kAudioDevicePropertyLatency,
-                scope: kAudioDevicePropertyScopeOutput
-            ),
-            outputSafetyOffsetFrames: try? CoreAudioDeviceQuery.getUInt32Property(
-                objectID: deviceID,
-                selector: kAudioDevicePropertySafetyOffset,
-                scope: kAudioDevicePropertyScopeOutput
-            ),
-            outputSafetyOffsetSettable: propertyIsSettable(
-                objectID: deviceID,
-                selector: kAudioDevicePropertySafetyOffset,
-                scope: kAudioDevicePropertyScopeOutput
-            )
-        )
-    }
-
-    private static func propertyIsSettable(
-        objectID: AudioObjectID,
-        selector: AudioObjectPropertySelector,
-        scope: AudioObjectPropertyScope
-    ) -> Bool? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: scope,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var isSettable = DarwinBoolean(false)
-        guard AudioObjectIsPropertySettable(objectID, &address, &isSettable) == noErr else {
-            return nil
+        func frames(_ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope) -> UInt32? {
+            try? CoreAudioDeviceQuery.getUInt32Property(objectID: deviceID, selector: selector, scope: scope)
         }
-        return isSettable.boolValue
+        func canSetSafetyOffset(_ scope: AudioObjectPropertyScope) -> Bool? {
+            var address = PropertyAddress(kAudioDevicePropertySafetyOffset, scope: scope)
+            var isSettable = DarwinBoolean(false)
+            guard AudioObjectIsPropertySettable(deviceID, &address, &isSettable) == noErr else { return nil }
+            return isSettable.boolValue
+        }
+        let input = kAudioDevicePropertyScopeInput
+        let output = kAudioDevicePropertyScopeOutput
+        return AudioDeviceLatencyMetadata(
+            objectID: deviceID,
+            bufferFrameSize: frames(kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal),
+            inputStreamChannelCounts: try? CoreAudioDeviceQuery.streamChannelCounts(objectID: deviceID, scope: input),
+            outputStreamChannelCounts: try? CoreAudioDeviceQuery.streamChannelCounts(objectID: deviceID, scope: output),
+            inputLatencyFrames: frames(kAudioDevicePropertyLatency, input),
+            inputSafetyOffsetFrames: frames(kAudioDevicePropertySafetyOffset, input),
+            inputSafetyOffsetSettable: canSetSafetyOffset(input),
+            outputLatencyFrames: frames(kAudioDevicePropertyLatency, output),
+            outputSafetyOffsetFrames: frames(kAudioDevicePropertySafetyOffset, output),
+            outputSafetyOffsetSettable: canSetSafetyOffset(output))
     }
 
     static func profileUpdateOutput(

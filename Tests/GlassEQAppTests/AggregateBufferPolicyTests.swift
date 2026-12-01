@@ -16,27 +16,10 @@ struct AggregateBufferPolicyTests {
 
         #expect(store.selection(for: route).frameSize == 16)
         #expect(try store.recordAutomaticFailure(for: route, at: start) == nil)
-        #expect(
-            try store.recordAutomaticFailure(
-                for: route,
-                at: start.addingTimeInterval(1)
-            ) == 32)
-        #expect(
-            try store.recordAutomaticFailure(
-                for: route,
-                at: start.addingTimeInterval(2)
-            ) == nil)
-        #expect(
-            try store.recordAutomaticFailure(
-                for: route,
-                at: start.addingTimeInterval(3)
-            ) == 64)
-        #expect(
-            try store.recordAutomaticFailure(
-                for: route,
-                occurrences: 2,
-                at: start.addingTimeInterval(4)
-            ) == 128)
+        #expect(try store.recordAutomaticFailure(for: route, at: start.addingTimeInterval(1)) == 32)
+        #expect(try store.recordAutomaticFailure(for: route, at: start.addingTimeInterval(2)) == nil)
+        #expect(try store.recordAutomaticFailure(for: route, at: start.addingTimeInterval(3)) == 64)
+        #expect(try store.recordAutomaticFailure(for: route, occurrences: 2, at: start.addingTimeInterval(4)) == 128)
         #expect(try store.recordAutomaticFailure(for: route, occurrences: 2) == nil)
 
         let reloaded = AggregateBufferPolicyStore(url: url)
@@ -185,19 +168,10 @@ struct AggregateBufferPolicyTests {
         let route = fingerprint(uid: "reset-clean", stream: 0, sampleRate: 48_000)
         let start = Date(timeIntervalSince1970: 4_000)
 
-        #expect(
-            try store.recordAutomaticFailure(
-                for: route,
-                occurrences: 2,
-                at: start
-            ) == 32)
+        #expect(try store.recordAutomaticFailure(for: route, occurrences: 2, at: start) == 32)
         #expect(try store.recordCleanAutomaticSession(for: route) == nil)
         #expect(try store.recordCleanAutomaticSession(for: route) == nil)
-        #expect(
-            try store.recordAutomaticFailure(
-                for: route,
-                at: start.addingTimeInterval(1)
-            ) == nil)
+        #expect(try store.recordAutomaticFailure(for: route, at: start.addingTimeInterval(1)) == nil)
         #expect(try store.recordCleanAutomaticSession(for: route) == nil)
         #expect(try store.recordCleanAutomaticSession(for: route) == nil)
         #expect(try store.recordCleanAutomaticSession(for: route) == 16)
@@ -227,52 +201,6 @@ struct AggregateBufferPolicyTests {
     }
 
     @Test
-    func legacyOneShotLearningIsResetButFixedModeIsPreserved() throws {
-        let url = temporaryPolicyURL()
-        let data = Data(
-            """
-            {
-              "records" : [
-                {
-                  "automaticFrameSize" : 64,
-                  "mode" : "automatic",
-                  "route" : {
-                    "nativeOutputStreamIndex" : 0,
-                    "nominalSampleRate" : 48000,
-                    "outputDeviceUID" : "legacy-automatic"
-                  }
-                },
-                {
-                  "automaticFrameSize" : 64,
-                  "mode" : "frames32",
-                  "route" : {
-                    "nativeOutputStreamIndex" : 0,
-                    "nominalSampleRate" : 48000,
-                    "outputDeviceUID" : "legacy-fixed"
-                  }
-                }
-              ],
-              "schemaVersion" : 1
-            }
-            """.utf8
-        )
-        try data.write(to: url)
-
-        let store = AggregateBufferPolicyStore(url: url)
-        let automatic = fingerprint(
-            uid: "legacy-automatic",
-            stream: 0,
-            sampleRate: 48_000
-        )
-        let fixed = fingerprint(uid: "legacy-fixed", stream: 0, sampleRate: 48_000)
-
-        #expect(store.selection(for: automatic).mode == .automatic)
-        #expect(store.selection(for: automatic).frameSize == 16)
-        #expect(store.selection(for: fixed).mode == .frames32)
-        #expect(store.selection(for: fixed).frameSize == 32)
-    }
-
-    @Test
     func persistedPolicyRejectsOversizedFilesAndRecordAmplification() throws {
         let url = temporaryPolicyURL()
         defer {
@@ -289,6 +217,8 @@ struct AggregateBufferPolicyTests {
         let records: [[String: Any]] = (0...AggregateBufferPolicyStore.maximumRecordCount).map { index in
             [
                 "automaticFrameSize": 64,
+                "cleanSessionCount": 0,
+                "failureCount": 0,
                 "mode": "automatic",
                 "route": [
                     "nativeOutputStreamIndex": 0,
@@ -304,6 +234,66 @@ struct AggregateBufferPolicyTests {
         try data.write(to: url)
 
         #expect(AggregateBufferPolicyStore(url: url).selection(for: route).frameSize == 16)
+    }
+
+    @Test
+    func schemaTwoRecordsMissingOptionalCountersSurviveReloadAlongWithOtherRoutes() throws {
+        let url = temporaryPolicyURL()
+        defer {
+            try? FileManager.default.removeItem(at: url)
+        }
+        let sparseRoute = fingerprint(uid: "sparse-route", stream: 0, sampleRate: 48_000)
+        let fullRoute = fingerprint(uid: "full-route", stream: 1, sampleRate: 48_000)
+        let data = try JSONSerialization.data(withJSONObject: [
+            "records": [
+                [
+                    "automaticFrameSize": 64,
+                    "mode": "automatic",
+                    "route": [
+                        "nativeOutputStreamIndex": 0,
+                        "nominalSampleRate": 48_000,
+                        "outputDeviceUID": "sparse-route",
+                    ],
+                ],
+                [
+                    "automaticFrameSize": 32,
+                    "cleanSessionCount": 2,
+                    "failureCount": 1,
+                    "mode": "frames128",
+                    "route": [
+                        "nativeOutputStreamIndex": 1,
+                        "nominalSampleRate": 48_000,
+                        "outputDeviceUID": "full-route",
+                    ],
+                ],
+            ],
+            "schemaVersion": 2,
+        ])
+        try data.write(to: url)
+
+        let reloaded = AggregateBufferPolicyStore(url: url)
+
+        #expect(reloaded.selection(for: sparseRoute).frameSize == 64)
+        #expect(reloaded.selection(for: fullRoute).mode == .frames128)
+        #expect(reloaded.selection(for: fullRoute).automaticFrameSize == 32)
+    }
+
+    @Test
+    func noopModeUpdateDoesNotConsumeRecordCapacity() throws {
+        let url = temporaryPolicyURL()
+        defer {
+            try? FileManager.default.removeItem(at: url)
+        }
+        let store = AggregateBufferPolicyStore(url: url)
+
+        for index in 0..<AggregateBufferPolicyStore.maximumRecordCount {
+            let route = fingerprint(uid: "noop-\(index)", stream: 0, sampleRate: 48_000)
+            try store.setMode(.automatic, for: route)
+        }
+        let persistedRoute = fingerprint(uid: "persisted", stream: 0, sampleRate: 48_000)
+        try store.setMode(.frames32, for: persistedRoute)
+
+        #expect(store.selection(for: persistedRoute).mode == .frames32)
     }
 
     private func fingerprint(

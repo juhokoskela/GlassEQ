@@ -90,37 +90,24 @@ protocol SettingsPipeClientConnection: SettingsCommanding {
 }
 
 @MainActor
-protocol SettingsPipeClientMaking {
-    func makeClient(
-        launchInfo: SettingsLaunchInfo,
-        model: GlassEQSettingsViewModel
-    ) throws -> any SettingsPipeClientConnection
-}
-
-@MainActor
-struct LiveSettingsPipeClientFactory: SettingsPipeClientMaking {
-    func makeClient(
-        launchInfo: SettingsLaunchInfo,
-        model: GlassEQSettingsViewModel
-    ) throws -> any SettingsPipeClientConnection {
-        try SettingsPipeClient(launchInfo: launchInfo, model: model)
-    }
-}
-
-@MainActor
 final class SettingsLaunchCoordinator {
     private let model: GlassEQSettingsViewModel
     private var client: (any SettingsPipeClientConnection)?
     private var connectedMainProcessIdentifier: pid_t?
     private var connectionTask: Task<Void, Never>?
-    private let clientFactory: any SettingsPipeClientMaking
+    private let makeClient:
+        @MainActor (SettingsLaunchInfo, GlassEQSettingsViewModel) throws -> any SettingsPipeClientConnection
 
     init(
         model: GlassEQSettingsViewModel,
-        clientFactory: any SettingsPipeClientMaking = LiveSettingsPipeClientFactory()
+        makeClient:
+            @escaping @MainActor (SettingsLaunchInfo, GlassEQSettingsViewModel) throws ->
+            any SettingsPipeClientConnection = {
+                try SettingsPipeClient(launchInfo: $0, model: $1)
+            }
     ) {
         self.model = model
-        self.clientFactory = clientFactory
+        self.makeClient = makeClient
     }
 
     func finishLaunching(arguments: [String]) {
@@ -157,7 +144,7 @@ final class SettingsLaunchCoordinator {
             guard launchInfo.mainProcessIdentifier != connectedMainProcessIdentifier else {
                 return
             }
-            let client = try clientFactory.makeClient(launchInfo: launchInfo, model: model)
+            let client = try makeClient(launchInfo, model)
             let snapshot = try await client.connect()
             guard !Task.isCancelled else {
                 client.disconnect()
@@ -177,7 +164,7 @@ final class SettingsLaunchCoordinator {
 }
 
 @MainActor
-final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @unchecked Sendable {
+final class SettingsPipeClient: SettingsPipeClientConnection {
     private(set) var token: String?
     private let mainProcessIdentifier: pid_t
     private weak var model: GlassEQSettingsViewModel?
@@ -185,16 +172,35 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
     private let bootstrapTimeout: Duration
     private let requestTimeout: Duration
     private let pipeWritePump: SettingsPipeWritePump
-    private let pipeReadDelivery = SettingsPipeOrderedMainActorDelivery(
-        label: "com.glasseq.settings.pipe-read.delivery"
-    )
     private var mainTerminationObserver: NSObjectProtocol?
-    private var continuations: [String: CheckedContinuation<SettingsCommandResponse, any Error>] = [:]
+    private struct Pending<Value: Sendable> {
+        let continuation: CheckedContinuation<Value, any Error>
+        let timeout: Task<Void, Never>?
+
+        init(
+            _ continuation: CheckedContinuation<Value, any Error>, timeout: Duration?,
+            onTimeout: @escaping @MainActor @Sendable () -> Void
+        ) {
+            self.continuation = continuation
+            self.timeout = timeout.map { duration in
+                Task { @MainActor in
+                    try? await Task.sleep(for: duration)
+                    guard !Task.isCancelled else { return }
+                    onTimeout()
+                }
+            }
+        }
+
+        func finish(_ result: Result<Value, any Error>) {
+            timeout?.cancel()
+            continuation.resume(with: result)
+        }
+    }
+
+    private var requests: [String: Pending<SettingsCommandResponse>] = [:]
     private var pipeReadPump: SettingsPipeReadPump?
     private var disconnected = false
-    private var bootstrapContinuation: CheckedContinuation<String, any Error>?
-    private var bootstrapTimeoutTask: Task<Void, Never>?
-    private var requestTimeoutTasks: [String: Task<Void, Never>] = [:]
+    private var bootstrap: Pending<String>?
 
     fileprivate init(
         launchInfo: SettingsLaunchInfo,
@@ -211,7 +217,6 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
             label: "com.glasseq.settings.pipe-write",
             fileHandle: FileHandle.standardOutput
         )
-        super.init()
         try SettingsHostValidator.validate(launchInfo: launchInfo)
         installObservers()
     }
@@ -233,7 +238,6 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
                 label: "com.glasseq.settings.pipe-write.tests",
                 fileHandle: output
             )
-            super.init()
         }
     #endif
 
@@ -261,18 +265,9 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
         }
         disconnected = true
         if let token {
-            writePipeMessage(.request(sessionToken: token, id: UUID().uuidString, kind: .disconnect, command: nil))
+            pipeWritePump.enqueue(.request(sessionToken: token, id: UUID().uuidString, kind: .disconnect, command: nil))
         }
-        let error = SettingsCommandFailure(message: localized("Settings disconnected from GlassEQ."))
-        bootstrapContinuation?.resume(throwing: error)
-        bootstrapContinuation = nil
-        bootstrapTimeoutTask?.cancel()
-        bootstrapTimeoutTask = nil
-        requestTimeoutTasks.values.forEach { $0.cancel() }
-        requestTimeoutTasks.removeAll()
-        continuations.values.forEach { $0.resume(throwing: error) }
-        continuations.removeAll()
-        pipeReadDelivery.invalidate()
+        failPending(SettingsCommandFailure(message: localized("Settings disconnected from GlassEQ.")))
         pipeReadPump?.invalidate(handle: input)
         pipeReadPump = nil
         Task {
@@ -283,29 +278,15 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
     }
 
     private func installObservers() {
-        let delivery = pipeReadDelivery
-        let pump = SettingsPipeReadPump(
-            label: "com.glasseq.settings.pipe-read",
-            onMessages: { [weak self, delivery] result in
-                delivery.enqueue {
-                    switch result {
-                    case .success(let messages):
-                        self?.handlePipeMessages(messages)
-                    case .failure(let error):
-                        self?.failPending(error)
-                        self?.model?.commandErrorMessage = error.localizedDescription
-                        NSApplication.shared.terminate(nil)
-                    }
-                }
-            },
-            onEndOfFile: { [delivery] in
-                delivery.enqueue {
-                    NSApplication.shared.terminate(nil)
-                }
+        pipeReadPump = SettingsPipeReadPump(label: "com.glasseq.settings.pipe-read", handle: input) {
+            [weak self] result in
+            switch result {
+            case .success(let messages): self?.handlePipeMessages(messages)
+            case .failure(let error): self?.failPipeSession(error)
             }
-        )
-        pipeReadPump = pump
-        pump.install(on: input)
+        } endOfFile: {
+            NSApplication.shared.terminate(nil)
+        }
         mainTerminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didTerminateApplicationNotification,
             object: nil,
@@ -333,24 +314,15 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
         }
         try Task.checkCancellation()
         let requestID = UUID().uuidString
+        let cancel: @MainActor @Sendable () -> Void = { [weak self] in
+            self?.cancelPendingRequest(requestID, token: token, error: CancellationError())
+        }
         let response = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                continuations[requestID] = continuation
-                if let timeout {
-                    requestTimeoutTasks[requestID] = Task { [weak self] in
-                        guard let self else {
-                            return
-                        }
-                        try? await Task.sleep(for: timeout)
-                        await MainActor.run {
-                            self.cancelPendingRequest(
-                                requestID,
-                                token: token,
-                                error: SettingsCommandFailure(message: localized("Settings IPC request timed out.")),
-                                notifyMainProcess: true
-                            )
-                        }
-                    }
+                requests[requestID] = Pending(continuation, timeout: timeout) { [weak self] in
+                    self?.cancelPendingRequest(
+                        requestID, token: token,
+                        error: SettingsCommandFailure(message: localized("Settings IPC request timed out.")))
                 }
                 let message = SettingsPipeMessage.request(
                     sessionToken: token, id: requestID, kind: kind, command: command)
@@ -359,37 +331,16 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
                         return
                     }
                     Task { @MainActor in
-                        guard let self else {
-                            return
-                        }
-                        guard self.continuations.removeValue(forKey: requestID) != nil else {
-                            return
-                        }
-                        self.requestTimeoutTasks.removeValue(forKey: requestID)?.cancel()
-                        continuation.resume(
-                            throwing: SettingsCommandFailure(
-                                message: localized("Settings IPC write failed: \(error.localizedDescription)")
-                            ))
+                        self?.cancelPendingRequest(
+                            requestID, token: nil,
+                            error: SettingsCommandFailure(
+                                message: localized("Settings IPC write failed: \(error.localizedDescription)")))
                     }
                 }
-                if Task.isCancelled {
-                    cancelPendingRequest(
-                        requestID,
-                        token: token,
-                        error: CancellationError(),
-                        notifyMainProcess: true
-                    )
-                }
+                if Task.isCancelled { cancel() }
             }
-        } onCancel: { [weak self] in
-            Task { @MainActor in
-                self?.cancelPendingRequest(
-                    requestID,
-                    token: token,
-                    error: CancellationError(),
-                    notifyMainProcess: true
-                )
-            }
+        } onCancel: {
+            Task { @MainActor in cancel() }
         }
         try Task.checkCancellation()
         return response
@@ -397,19 +348,14 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
 
     private func cancelPendingRequest(
         _ requestID: String,
-        token: String,
-        error: any Error,
-        notifyMainProcess: Bool
+        token: String?,
+        error: any Error
     ) {
-        guard let continuation = continuations.removeValue(forKey: requestID) else {
+        guard let request = requests.removeValue(forKey: requestID) else {
             return
         }
-        requestTimeoutTasks.removeValue(forKey: requestID)?.cancel()
-        if notifyMainProcess,
-            !disconnected,
-            self.token == token
-        {
-            writePipeMessage(
+        if let token, !disconnected, self.token == token {
+            pipeWritePump.enqueue(
                 .request(
                     sessionToken: token,
                     id: requestID,
@@ -417,7 +363,7 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
                     command: nil
                 ))
         }
-        continuation.resume(throwing: error)
+        request.finish(.failure(error))
     }
 
     func handlePipeMessages(_ messages: [SettingsPipeMessage]) {
@@ -426,10 +372,14 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
                 try handlePipeMessage(message)
             }
         } catch {
-            failPending(error)
-            model?.commandErrorMessage = error.localizedDescription
-            NSApplication.shared.terminate(nil)
+            failPipeSession(error)
         }
+    }
+
+    private func failPipeSession(_ error: any Error) {
+        failPending(error)
+        model?.commandErrorMessage = error.localizedDescription
+        NSApplication.shared.terminate(nil)
     }
 
     private func handlePipeMessage(_ message: SettingsPipeMessage) throws {
@@ -444,21 +394,16 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
 
         switch message {
         case let .response(_, id, response, error):
-            guard let continuation = continuations.removeValue(forKey: id) else {
-                return
-            }
-            requestTimeoutTasks.removeValue(forKey: id)?.cancel()
+            guard let request = requests.removeValue(forKey: id) else { return }
             if let error {
-                continuation.resume(throwing: SettingsCommandFailure(message: error))
-                return
-            }
-            guard let response else {
-                continuation.resume(
-                    throwing: SettingsCommandFailure(message: localized("GlassEQ returned an empty settings response."))
+                request.finish(.failure(SettingsCommandFailure(message: error)))
+            } else if let response {
+                request.finish(.success(response))
+            } else {
+                request.finish(
+                    .failure(SettingsCommandFailure(message: localized("GlassEQ returned an empty settings response.")))
                 )
-                return
             }
-            continuation.resume(returning: response)
         case let .event(_, event):
             handleEvent(event)
         case .bootstrap, .request:
@@ -474,8 +419,8 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
         switch event {
         case .snapshotChanged(let snapshot):
             model.accept(snapshot: snapshot)
-        case .snapshotPatched(let patch):
-            model.accept(patch: patch)
+        case .runtimeStateChanged(let runtime, let draftProfile):
+            model.accept(runtimeState: runtime, draftProfile: draftProfile)
         case .metricsChanged(let metrics):
             model.accept(metrics: metrics)
         case .commandFailed(let failure):
@@ -489,44 +434,30 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
         }
     }
 
-    private func writePipeMessage(_ message: SettingsPipeMessage) {
-        pipeWritePump.enqueue(message)
-    }
-
     private func failPending(_ error: any Error) {
-        bootstrapContinuation?.resume(throwing: error)
-        bootstrapContinuation = nil
-        bootstrapTimeoutTask?.cancel()
-        bootstrapTimeoutTask = nil
-        requestTimeoutTasks.values.forEach { $0.cancel() }
-        requestTimeoutTasks.removeAll()
-        continuations.values.forEach { $0.resume(throwing: error) }
-        continuations.removeAll()
+        finishBootstrap(.failure(error))
+        for request in requests.values {
+            request.finish(.failure(error))
+        }
+        requests.removeAll()
     }
 
     private func waitForBootstrapToken() async throws -> String {
         if let token {
             return token
         }
-        let timeout = bootstrapTimeout
         return try await withCheckedThrowingContinuation { continuation in
-            bootstrapContinuation = continuation
-            bootstrapTimeoutTask?.cancel()
-            bootstrapTimeoutTask = Task { [weak self] in
-                guard let self else {
-                    return
-                }
-                try? await Task.sleep(for: timeout)
-                await MainActor.run {
-                    guard let continuation = self.bootstrapContinuation else {
-                        return
-                    }
-                    self.bootstrapContinuation = nil
-                    continuation.resume(
-                        throwing: SettingsCommandFailure(message: localized("Settings IPC bootstrap timed out.")))
-                }
+            bootstrap?.timeout?.cancel()
+            bootstrap = Pending(continuation, timeout: bootstrapTimeout) { [weak self] in
+                self?.finishBootstrap(
+                    .failure(SettingsCommandFailure(message: localized("Settings IPC bootstrap timed out."))))
             }
         }
+    }
+
+    private func finishBootstrap(_ result: Result<String, any Error>) {
+        bootstrap?.finish(result)
+        bootstrap = nil
     }
 
     private func acceptBootstrapToken(_ sessionToken: String) {
@@ -534,10 +465,7 @@ final class SettingsPipeClient: NSObject, SettingsPipeClientConnection, @uncheck
             return
         }
         token = sessionToken
-        bootstrapContinuation?.resume(returning: sessionToken)
-        bootstrapContinuation = nil
-        bootstrapTimeoutTask?.cancel()
-        bootstrapTimeoutTask = nil
+        finishBootstrap(.success(sessionToken))
     }
 }
 
@@ -561,18 +489,14 @@ struct SettingsHostProcessSnapshot: Equatable, Sendable {
     var parentProcessIdentifier: pid_t?
 }
 
-protocol SettingsHostProcessResolving {
-    func snapshot(for processIdentifier: pid_t) -> SettingsHostProcessSnapshot
-}
-
 enum SettingsHostValidator {
     static let hostBundleIdentifier = SettingsBundleIdentity.host
 
     static func validate(
         launchInfo: SettingsLaunchInfo,
-        resolver: any SettingsHostProcessResolving = RunningApplicationHostProcessResolver()
+        resolve: (pid_t) -> SettingsHostProcessSnapshot = liveHostProcessSnapshot
     ) throws {
-        let snapshot = resolver.snapshot(for: launchInfo.mainProcessIdentifier)
+        let snapshot = resolve(launchInfo.mainProcessIdentifier)
         guard snapshot.exists else {
             throw SettingsCommandFailure(message: localized("GlassEQ is no longer running."))
         }
@@ -590,10 +514,8 @@ enum SettingsHostValidator {
             throw SettingsCommandFailure(message: localized("Settings was launched by an unexpected host application."))
         }
     }
-}
 
-struct RunningApplicationHostProcessResolver: SettingsHostProcessResolving {
-    func snapshot(for processIdentifier: pid_t) -> SettingsHostProcessSnapshot {
+    private static func liveHostProcessSnapshot(for processIdentifier: pid_t) -> SettingsHostProcessSnapshot {
         let application = NSRunningApplication(processIdentifier: processIdentifier)
         let processExists = application != nil || Darwin.kill(processIdentifier, 0) == 0
         return SettingsHostProcessSnapshot(

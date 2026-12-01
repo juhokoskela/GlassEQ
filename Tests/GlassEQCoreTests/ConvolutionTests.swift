@@ -44,8 +44,8 @@ struct ConvolutionTests {
                 frequency: frequency,
                 points: points
             )
-            let actual = magnitudeDB(
-                impulse: impulse,
+            let actual = impulseMagnitudeDB(
+                samples: impulse,
                 frequency: frequency,
                 sampleRate: sampleRate
             )
@@ -76,32 +76,23 @@ struct ConvolutionTests {
         #expect(sortedImpulse.dropFirst().allSatisfy { abs($0) < 0.000_01 })
     }
 
-    @Test
-    func curveCompilerKeepsGainAtExactRouteCeiling() throws {
-        let impulse = try MinimumPhaseFIRCompiler.compile(
-            points: [
+    @Test(arguments: [
+        ("point at ceiling", 7_000.0, [EQMagnitudePoint(frequency: 7_125, gainDB: 12)], 7_125.0),
+        ("last point below ceiling", 7_200.0, [], 8_000.0),
+    ])
+    func compiledImpulseKeepsCeilingGainAndReachesUnityAboveIt(
+        _ scenario: String, ceiling: Double, extraPoints: [EQMagnitudePoint], unityFrequency: Double
+    ) throws {
+        let rate = 16_000.0
+        let points =
+            [
                 EQMagnitudePoint(frequency: 20, gainDB: 0),
                 EQMagnitudePoint(frequency: 7_000, gainDB: 6),
-                EQMagnitudePoint(frequency: 7_125, gainDB: 12),
-            ],
-            sampleRate: 16_000,
-            maximumUsableFrequency: 7_000
-        )
-
-        #expect(
-            abs(
-                magnitudeDB(
-                    impulse: impulse,
-                    frequency: 7_000,
-                    sampleRate: 16_000
-                ) - 6) < 0.05)
-        #expect(
-            abs(
-                magnitudeDB(
-                    impulse: impulse,
-                    frequency: 7_125,
-                    sampleRate: 16_000
-                )) < 0.05)
+            ] + extraPoints
+        let impulse = try MinimumPhaseFIRCompiler.compile(
+            points: points, sampleRate: rate, maximumUsableFrequency: ceiling)
+        #expect(abs(impulseMagnitudeDB(samples: impulse, frequency: ceiling, sampleRate: rate) - 6) < 0.05)
+        #expect(abs(impulseMagnitudeDB(samples: impulse, frequency: unityFrequency, sampleRate: rate)) < 0.05)
     }
 
     @Test
@@ -131,33 +122,6 @@ struct ConvolutionTests {
     }
 
     @Test
-    func curveEndingBelowRouteCeilingTapersFromCeilingToNyquist() throws {
-        let impulse = try MinimumPhaseFIRCompiler.compile(
-            points: [
-                EQMagnitudePoint(frequency: 20, gainDB: 0),
-                EQMagnitudePoint(frequency: 7_000, gainDB: 6),
-            ],
-            sampleRate: 16_000,
-            maximumUsableFrequency: 7_200
-        )
-
-        #expect(
-            abs(
-                magnitudeDB(
-                    impulse: impulse,
-                    frequency: 7_200,
-                    sampleRate: 16_000
-                ) - 6) < 0.05)
-        #expect(
-            abs(
-                magnitudeDB(
-                    impulse: impulse,
-                    frequency: 8_000,
-                    sampleRate: 16_000
-                )) < 0.05)
-    }
-
-    @Test
     func curveEndpointsClampToFirstAndLastGain() {
         let points = [
             EQMagnitudePoint(frequency: 20, gainDB: 6),
@@ -184,52 +148,39 @@ struct ConvolutionTests {
 
     @Test
     func curveCompilationChecksCancellationWithinSynthesisLoop() {
-        let checkCount = Mutex(0)
-
-        #expect(throws: FIRAnalysisCancellation.requested) {
+        expectCancelled(after: 10) { check in
             _ = try MinimumPhaseFIRCompiler.compile(
-                points: [
-                    EQMagnitudePoint(frequency: 20, gainDB: 0),
-                    EQMagnitudePoint(frequency: 20_000, gainDB: 6),
-                ],
-                sampleRate: 48_000,
-                maximumUsableFrequency: 20_000,
-                cancellationCheck: {
-                    let count = checkCount.withLock { count in
-                        count += 1
-                        return count
-                    }
-                    if count == 10 {
-                        throw FIRAnalysisCancellation.requested
-                    }
-                }
-            )
+                points: [EQMagnitudePoint(frequency: 20, gainDB: 0), EQMagnitudePoint(frequency: 20_000, gainDB: 6)],
+                sampleRate: 48_000, maximumUsableFrequency: 20_000, cancellationCheck: check)
         }
-        #expect(checkCount.withLock { $0 } == 10)
     }
 
     @Test
     func certifiedPeakAnalysisChecksCancellationWithinInputLoop() {
-        let checkCount = Mutex(0)
-
-        #expect(throws: FIRAnalysisCancellation.requested) {
+        expectCancelled(after: 10) { check in
             _ = try MinimumPhaseFIRCompiler.certifiedPeakMagnitudeDB(
                 impulseResponse: [Float](
-                    repeating: 1 / Float(MinimumPhaseFIRCompiler.tapCount),
-                    count: MinimumPhaseFIRCompiler.tapCount
-                ),
-                cancellationCheck: {
-                    let count = checkCount.withLock { count in
-                        count += 1
-                        return count
-                    }
-                    if count == 10 {
-                        throw FIRAnalysisCancellation.requested
-                    }
-                }
-            )
+                    repeating: 1 / Float(MinimumPhaseFIRCompiler.tapCount), count: MinimumPhaseFIRCompiler.tapCount),
+                cancellationCheck: check)
         }
-        #expect(checkCount.withLock { $0 } == 10)
+    }
+
+    private func expectCancelled(
+        after limit: Int,
+        sourceLocation: SourceLocation = #_sourceLocation,
+        _ operation: (@Sendable () throws -> Void) throws -> Void
+    ) {
+        let checkCount = Mutex(0)
+        #expect(throws: FIRAnalysisCancellation.requested, sourceLocation: sourceLocation) {
+            try operation {
+                let count = checkCount.withLock {
+                    $0 += 1
+                    return $0
+                }
+                if count == limit { throw FIRAnalysisCancellation.requested }
+            }
+        }
+        #expect(checkCount.withLock { $0 } == limit, sourceLocation: sourceLocation)
     }
 
     @Test
@@ -275,16 +226,7 @@ struct ConvolutionTests {
     @Test
     func importedImpulseResponseRendersSuppliedSamplesWithoutPhaseReconstruction() throws {
         let impulse: [Float] = [0, 0.25, -0.5, 0.125]
-        let profile = EQProfile(
-            name: "Imported IR",
-            mode: .convolution,
-            filters: [],
-            convolution: .impulseResponse(
-                ImpulseResponseSource(
-                    sampleRate: 48_000,
-                    samples: impulse
-                ))
-        )
+        let profile = impulseProfile("Imported IR", sampleRate: 48_000, samples: impulse)
         var processor = EQProcessor(
             renderConfiguration: try EQRenderConfiguration.prepare(
                 profile: profile,
@@ -302,16 +244,7 @@ struct ConvolutionTests {
 
     @Test
     func importedImpulseResponseRejectsMismatchedRenderRate() {
-        let profile = EQProfile(
-            name: "48 kHz IR",
-            mode: .convolution,
-            filters: [],
-            convolution: .impulseResponse(
-                ImpulseResponseSource(
-                    sampleRate: 48_000,
-                    samples: [1]
-                ))
-        )
+        let profile = impulseProfile("48 kHz IR", sampleRate: 48_000, samples: [1])
 
         #expect(
             throws: HybridConvolverError.sampleRateMismatch(
@@ -333,12 +266,7 @@ struct ConvolutionTests {
         for tap in [0, 511, 512, 767, 768, impulse.count - 1] {
             impulse[tap] = 0.125
         }
-        let profile = EQProfile(
-            name: "Shared kernel",
-            mode: .convolution,
-            filters: [],
-            convolution: .impulseResponse(ImpulseResponseSource(sampleRate: 48_000, samples: impulse))
-        )
+        let profile = impulseProfile("Shared kernel", sampleRate: 48_000, samples: impulse)
         let prepared = try EQRenderConfiguration.prepare(profile: profile, sampleRate: 48_000, channelCount: 2)
         var active = EQProcessor(renderConfiguration: prepared)
         var independent = EQProcessor(renderConfiguration: prepared)
@@ -448,22 +376,6 @@ struct ConvolutionTests {
         return output
     }
 
-    private func magnitudeDB(
-        impulse: [Float],
-        frequency: Double,
-        sampleRate: Double
-    ) -> Double {
-        let omega = 2 * Double.pi * frequency / sampleRate
-        var real = 0.0
-        var imaginary = 0.0
-        for (index, sample) in impulse.enumerated() {
-            let phase = -omega * Double(index)
-            real += Double(sample) * cos(phase)
-            imaginary += Double(sample) * sin(phase)
-        }
-        return 20 * log10(max(hypot(real, imaginary), .leastNonzeroMagnitude))
-    }
-
     @Test
     func bypassedConvolutionProfilePreparesWithoutBuildingConvolvers() throws {
         var profile = EQProfile.flatConvolution
@@ -493,4 +405,27 @@ private struct DeterministicGenerator {
         let normalized = Float((state >> 40) & 0xFFFFFF) / Float(0xFFFFFF)
         return normalized * 2 - 1
     }
+}
+
+func impulseProfile(_ name: String, sampleRate: Double, samples: [Float]) -> EQProfile {
+    EQProfile(
+        name: name, mode: .convolution, filters: [],
+        convolution: .impulseResponse(ImpulseResponseSource(sampleRate: sampleRate, samples: samples))
+    )
+}
+
+func impulseMagnitudeDB(
+    samples: [Float],
+    frequency: Double,
+    sampleRate: Double
+) -> Double {
+    let omega = 2 * Double.pi * frequency / sampleRate
+    var real = 0.0
+    var imaginary = 0.0
+    for (index, sample) in samples.enumerated() {
+        let phase = -omega * Double(index)
+        real += Double(sample) * cos(phase)
+        imaginary += Double(sample) * sin(phase)
+    }
+    return 20 * log10(max(hypot(real, imaginary), .leastNonzeroMagnitude))
 }

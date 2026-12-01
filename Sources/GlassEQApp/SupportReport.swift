@@ -7,7 +7,6 @@ struct SupportReportView: View {
     let model: GlassEQAppModel
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
-    @State private var didCopy = false
     @State private var saveFailure: String?
 
     var body: some View {
@@ -43,18 +42,8 @@ struct SupportReportView: View {
             Divider()
 
             HStack(spacing: 10) {
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                    didCopy = true
-                } label: {
-                    Label(
-                        didCopy ? localized("Copied") : localized("Copy"),
-                        systemImage: didCopy ? "checkmark" : "doc.on.doc"
-                    )
-                    .contentTransition(.symbolEffect(.replace))
-                }
-                .accessibilityHint(Text(localized("Copies the whole report to the clipboard")))
+                ReportCopyButton(localized("Copy"), copied: localized("Copied")) { text }
+                    .accessibilityHint(Text(localized("Copies the whole report to the clipboard")))
 
                 Button(localized("Save…")) {
                     Task { await save() }
@@ -82,11 +71,6 @@ struct SupportReportView: View {
             }
             .controlSize(.large)
             .padding(16)
-            .task(id: didCopy) {
-                guard didCopy else { return }
-                try? await Task.sleep(for: .seconds(2))
-                didCopy = false
-            }
         }
         .frame(minWidth: 640, idealWidth: 720, minHeight: 480, idealHeight: 600)
         .background(Color.macOSWindowBackground)

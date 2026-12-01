@@ -977,3 +977,23 @@ The trial used Mac17,9, macOS 27.2.1 (26B131), Apple Swift 6.4.2 and ad hoc sign
 | Parent after tenth close | 39.53 | 89.00 |
 
 The helper consumed more memory while the window was open. After ten closes its parent retained 49.47 MiB less. This comparison supports the bundled helper as the default host. It measured one fresh parent per arm and did not exercise listening or licensing.
+
+### Physical-first tap stream publication on idle built-in speakers, 25 November 2026
+
+On macOS 27.2.1 (`26B131`), the packaged app from `1c115e1` failed physical-first cold startup on idle MacBook Pro Speakers (`BuiltInSpeakerDevice`) after disconnecting USB audio devices and again on manual retry, leaving the processing mute guard active.
+
+In both failures, `AudioHardwareAggregateDevice.setSubtaps(_:)` updated `aggregate.subtaps` and `kAudioAggregateDevicePropertyComposition` before HAL finished its asynchronous `PauseIO` cycle and registered the tap streams on the aggregate IO context:
+
+- With no other client using `BuiltInSpeakerDevice`, stopping speaker hardware (`BuiltInSpeakerDSPDevice PerformStopIO`) held `HALC_ProxyIOContext::PauseIO` for 35–38 ms (`20:32:48.659`–`.696` and `21:37:00.075`–`.113`).
+- `HALS_MultiTap_Engine::RegisterIOContext` did not publish the tap input streams until after `PauseIO` completed (`20:32:48.697` and `21:37:00.114`).
+- `preparePhysicalFirstCombinedAggregate` read `kAudioDevicePropertyStreamConfiguration` (`kAudioDevicePropertyScopeInput`) once immediately after checking `subtaps` and composition, observed 0 input channels instead of 4, and tore down the aggregate 1 ms before `RegisterIOContext` ran.
+- Earlier in the same session (`14:46:57`), physical-first startup on `BuiltInSpeakerDevice` succeeded because Apple Music already held the speaker device active (`count: 2 -> 1`), so `PauseIO` did not stop speaker hardware and finished in 2 ms.
+
+`prepareCombinedAggregate(physicalFirst: true)` (formerly `preparePhysicalFirstCombinedAggregate` when tested on `5dea0f2`) now waits for `kAudioDevicePropertyStreamConfiguration` (`kAudioDevicePropertyScopeInput`) to publish an isolatable input stream-usage mask matching the prepared tap offsets (3 s bound, 1 ms poll, cancellation-aware) before applying input stream usage.
+
+On the same machine and OS build with `BuiltInSpeakerDevice` idle:
+
+- Four consecutive `GlassEQDiagnostics` runs (one 2 s run plus three 0.5 s runs separated by 2 s) started through the 36.3 ms `PauseIO` window, published `[2, 2]` input streams, stepped to 16-frame callbacks, and completed with zero underruns, zero dropped input frames, and zero saturated samples.
+- One launch of the sandboxed, ad-hoc signed `.build/debug-app/GlassEQ.app` (`com.glasseq.app.debug`) cleared a 37.3 ms `PauseIO` window, reached running input/output at 16 frames (`isRunningInput=1`, `isRunningOutput=1`), and released both aggregates cleanly on quit.
+
+This trial verified idle cold starts on `BuiltInSpeakerDevice` only. It did not run `./Scripts/build-release-app.sh` (which requires a clean Git checkout), reinstall `/Applications/GlassEQ.app`, or test live audible playback and USB/Bluetooth route switches.

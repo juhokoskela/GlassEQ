@@ -15,10 +15,7 @@ for arg in "$@"; do
     esac
 done
 
-APP_NAME="GlassEQ"
-APP_TARGET="GlassEQApp"
-SETTINGS_APP_NAME="GlassEQSettings"
-SETTINGS_APP_TARGET="GlassEQSettings"
+source "$ROOT_DIR/Scripts/app-bundle.sh"
 source_plist_value() {
     /usr/libexec/PlistBuddy -c "Print :$1" "$2"
 }
@@ -38,45 +35,19 @@ BUILD_DIR="${BUILD_DIR:-$ROOT_DIR/.build/release-app}"
 # so the app enforces licensing; a build without the dictionary runs unrestricted by design.
 ENTITLEMENT_PUBLIC_KEYS_FILE="${ENTITLEMENT_PUBLIC_KEYS_FILE:-}"
 ENTITLEMENT_PUBLIC_KEYS_INFO_KEY="GlassEQEntitlementPublicKeys"
-ICON_FILE="$ROOT_DIR/Sources/GlassEQApp/Resources/GlassEQ.icns"
 MIGRATION_PLIST="$ROOT_DIR/Sources/GlassEQApp/Resources/container-migration.plist"
-LICENSE_FILE="$ROOT_DIR/LICENSE"
 TRADEMARKS_FILE="$ROOT_DIR/TRADEMARKS.md"
 SOURCE_REPOSITORY_URL="https://github.com/juhokoskela/GlassEQ"
 
-fail() {
-    echo "error: $*" >&2
-    exit 1
-}
-
-verify_signed_entitlement() {
-    local bundle_path="$1"
-    local entitlement="$2"
-    local escaped_entitlement="${entitlement//./\\.}"
-    local value
-
-    if ! value="$(
-        codesign -d --entitlements :- "$bundle_path" 2>/dev/null |
-            plutil -extract "$escaped_entitlement" raw -o - -
-    )" || [[ "$value" != "true" ]]; then
-        fail "signed bundle '$bundle_path' is missing required entitlement '$entitlement'"
-    fi
-}
-
-verify_signed_entitlement_keys() {
+verify_signed_entitlements() {
     local bundle_path="$1"
     shift
-    local actual_keys
-    local expected_keys
-
-    actual_keys="$(
-        codesign -d --entitlements :- "$bundle_path" 2>/dev/null |
-            plutil -convert json -o - - |
-            python3 -c 'import json, sys; print("\n".join(sorted(json.load(sys.stdin))))'
-    )" || fail "could not read signed entitlements from '$bundle_path'"
-    expected_keys="$(printf '%s\n' "$@" | LC_ALL=C sort)"
-    [[ "$actual_keys" == "$expected_keys" ]] ||
-        fail "signed bundle '$bundle_path' has unexpected entitlements: $actual_keys"
+    codesign -d --entitlements :- "$bundle_path" 2>/dev/null |
+        plutil -convert json -o - - |
+        /usr/bin/python3 -c 'import json, sys
+actual = json.load(sys.stdin)
+sys.exit(0 if set(actual) == set(sys.argv[1:]) and all(v is True for v in actual.values()) else 1)' "$@" ||
+        fail "signed bundle '$bundle_path' has unexpected entitlements"
 }
 
 is_dry_run() {
@@ -92,7 +63,7 @@ default_release_label() {
 }
 
 normalize_path() {
-    python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).expanduser().resolve(strict=False))' "$1"
+    /usr/bin/python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).expanduser().resolve(strict=False))' "$1"
 }
 
 normalize_build_dir() {
@@ -145,20 +116,9 @@ validate_inputs() {
 
 derive_paths() {
     DIST_DIR="$1"
-    APP_DIR="$BUILD_DIR/$APP_NAME.app"
-    CONTENTS_DIR="$APP_DIR/Contents"
-    MACOS_DIR="$CONTENTS_DIR/MacOS"
-    RESOURCES_DIR="$CONTENTS_DIR/Resources"
-    HELPERS_DIR="$CONTENTS_DIR/Helpers"
-    INFO_PLIST="$CONTENTS_DIR/Info.plist"
-    SETTINGS_APP_DIR="$HELPERS_DIR/$SETTINGS_APP_NAME.app"
-    SETTINGS_CONTENTS_DIR="$SETTINGS_APP_DIR/Contents"
-    SETTINGS_MACOS_DIR="$SETTINGS_CONTENTS_DIR/MacOS"
-    SETTINGS_RESOURCES_DIR="$SETTINGS_CONTENTS_DIR/Resources"
-    SETTINGS_INFO_PLIST="$SETTINGS_CONTENTS_DIR/Info.plist"
+    derive_app_paths
     PACKAGE_DIR="$BUILD_DIR/package"
     PACKAGE_APP_DIR="$PACKAGE_DIR/$APP_NAME.app"
-    PACKAGE_SETTINGS_APP_DIR="$PACKAGE_APP_DIR/Contents/Helpers/$SETTINGS_APP_NAME.app"
     SOURCE_ARCHIVE_NAME="$APP_NAME-$RELEASE_LABEL-source.tar.gz"
     SOURCE_ARCHIVE_PATH="$PACKAGE_DIR/$SOURCE_ARCHIVE_NAME"
     SOURCE_NOTICE_PATH="$PACKAGE_DIR/SOURCE.md"
@@ -204,28 +164,29 @@ create_source_archive() {
         --output="$SOURCE_ARCHIVE_PATH" \
         "$SOURCE_REVISION"
 
-    tar -tzf "$SOURCE_ARCHIVE_PATH" | grep -Fx "$source_root/Package.swift" >/dev/null ||
-        fail "Corresponding Source archive is missing Package.swift"
-    tar -tzf "$SOURCE_ARCHIVE_PATH" | grep -Fx "$source_root/Scripts/build-release-app.sh" >/dev/null ||
-        fail "Corresponding Source archive is missing the release script"
+    local entry listing
+    listing="$(tar -tzf "$SOURCE_ARCHIVE_PATH")"
+    for entry in Package.swift Scripts/build-release-app.sh Scripts/app-bundle.sh; do
+        grep -Fx "$source_root/$entry" <<< "$listing" >/dev/null || fail "Corresponding Source archive is missing $entry"
+    done
     tar -xOzf "$SOURCE_ARCHIVE_PATH" "$source_root/LICENSE" | cmp -s - "$LICENSE_FILE" ||
         fail "Corresponding Source archive does not contain the release license"
 
-    {
-        echo "# GlassEQ Corresponding Source"
-        echo
-        echo "This distribution was built from Git commit \`$SOURCE_REVISION\`."
-        echo
-        echo "The complete machine-readable Corresponding Source is included as \`$SOURCE_ARCHIVE_NAME\`."
-        echo
-        echo "Official repository: $SOURCE_REPOSITORY_URL"
-        echo
-        echo "Build inputs: version $VERSION, build $BUILD, channel $RELEASE_CHANNEL, architecture $ARCH, release label $RELEASE_LABEL."
-        echo
-        echo "GlassEQ is licensed under GPL-3.0-or-later. See \`LICENSE\` for the full license."
-        echo
-        echo "The GlassEQ name and logo are trademarks of Juho Koskela. See \`TRADEMARKS.md\` for the policy that applies to redistributed and modified builds."
-    } > "$SOURCE_NOTICE_PATH"
+    cat > "$SOURCE_NOTICE_PATH" <<EOF
+# GlassEQ Corresponding Source
+
+This distribution was built from Git commit \`$SOURCE_REVISION\`.
+
+The complete machine-readable Corresponding Source is included as \`$SOURCE_ARCHIVE_NAME\`.
+
+Official repository: $SOURCE_REPOSITORY_URL
+
+Build inputs: version $VERSION, build $BUILD, channel $RELEASE_CHANNEL, architecture $ARCH, release label $RELEASE_LABEL.
+
+GlassEQ is licensed under GPL-3.0-or-later. See \`LICENSE\` for the full license.
+
+The GlassEQ name and logo are trademarks of Juho Koskela. See \`TRADEMARKS.md\` for the policy that applies to redistributed and modified builds.
+EOF
 }
 
 notarize() (
@@ -268,8 +229,7 @@ verify_disk_image() {
     [[ -f "$DMG_MOUNT_DIR/TRADEMARKS.md" ]] || fail "disk image is missing TRADEMARKS.md"
     [[ -f "$DMG_MOUNT_DIR/SOURCE.md" ]] || fail "disk image is missing SOURCE.md"
     [[ -f "$DMG_MOUNT_DIR/$SOURCE_ARCHIVE_NAME" ]] || fail "disk image is missing Corresponding Source"
-    codesign --verify --strict --verbose=2 "$mounted_app/Contents/Helpers/$SETTINGS_APP_NAME.app"
-    codesign --verify --strict --verbose=2 "$mounted_app" >/dev/null || fail "the app inside the disk image fails signature verification"
+    verify_app_signatures "$mounted_app"
     if [[ -n "$ENTITLEMENT_PUBLIC_KEYS_FILE" ]]; then
         /usr/bin/python3 - "$mounted_app/Contents/Info.plist" "$ENTITLEMENT_PUBLIC_KEYS_JSON" <<'PYTHON'
 import json, plistlib, sys
@@ -287,68 +247,48 @@ PYTHON
 }
 
 write_release_evidence() {
-    {
-        echo "# GlassEQ release evidence"
-        echo
-        echo "- Release label: $RELEASE_LABEL"
-        echo "- Version: $VERSION ($BUILD)"
-        echo "- Channel: $RELEASE_CHANNEL"
-        echo "- Architecture: $ARCH"
-        echo "- Source revision: $SOURCE_REVISION"
-        echo "- Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        echo "- Signing identity: $([[ "$SIGN_IDENTITY" == "-" ]] && echo "ad hoc" || echo "$SIGN_IDENTITY")"
-        echo "- Hardened Runtime: $ENABLE_HARDENED_RUNTIME"
-        echo "- App notarization submission: $APP_NOTARIZATION_ID"
-        echo "- Disk image notarization submission: $DMG_NOTARIZATION_ID"
-        echo "- Licensing: $(licensing_summary)"
-        echo "- Xcode: $(xcodebuild -version 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')"
-        echo "- Swift: $(swift --version 2>&1 | head -n 1)"
-        echo "- $APP_NAME UUID: $(dwarfdump --uuid "$MACOS_DIR/$APP_NAME" | awk '{print $2}')"
-        echo "- $SETTINGS_APP_NAME UUID: $(dwarfdump --uuid "$SETTINGS_MACOS_DIR/$SETTINGS_APP_NAME" | awk '{print $2}')"
-        echo
-        echo "## Artifacts (SHA-256)"
-        echo
-        echo "- $(basename "$ZIP_PATH"): $(awk '{print $1}' "${ZIP_PATH}.sha256")"
-        echo "- $(basename "$DMG_PATH"): $(awk '{print $1}' "${DMG_PATH}.sha256")"
-        echo "- $(basename "$DSYM_ZIP_PATH"): $(awk '{print $1}' "${DSYM_ZIP_PATH}.sha256")"
-    } > "$EVIDENCE_PATH"
+    cat > "$EVIDENCE_PATH" <<EOF
+# GlassEQ release evidence
+
+- Release label: $RELEASE_LABEL
+- Version: $VERSION ($BUILD)
+- Channel: $RELEASE_CHANNEL
+- Architecture: $ARCH
+- Source revision: $SOURCE_REVISION
+- Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+- Signing identity: $([[ "$SIGN_IDENTITY" == "-" ]] && echo "ad hoc" || echo "$SIGN_IDENTITY")
+- Hardened Runtime: $ENABLE_HARDENED_RUNTIME
+- App notarization submission: $APP_NOTARIZATION_ID
+- Disk image notarization submission: $DMG_NOTARIZATION_ID
+- Licensing: $(licensing_summary)
+- Xcode: $(xcodebuild -version 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
+- Swift: $(swift --version 2>&1 | head -n 1)
+- $APP_NAME UUID: $(dwarfdump --uuid "$MACOS_DIR/$APP_NAME" | awk '{print $2}')
+- $SETTINGS_APP_NAME UUID: $(dwarfdump --uuid "$SETTINGS_MACOS_DIR/$SETTINGS_APP_NAME" | awk '{print $2}')
+
+## Artifacts (SHA-256)
+
+- $(basename "$ZIP_PATH"): $(awk '{print $1}' "${ZIP_PATH}.sha256")
+- $(basename "$DMG_PATH"): $(awk '{print $1}' "${DMG_PATH}.sha256")
+- $(basename "$DSYM_ZIP_PATH"): $(awk '{print $1}' "${DSYM_ZIP_PATH}.sha256")
+EOF
 }
 
 verify_release_archive() {
     local source_root="$APP_NAME-$RELEASE_LABEL-source"
 
     unzip -tq "$ZIP_PATH" >/dev/null || fail "release archive failed its integrity check"
-    unzip -Z1 "$ZIP_PATH" | grep -Fx "$APP_NAME.app/" >/dev/null || fail "release archive is missing $APP_NAME.app"
-    unzip -Z1 "$ZIP_PATH" | grep -Fx "LICENSE" >/dev/null || fail "release archive is missing LICENSE"
-    unzip -Z1 "$ZIP_PATH" | grep -Fx "SOURCE.md" >/dev/null || fail "release archive is missing SOURCE.md"
-    unzip -Z1 "$ZIP_PATH" | grep -Fx "TRADEMARKS.md" >/dev/null || fail "release archive is missing TRADEMARKS.md"
-    unzip -Z1 "$ZIP_PATH" | grep -Fx "$SOURCE_ARCHIVE_NAME" >/dev/null || fail "release archive is missing Corresponding Source"
+    local entry listing
+    listing="$(unzip -Z1 "$ZIP_PATH")"
+    for entry in "$APP_NAME.app/" LICENSE SOURCE.md TRADEMARKS.md "$SOURCE_ARCHIVE_NAME"; do
+        grep -Fx "$entry" <<< "$listing" >/dev/null || fail "release archive is missing $entry"
+    done
     unzip -p "$ZIP_PATH" LICENSE | cmp -s - "$LICENSE_FILE" || fail "release archive contains the wrong license"
     unzip -p "$ZIP_PATH" "$APP_NAME.app/Contents/Resources/LICENSE" | cmp -s - "$LICENSE_FILE" ||
         fail "the packaged app contains the wrong license"
     unzip -p "$ZIP_PATH" "$SOURCE_ARCHIVE_NAME" |
         tar -xOzf - "$source_root/LICENSE" |
         cmp -s - "$LICENSE_FILE" || fail "packaged Corresponding Source contains the wrong license"
-}
-
-copy_spm_resources() {
-    local build_bin_dir="$1"
-    local product_name="${2:-$APP_NAME}"
-    local target_name="${3:-$APP_TARGET}"
-    local destination_dir="${4:-$RESOURCES_DIR}"
-    local warn_missing="${5:-1}"
-    local copied=0
-    local resource
-
-    for resource in "$build_bin_dir"/${product_name}_${target_name}.resources "$build_bin_dir"/${product_name}_${target_name}.bundle; do
-        [[ -e "$resource" ]] || continue
-        cp -R "$resource" "$destination_dir/$(basename "$resource")"
-        copied=1
-    done
-
-    if [[ "$copied" -eq 0 && "$warn_missing" == "1" ]]; then
-        echo "warning: SwiftPM resource bundle was not found next to $product_name" >&2
-    fi
 }
 
 # Applies stricter release validation to the keys file: a non-empty JSON object whose
@@ -432,21 +372,9 @@ verify_macho_arch() {
 }
 
 verify_plist_value() {
-    local plist="$1"
-    local key="$2"
-    local expected="$3"
     local actual
-    actual="$(/usr/libexec/PlistBuddy -c "Print :$key" "$plist")"
-    [[ "$actual" == "$expected" ]] || fail "$plist $key is '$actual'; expected '$expected'"
-}
-
-verify_no_unresolved_plist_tokens() {
-    local plist
-    for plist in "$@"; do
-        if grep -q '\$(' "$plist"; then
-            fail "$plist contains unresolved build setting placeholders"
-        fi
-    done
+    actual="$(source_plist_value "$2" "$1")"
+    [[ "$actual" == "$3" ]] || fail "$1 $2 is '$actual'; expected '$3'"
 }
 
 [[ -z "$ENTITLEMENT_PUBLIC_KEYS_FILE" ]] || ENTITLEMENT_PUBLIC_KEYS_FILE="$(normalize_path "$ENTITLEMENT_PUBLIC_KEYS_FILE")"
@@ -483,106 +411,53 @@ derive_paths "$stage_dir"
 
 if [[ ! -f "$ICON_FILE" ]]; then
     swift "$ROOT_DIR/Scripts/generate-app-icon.swift" >/dev/null
+    [[ -f "$ICON_FILE" ]] || fail "app icon generation failed"
 fi
 
-swift build -c release --arch "$ARCH" --product "$APP_NAME"
-swift build -c release --arch "$ARCH" --product "$SETTINGS_APP_NAME"
-BUILD_BIN_DIR="$(swift build -c release --arch "$ARCH" --show-bin-path)"
-EXECUTABLE_SOURCE="$BUILD_BIN_DIR/$APP_NAME"
-SETTINGS_EXECUTABLE_SOURCE="$BUILD_BIN_DIR/$SETTINGS_APP_NAME"
+build_app -c release --arch "$ARCH"
 
 # Symbols are linked from the object files SwiftPM keeps beside the release build. Crash reports
 # from a shipped build can only be symbolicated with the dSYMs made from this exact link.
 rm -rf "$DSYM_DIR"
 mkdir -p "$DSYM_DIR"
-ditto "$EXECUTABLE_SOURCE.dSYM" "$DSYM_DIR/$APP_NAME.dSYM"
-ditto "$SETTINGS_EXECUTABLE_SOURCE.dSYM" "$DSYM_DIR/$SETTINGS_APP_NAME.dSYM"
+for executable in "$APP_NAME" "$SETTINGS_APP_NAME"; do
+    ditto "$BUILD_BIN_DIR/$executable.dSYM" "$DSYM_DIR/$executable.dSYM"
+done
 
-rm -rf "$APP_DIR"
-mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$HELPERS_DIR" "$SETTINGS_MACOS_DIR" "$SETTINGS_RESOURCES_DIR" "$DIST_DIR"
-
-cp "$EXECUTABLE_SOURCE" "$MACOS_DIR/$APP_NAME"
-cp "$SETTINGS_EXECUTABLE_SOURCE" "$SETTINGS_MACOS_DIR/$SETTINGS_APP_NAME"
-cp "$ROOT_DIR/Sources/GlassEQApp/Info.plist" "$INFO_PLIST"
-cp "$ROOT_DIR/Sources/GlassEQSettings/Info.plist" "$SETTINGS_INFO_PLIST"
-cp "$ICON_FILE" "$RESOURCES_DIR/GlassEQ.icns"
-cp "$LICENSE_FILE" "$RESOURCES_DIR/LICENSE"
-cp "$ICON_FILE" "$SETTINGS_RESOURCES_DIR/GlassEQ.icns"
+assemble_app
 cp "$MIGRATION_PLIST" "$RESOURCES_DIR/container-migration.plist"
-copy_spm_resources "$BUILD_BIN_DIR" "$APP_NAME" "$APP_TARGET" "$RESOURCES_DIR"
-copy_spm_resources "$BUILD_BIN_DIR" "$APP_NAME" "GlassEQSettingsUI" "$RESOURCES_DIR" 1
-copy_spm_resources "$BUILD_BIN_DIR" "$SETTINGS_APP_NAME" "$SETTINGS_APP_TARGET" "$SETTINGS_RESOURCES_DIR" 0
-copy_spm_resources "$BUILD_BIN_DIR" "$APP_NAME" "GlassEQSettingsUI" "$SETTINGS_RESOURCES_DIR" 1
-[[ -d "$RESOURCES_DIR/GlassEQ_GlassEQSettingsUI.bundle" ]] || fail "GlassEQSettingsUI fallback resource bundle was not copied into the main app resources"
-[[ -d "$SETTINGS_RESOURCES_DIR/GlassEQ_GlassEQSettingsUI.bundle" ]] || fail "GlassEQSettingsUI resource bundle was not copied into the settings helper resources"
 
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$INFO_PLIST"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" "$INFO_PLIST"
+for plist in "$INFO_PLIST" "$SETTINGS_INFO_PLIST"; do
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" "$plist"
+    verify_plist_value "$plist" CFBundleShortVersionString "$VERSION"
+    verify_plist_value "$plist" CFBundleVersion "$BUILD"
+done
 /usr/libexec/PlistBuddy -c "Set :GlassEQReleaseLabel $RELEASE_LABEL" "$INFO_PLIST"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$SETTINGS_INFO_PLIST"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" "$SETTINGS_INFO_PLIST"
-verify_plist_value "$INFO_PLIST" CFBundleShortVersionString "$VERSION"
-verify_plist_value "$INFO_PLIST" CFBundleVersion "$BUILD"
 verify_plist_value "$INFO_PLIST" GlassEQReleaseLabel "$RELEASE_LABEL"
-verify_plist_value "$SETTINGS_INFO_PLIST" CFBundleShortVersionString "$VERSION"
-verify_plist_value "$SETTINGS_INFO_PLIST" CFBundleVersion "$BUILD"
 verify_no_unresolved_plist_tokens "$INFO_PLIST" "$SETTINGS_INFO_PLIST"
 if [[ -n "$ENTITLEMENT_PUBLIC_KEYS_FILE" ]]; then
     embed_entitlement_public_keys "$INFO_PLIST"
 fi
 
-chmod +x "$MACOS_DIR/$APP_NAME"
-chmod +x "$SETTINGS_MACOS_DIR/$SETTINGS_APP_NAME"
 verify_macho_arch "$MACOS_DIR/$APP_NAME"
 verify_macho_arch "$SETTINGS_MACOS_DIR/$SETTINGS_APP_NAME"
 
-if [[ "$RELEASE_CHANNEL" != "production" ]]; then
-    codesign \
-        --force \
-        --sign - \
-        --identifier com.glasseq.app.settings \
-        --entitlements "$ROOT_DIR/GlassEQSettings.entitlements" \
-        "$SETTINGS_APP_DIR" >/dev/null
-    codesign \
-        --force \
-        --sign - \
-        --entitlements "$ROOT_DIR/GlassEQ.entitlements" \
-        "$APP_DIR" >/dev/null
+if [[ "$RELEASE_CHANNEL" == "production" ]]; then
+    sign_app com.glasseq.app.settings --sign "$SIGN_IDENTITY" --options runtime --timestamp
 else
-    codesign \
-        --force \
-        --sign "$SIGN_IDENTITY" \
-        --options runtime \
-        --timestamp \
-        --identifier com.glasseq.app.settings \
-        --entitlements "$ROOT_DIR/GlassEQSettings.entitlements" \
-        "$SETTINGS_APP_DIR" >/dev/null
-    codesign \
-        --force \
-        --sign "$SIGN_IDENTITY" \
-        --options runtime \
-        --timestamp \
-        --entitlements "$ROOT_DIR/GlassEQ.entitlements" \
-        "$APP_DIR" >/dev/null
+    sign_app com.glasseq.app.settings --sign -
 fi
 
-codesign --verify --strict --verbose=2 "$SETTINGS_APP_DIR" >/dev/null
-codesign --verify --strict --verbose=2 "$APP_DIR" >/dev/null
 verify_dsym_matches "$MACOS_DIR/$APP_NAME" "$DSYM_DIR/$APP_NAME.dSYM"
 verify_dsym_matches "$SETTINGS_MACOS_DIR/$SETTINGS_APP_NAME" "$DSYM_DIR/$SETTINGS_APP_NAME.dSYM"
-verify_signed_entitlement "$APP_DIR" com.apple.security.app-sandbox
-verify_signed_entitlement "$APP_DIR" com.apple.security.device.audio-input
-verify_signed_entitlement "$APP_DIR" com.apple.security.files.user-selected.read-write
-verify_signed_entitlement "$APP_DIR" com.apple.security.network.client
-verify_signed_entitlement_keys \
+verify_signed_entitlements \
     "$APP_DIR" \
     com.apple.security.app-sandbox \
     com.apple.security.device.audio-input \
     com.apple.security.files.user-selected.read-write \
     com.apple.security.network.client
-verify_signed_entitlement "$SETTINGS_APP_DIR" com.apple.security.app-sandbox
-verify_signed_entitlement "$SETTINGS_APP_DIR" com.apple.security.inherit
-verify_signed_entitlement_keys \
+verify_signed_entitlements \
     "$SETTINGS_APP_DIR" \
     com.apple.security.app-sandbox \
     com.apple.security.inherit
@@ -596,8 +471,7 @@ if [[ "$RELEASE_CHANNEL" == "production" ]]; then
     APP_NOTARIZATION_ID="$(notarize "$NOTARY_ZIP")"
     rm -f "$NOTARY_ZIP"
     xcrun stapler staple "$APP_DIR"
-    codesign --verify --strict --verbose=2 "$SETTINGS_APP_DIR" >/dev/null
-    codesign --verify --strict --verbose=2 "$APP_DIR" >/dev/null
+    verify_app_signatures "$APP_DIR"
     spctl --assess --type execute --verbose=4 "$APP_DIR"
 fi
 
@@ -605,8 +479,7 @@ verify_source_revision_unchanged
 rm -rf "$PACKAGE_DIR"
 mkdir -p "$PACKAGE_DIR"
 ditto "$APP_DIR" "$PACKAGE_APP_DIR"
-codesign --verify --strict --verbose=2 "$PACKAGE_SETTINGS_APP_DIR" >/dev/null
-codesign --verify --strict --verbose=2 "$PACKAGE_APP_DIR" >/dev/null
+verify_app_signatures "$PACKAGE_APP_DIR"
 if [[ "$RELEASE_CHANNEL" == "production" ]]; then
     xcrun stapler validate "$PACKAGE_APP_DIR"
 fi
@@ -642,21 +515,23 @@ mv "$ZIP_PATH" "$CHECKSUM_PATH" "$DSYM_ZIP_PATH" "$DSYM_ZIP_PATH.sha256" "$DMG_P
 mv "$EVIDENCE_PATH" "$FINAL_DIR/"
 derive_paths "$FINAL_DIR"
 
-echo "App: $APP_DIR"
-echo "Zip: $ZIP_PATH"
-echo "Dmg: $DMG_PATH"
-echo "dSYMs: $DSYM_ZIP_PATH"
-echo "Evidence: $EVIDENCE_PATH"
-echo "Licensing: $(licensing_summary)"
-echo "Source revision: $SOURCE_REVISION"
-echo "Corresponding Source: $SOURCE_ARCHIVE_NAME (inside the release Zip)"
-echo "Checksum: $CHECKSUM_PATH"
-cat "$CHECKSUM_PATH"
-echo
-echo "Release verification ($RELEASE_CHANNEL):"
-echo "  lipo -archs \"$MACOS_DIR/$APP_NAME\""
-echo "  codesign -d --entitlements :- \"$APP_DIR\""
-echo "  spctl --assess --type execute --verbose=4 \"$APP_DIR\""
+cat <<EOF
+App: $APP_DIR
+Zip: $ZIP_PATH
+Dmg: $DMG_PATH
+dSYMs: $DSYM_ZIP_PATH
+Evidence: $EVIDENCE_PATH
+Licensing: $(licensing_summary)
+Source revision: $SOURCE_REVISION
+Corresponding Source: $SOURCE_ARCHIVE_NAME (inside the release Zip)
+Checksum: $CHECKSUM_PATH
+$(cat "$CHECKSUM_PATH")
+
+Release verification ($RELEASE_CHANNEL):
+  lipo -archs "$MACOS_DIR/$APP_NAME"
+  codesign -d --entitlements :- "$APP_DIR"
+  spctl --assess --type execute --verbose=4 "$APP_DIR"
+EOF
 if [[ "$RELEASE_CHANNEL" != "production" ]]; then
     echo "  Expected spctl result: rejected, because this build is ad hoc-signed and not notarized."
 fi

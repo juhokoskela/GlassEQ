@@ -32,7 +32,7 @@ struct ApplyBar: View {
                     .fixedSize()
 
                     Button(localized("Done")) {
-                        controller.stopProgrammeComparison()
+                        controller.perform(.stopProgrammeComparison)
                     }
                     .keyboardShortcut(.cancelAction)
                     .help(localized("End comparison and return to normal playback."))

@@ -47,8 +47,13 @@ public actor LicensingController {
 
     private struct Evaluation {
         let content: LicenseSnapshotContent
-        let claims: EntitlementClaims?
         let effectiveTime: Int64
+
+        func deadline(for protocolTime: Int64, now: Duration) -> Duration? {
+            guard protocolTime > effectiveTime else { return nil }
+            let delta = protocolTime.subtractingReportingOverflow(effectiveTime)
+            return delta.overflow ? nil : now + .seconds(delta.partialValue)
+        }
     }
 
     /// Bounded exponential backoff for one failure domain. Storage and network failures keep
@@ -62,33 +67,15 @@ public actor LicensingController {
             jitterMultiplier: Double,
             atLeast minimum: Duration? = nil
         ) {
-            failures += 1
-            let base = LicensingController.retryBackoff[
-                min(failures, LicensingController.retryBackoff.count) - 1
-            ]
-            var delay = Duration.seconds(
-                max(
-                    Int64((Double(base.components.seconds) * jitterMultiplier).rounded()),
-                    1
-                ))
-            if let minimum {
-                delay = max(delay, minimum)
-            }
-            deadline = now + delay
+            failures = min(failures + 1, LicensingController.retryBackoff.count)
+            let base = LicensingController.retryBackoff[failures - 1]
+            let seconds = max(Int64((Double(base.components.seconds) * jitterMultiplier).rounded()), 1)
+            deadline = now + max(.seconds(seconds), minimum ?? .zero)
         }
 
         mutating func holdAtCap(now: Duration, jitterMultiplier: Double) {
             failures = LicensingController.retryBackoff.count
-            let seconds = Double(
-                LicensingController.retryBackoff[LicensingController.retryBackoff.count - 1]
-                    .components.seconds
-            )
-            deadline = now + .seconds(max(Int64((seconds * jitterMultiplier).rounded()), 1))
-        }
-
-        mutating func reset() {
-            failures = 0
-            deadline = nil
+            recordFailure(now: now, jitterMultiplier: jitterMultiplier)
         }
 
         func isDue(now: Duration) -> Bool {
@@ -108,10 +95,11 @@ public actor LicensingController {
     private var activation = LoadedActivation.notLoaded
     private var trustedTime: TrustedTimeState
     private var storageFailure: LicenseCredentialStoreError?
-    /// The in-memory record is ahead of the Keychain and the write is retried.
-    private var persistencePending = false
-    /// The Keychain still holds a record the controller has already retired.
-    private var clearPending = false
+    private enum PendingWrite {
+        case save, clear
+    }
+
+    private var pendingWrite: PendingWrite?
     private var storageRetry = RetryState()
     private var lastRefreshFailure: LicenseRefreshFailure?
     private var refreshRetry = RetryState()
@@ -155,10 +143,10 @@ public actor LicensingController {
         self.store = store
         self.service = service
         self.verifier = verifier
-        self.wallClock = wallClock
+        self.wallClock = { max(wallClock(), 0) }
         self.clock = clock
         self.retryJitterMultiplier = retryJitterMultiplier
-        trustedTime = TrustedTimeState(persistedTrustedTime: nil, wallClock: wallClock(), now: clock.now())
+        trustedTime = TrustedTimeState(persistedTrustedTime: nil, wallClock: self.wallClock(), now: clock.now())
     }
 
     deinit {
@@ -179,47 +167,35 @@ public actor LicensingController {
 
     public func currentSnapshot() -> LicenseSnapshot {
         loadIfNeeded()
-        let evaluation = evaluate()
-        let snapshot = publish(evaluation.content)
-        reschedule(evaluation)
-        return snapshot
+        return publishAndReschedule()
     }
 
     /// Returns the snapshot published after the activation, so a caller can apply it without a
     /// second actor round trip racing the subscription handler.
     @discardableResult
     public func activate(licenseKey: String) async throws(LicensingError) -> LicenseSnapshot {
-        try beginExclusiveOperation()
-        do throws(LicensingError) {
-            try loadForMutation()
-            if activation == .corrupt {
-                try clearCorruptActivation()
+        try await mutateActivation { () async throws(LicensingError) in
+            if case .state = activation {
+                throw .activationAlreadyExists
             }
-            guard case .state = activation else {
-                try await activateNewLicense(licenseKey: licenseKey)
-                return endExclusiveOperation()
-            }
-            throw LicensingError.activationAlreadyExists
-        } catch {
-            endExclusiveOperation()
-            throw error
+            try await activateNewLicense(licenseKey: licenseKey)
         }
     }
 
     private func activateNewLicense(licenseKey: String) async throws(LicensingError) {
+        guard !isShutdown else { throw .shutDown }
         let identity = try ensureIdentity()
-        let idempotencyKey = UUID()
-
         let response: ActivationResponse
         do {
             response = try await activateWithRetry(
                 licenseKey: licenseKey,
-                installationID: identity.installationID,
-                idempotencyKey: idempotencyKey
+                installationID: identity.installationID
             )
         } catch let error {
             throw LicensingError.service(error)
         }
+
+        guard !isShutdown else { throw .shutDown }
 
         // A replacement license starts its own trusted-time floor. The server's authenticated
         // issuance time anchors it; a previous activation's floor must not expire the new one.
@@ -256,15 +232,13 @@ public actor LicensingController {
         trustedTime = fresh
         activation = .state(state)
         verifiedEntitlement = verified
-        storageFailure = nil
-        persistencePending = false
-        clearPending = false
-        storageRetry.reset()
+        didPersist()
         resetRefreshFailures()
     }
 
     private func retireUnusableActivation(_ token: String) async {
-        let requestedAt = max(wallClock(), 0)
+        guard !isShutdown else { return }
+        let requestedAt = wallClock()
         let state = ActivationState.pendingDeactivation(
             activationToken: token,
             requestedAt: requestedAt
@@ -278,22 +252,15 @@ public actor LicensingController {
     /// request or the Keychain deletion fails; both are retried.
     @discardableResult
     public func deactivateCurrent() async throws(LicensingError) -> LicenseSnapshot {
-        try beginExclusiveOperation()
-        do throws(LicensingError) {
-            try loadForMutation()
-            if activation == .corrupt {
-                try clearCorruptActivation()
-                return endExclusiveOperation()
-            }
-            guard case var .state(state) = activation else {
-                return endExclusiveOperation()
-            }
+        try await mutateActivation { () async throws(LicensingError) in
+            guard !isShutdown else { throw .shutDown }
+            guard case var .state(state) = activation else { return }
             if state.deactivationRequestedAt == nil {
                 state.deactivationRequestedAt = wallClock()
-                do {
+                do throws(LicenseCredentialStoreError) {
                     try store.saveActivationState(state)
                 } catch let error {
-                    throw LicensingError.storage(error)
+                    throw .storage(error)
                 }
                 activation = .state(state)
                 inFlightRefresh?.cancel()
@@ -301,15 +268,12 @@ public actor LicensingController {
                 publishAndReschedule()
             }
             try await completeDeactivation(state)
-            return endExclusiveOperation()
-        } catch {
-            endExclusiveOperation()
-            throw error
         }
     }
 
     /// Performs one refresh, coalescing onto an in-flight one.
     public func refreshNow() async {
+        guard !isShutdown else { return }
         loadIfNeeded()
         if let inFlightRefresh {
             await inFlightRefresh.value
@@ -323,6 +287,7 @@ public actor LicensingController {
 
     /// Persists the trusted-time floor if it advanced since the last write.
     public func checkpoint() {
+        guard !isShutdown else { return }
         _ = observeTime()
         persistTrustedTime(force: true)
     }
@@ -353,10 +318,10 @@ public actor LicensingController {
             recordStorageFailure(error)
             return error
         }
+        storageFailure = nil
         do {
             if let state = try store.loadActivationState() {
                 activation = .state(state)
-                verifiedEntitlement = nil
                 trustedTime = TrustedTimeState(
                     persistedTrustedTime: state.highestTrustedTime,
                     wallClock: wallClock(),
@@ -364,61 +329,18 @@ public actor LicensingController {
                 )
             } else {
                 activation = .none
-                verifiedEntitlement = nil
             }
-            storageFailure = nil
-            storageRetry.reset()
-            return nil
         } catch LicenseCredentialStoreError.corruptRecord {
             activation = .corrupt
-            verifiedEntitlement = nil
-            storageFailure = nil
-            storageRetry.reset()
-            return nil
         } catch LicenseCredentialStoreError.unsupportedSchemaVersion(let version) {
             activation = .unsupportedSchemaVersion(version)
-            verifiedEntitlement = nil
             storageFailure = .unsupportedSchemaVersion(version)
-            storageRetry.reset()
-            return nil
         } catch let error {
             recordStorageFailure(error)
             return error
         }
-    }
-
-    /// Mutating operations must know the stored state before they change it.
-    private func loadForMutation() throws(LicensingError) {
-        if let error = loadIfNeeded() {
-            throw LicensingError.storage(error)
-        }
-        if case let .unsupportedSchemaVersion(version) = activation {
-            throw LicensingError.storage(.unsupportedSchemaVersion(version))
-        }
-    }
-
-    /// A user-requested activation or deactivation may discard a malformed record. A future
-    /// schema never reaches this path, so downgrading cannot erase state owned by a newer build.
-    private func clearCorruptActivation() throws(LicensingError) {
-        do {
-            try store.clearActivationState()
-        } catch let error {
-            clearPending = true
-            recordStorageFailure(error)
-            throw LicensingError.storage(error)
-        }
-        activation = .none
-        verifiedEntitlement = nil
-        trustedTime = TrustedTimeState(
-            persistedTrustedTime: nil,
-            wallClock: wallClock(),
-            now: clock.now()
-        )
-        storageFailure = nil
-        persistencePending = false
-        clearPending = false
-        storageRetry.reset()
-        resetRefreshFailures()
+        storageRetry = RetryState()
+        return nil
     }
 
     private func ensureIdentity() throws(LicensingError) -> InstallationIdentity {
@@ -439,16 +361,12 @@ public actor LicensingController {
     /// the failure, and retries on the storage schedule; it does not change processing authority.
     private func persist(_ state: ActivationState) {
         activation = .state(state)
-        clearPending = false
         do {
             try store.saveActivationState(state)
             trustedTime.markPersisted()
-            storageFailure = nil
-            persistencePending = false
-            clearPending = false
-            storageRetry.reset()
+            didPersist()
         } catch let error {
-            persistencePending = true
+            pendingWrite = .save
             recordStorageFailure(error)
         }
     }
@@ -456,20 +374,33 @@ public actor LicensingController {
     /// Retires the activation in memory and removes the record. A failed deletion is retried and
     /// never brings the authority back.
     private func clearActivation() {
+        retireLocalAuthority()
+        _ = deleteStoredActivation()
+    }
+
+    private func retireLocalAuthority() {
         activation = .none
         verifiedEntitlement = nil
         trustedTime = TrustedTimeState(persistedTrustedTime: nil, wallClock: wallClock(), now: clock.now())
-        persistencePending = false
         resetRefreshFailures()
+    }
+
+    private func deleteStoredActivation() -> LicenseCredentialStoreError? {
         do {
             try store.clearActivationState()
-            storageFailure = nil
-            clearPending = false
-            storageRetry.reset()
+            didPersist()
+            return nil
         } catch let error {
-            clearPending = true
+            pendingWrite = .clear
             recordStorageFailure(error)
+            return error
         }
+    }
+
+    private func didPersist() {
+        storageFailure = nil
+        pendingWrite = nil
+        storageRetry = RetryState()
     }
 
     private func recordStorageFailure(_ error: LicenseCredentialStoreError) {
@@ -487,7 +418,7 @@ public actor LicensingController {
             return
         }
         let due = force ? trustedTime.hasUnpersistedAdvance : trustedTime.needsPersistence
-        guard due || persistencePending else {
+        guard due || pendingWrite == .save else {
             return
         }
         state.highestTrustedTime = trustedTime.highestTrustedTime
@@ -502,46 +433,31 @@ public actor LicensingController {
         let wall = wallClock()
         let effective = trustedTime.effectiveTime(wallClock: wall, now: clock.now())
         trustedTime.advance(to: effective)
-        if detectsRollback(wallClock: wall),
-            case var .state(state) = activation,
+        if !isShutdown, case var .state(state) = activation,
             state.deactivationRequestedAt == nil,
-            state.clockAnomalyDetectedAt == nil
+            state.clockAnomalyDetectedAt == nil,
+            trustedTime.detectsRollback(wallClock: wall, since: state.wallClockAtLastVerification)
         {
             state.clockAnomalyDetectedAt = trustedTime.highestTrustedTime
             state.highestTrustedTime = trustedTime.highestTrustedTime
-            refreshRetry.reset()
+            refreshRetry = RetryState()
             persist(state)
         }
         return effective
-    }
-
-    private func detectsRollback(wallClock wall: Int64) -> Bool {
-        if case let .state(state) = activation,
-            let baseline = state.wallClockAtLastVerification
-        {
-            let threshold = baseline.subtractingReportingOverflow(
-                TrustedTimeState.rollbackToleranceSeconds
-            )
-            return wall < (threshold.overflow ? .min : threshold.partialValue)
-        }
-        return trustedTime.detectsRollback(wallClock: wall)
     }
 
     // MARK: Evaluation
 
     private func evaluate() -> Evaluation {
         let effectiveTime = observeTime()
-        func simple(_ state: LicenseState, _ availability: ActivationAvailability) -> Evaluation {
-            Evaluation(
-                content: LicenseSnapshotContent(
-                    state: state,
-                    storageFailure: storageFailure,
-                    activation: availability
-                ),
-                claims: nil,
-                effectiveTime: effectiveTime
-            )
+        return Evaluation(content: snapshotContent(at: effectiveTime), effectiveTime: effectiveTime)
+    }
+
+    private func snapshotContent(at effectiveTime: Int64) -> LicenseSnapshotContent {
+        func simple(_ state: LicenseState, _ availability: ActivationAvailability) -> LicenseSnapshotContent {
+            LicenseSnapshotContent(state: state, storageFailure: storageFailure, activation: availability)
         }
+        let state: ActivationState
         switch activation {
         case .notLoaded:
             return simple(.storageUnavailable, .storageUnavailable)
@@ -553,39 +469,11 @@ public actor LicensingController {
             return simple(.invalidEntitlement, .needsAppUpdate)
         case let .state(state) where state.deactivationRequestedAt != nil:
             return simple(.unlicensed, .releasingPreviousActivation)
-        case let .state(state):
-            return evaluate(state, effectiveTime: effectiveTime)
+        case let .state(active):
+            state = active
         }
-    }
 
-    /// Unknown keys, headers, and claims are what a newer server emits for a newer app, so the
-    /// record is kept. Everything else means the record cannot be used on this Mac.
-    private static func availability(after error: EntitlementVerificationError) -> ActivationAvailability {
-        switch error {
-        case .unknownKeyID, .unsupportedHeader, .unsupportedClaims:
-            .needsAppUpdate
-        case .tokenTooLarge, .malformedCompactSerialization, .invalidBase64URL, .malformedHeader,
-            .invalidHeader, .invalidSignature, .malformedClaims, .invalidClaims,
-            .installationMismatch, .staleRevision, .issuedInFuture, .invalidTimeline:
-            .needsRemoval
-        }
-    }
-
-    private func evaluate(_ state: ActivationState, effectiveTime: Int64) -> Evaluation {
-        func invalid(_ availability: ActivationAvailability) -> Evaluation {
-            Evaluation(
-                content: LicenseSnapshotContent(
-                    state: .invalidEntitlement,
-                    storageFailure: storageFailure,
-                    activation: availability
-                ),
-                claims: nil,
-                effectiveTime: effectiveTime
-            )
-        }
-        guard let identity else {
-            return invalid(.needsRemoval)
-        }
+        guard let identity else { return simple(.invalidEntitlement, .needsRemoval) }
         let verified: VerifiedEntitlement
         if let cached = verifiedEntitlement,
             cached.compactJWS == state.entitlement,
@@ -603,7 +491,7 @@ public actor LicensingController {
                 verifiedEntitlement = fresh
                 verified = fresh
             } catch let error {
-                return invalid(Self.availability(after: error))
+                return simple(.invalidEntitlement, Self.availability(after: error))
             }
         }
         let claims = verified.claims
@@ -617,35 +505,39 @@ public actor LicensingController {
         case .perpetualV1:
             licenseState = .perpetual
         case let .monthly(terms):
-            if state.serverDeniedAt != nil {
-                licenseState = .monthlyExpired
-            } else if effectiveTime >= terms.expiresAt {
+            if state.serverDeniedAt != nil || effectiveTime >= terms.expiresAt {
                 licenseState = .monthlyExpired
             } else if effectiveTime >= terms.recoveryUntil {
                 licenseState = .monthlyGrace
+            } else if state.clockAnomalyDetectedAt != nil
+                || (refreshFailure != nil && effectiveTime >= terms.refreshAfter)
+            {
+                licenseState = .verificationNeeded
             } else {
-                let unverified =
-                    state.clockAnomalyDetectedAt != nil
-                    || (refreshFailure != nil && effectiveTime >= terms.refreshAfter)
-                if effectiveTime < terms.billingPeriodEnd {
-                    licenseState = unverified ? .verificationNeeded : .monthlyActive
-                } else {
-                    licenseState = unverified ? .verificationNeeded : .monthlyRecovery
-                }
+                licenseState = effectiveTime < terms.billingPeriodEnd ? .monthlyActive : .monthlyRecovery
             }
         }
 
-        return Evaluation(
-            content: LicenseSnapshotContent(
-                state: licenseState,
-                terms: claims.monthlyTerms,
-                lastRefreshFailure: refreshFailure,
-                storageFailure: storageFailure,
-                activation: state.serviceRevokedAt == nil ? .activated : .revoked
-            ),
-            claims: claims,
-            effectiveTime: effectiveTime
+        return LicenseSnapshotContent(
+            state: licenseState,
+            terms: claims.monthlyTerms,
+            lastRefreshFailure: refreshFailure,
+            storageFailure: storageFailure,
+            activation: state.serviceRevokedAt == nil ? .activated : .revoked
         )
+    }
+
+    /// Unknown keys, headers, and claims are what a newer server emits for a newer app, so the
+    /// record is kept. Everything else means the record cannot be used on this Mac.
+    private static func availability(after error: EntitlementVerificationError) -> ActivationAvailability {
+        switch error {
+        case .unknownKeyID, .unsupportedHeader, .unsupportedClaims:
+            .needsAppUpdate
+        case .tokenTooLarge, .malformedCompactSerialization, .invalidBase64URL, .malformedHeader,
+            .invalidHeader, .invalidSignature, .malformedClaims, .invalidClaims,
+            .installationMismatch, .staleRevision, .issuedInFuture, .invalidTimeline:
+            .needsRemoval
+        }
     }
 
     // MARK: Publishing
@@ -665,8 +557,8 @@ public actor LicensingController {
     }
 
     @discardableResult
-    private func publishAndReschedule(_ evaluation: Evaluation? = nil) -> LicenseSnapshot {
-        let evaluation = evaluation ?? evaluate()
+    private func publishAndReschedule() -> LicenseSnapshot {
+        let evaluation = evaluate()
         let snapshot = publish(evaluation.content)
         reschedule(evaluation)
         return snapshot
@@ -678,32 +570,34 @@ public actor LicensingController {
     /// same key so a server that completed the first attempt replays its response.
     private func activateWithRetry(
         licenseKey: String,
-        installationID: UUID,
-        idempotencyKey: UUID
+        installationID: UUID
     ) async throws(LicenseServiceError) -> ActivationResponse {
-        do {
-            return try await service.activate(
-                licenseKey: licenseKey,
-                installationID: installationID,
-                idempotencyKey: idempotencyKey
-            )
-        } catch LicenseServiceError.transport(.timedOut) {
+        let idempotencyKey = UUID()
+        func activate() async throws(LicenseServiceError) -> ActivationResponse {
+            guard !isShutdown else { throw .cancelled }
             return try await service.activate(
                 licenseKey: licenseKey,
                 installationID: installationID,
                 idempotencyKey: idempotencyKey
             )
         }
+        do {
+            return try await activate()
+        } catch LicenseServiceError.transport(.timedOut) {
+            return try await activate()
+        }
     }
 
     /// Sends the idempotent deactivation for a tombstoned record and clears it once the server
     /// has no registration left for the token.
     private func completeDeactivation(_ state: ActivationState) async throws(LicensingError) {
+        guard !isShutdown else { throw .shutDown }
         let generation = operationGeneration
         let token = state.activationToken
         do {
             try await service.deactivateCurrent(activationToken: token)
         } catch let error {
+            guard !isShutdown else { throw .shutDown }
             switch error {
             case .service(.invalidCredentials, _), .service(.activationRevoked, _):
                 break
@@ -726,6 +620,7 @@ public actor LicensingController {
                 throw LicensingError.service(error)
             }
         }
+        guard !isShutdown else { throw .shutDown }
         guard generation == operationGeneration,
             case let .state(current) = activation,
             current.activationToken == token
@@ -733,7 +628,6 @@ public actor LicensingController {
             return
         }
         clearActivation()
-        publishAndReschedule()
         if let storageFailure {
             throw LicensingError.storage(storageFailure)
         }
@@ -750,10 +644,10 @@ public actor LicensingController {
         }
         // Perpetual entitlements never refresh; there is no schedule to keep and nothing a
         // refresh could grant that the signed entitlement does not already carry.
-        guard case let .state(state) = activation,
+        guard !isShutdown, case let .state(state) = activation,
             state.deactivationRequestedAt == nil,
             state.serviceRevokedAt == nil,
-            evaluate().claims?.plan == .monthly,
+            evaluate().content.terms != nil,
             let identity
         else {
             return
@@ -772,7 +666,7 @@ public actor LicensingController {
         }
         // Anything that changed the activation while the request was in flight wins. The schedule
         // is still rebuilt so a failed exclusive operation cannot leave the controller idle.
-        guard generation == operationGeneration else {
+        guard !isShutdown, generation == operationGeneration else {
             return
         }
         let now = clock.now()
@@ -807,7 +701,7 @@ public actor LicensingController {
                 current.serverDeniedAt = nil
                 verifiedEntitlement = verified
                 resetRefreshFailures()
-                if let terms = verified.claims.monthlyTerms, terms.refreshAfter <= effectiveTime {
+                if let terms = verified.claims.monthlyTerms, terms.refreshAfter <= trustedTime.highestTrustedTime {
                     // The server handed back a schedule that is already due. Retry at the cap
                     // rather than immediately.
                     refreshRetry.holdAtCap(
@@ -866,45 +760,53 @@ public actor LicensingController {
 
     private func resetRefreshFailures() {
         lastRefreshFailure = nil
-        refreshRetry.reset()
+        refreshRetry = RetryState()
     }
 
-    private func beginExclusiveOperation() throws(LicensingError) {
-        guard !isShutdown else {
-            throw LicensingError.shutDown
-        }
-        guard !exclusiveOperationInProgress else {
-            throw LicensingError.operationInProgress
-        }
+    /// Rebuild the schedule even when an exclusive operation fails. A future record is left
+    /// intact, while an explicit mutation may discard a malformed record.
+    private func mutateActivation(
+        _ operation: () async throws(LicensingError) -> Void
+    ) async throws(LicensingError) -> LicenseSnapshot {
+        guard !isShutdown else { throw .shutDown }
+        guard !exclusiveOperationInProgress else { throw .operationInProgress }
         exclusiveOperationInProgress = true
         operationGeneration &+= 1
-    }
-
-    /// Runs on every exit from an exclusive operation, including failures, so the schedule is
-    /// rebuilt from whatever state the operation left behind.
-    @discardableResult
-    private func endExclusiveOperation() -> LicenseSnapshot {
+        do throws(LicensingError) {
+            if let error = loadIfNeeded() { throw .storage(error) }
+            if case let .unsupportedSchemaVersion(version) = activation {
+                throw .storage(.unsupportedSchemaVersion(version))
+            }
+            if activation == .corrupt {
+                if let error = deleteStoredActivation() { throw .storage(error) }
+                retireLocalAuthority()
+            }
+            try await operation()
+        } catch {
+            exclusiveOperationInProgress = false
+            guard !isShutdown else { throw .shutDown }
+            publishAndReschedule()
+            throw error
+        }
         exclusiveOperationInProgress = false
+        guard !isShutdown else { throw .shutDown }
         return publishAndReschedule()
     }
 
     // MARK: Scheduling
 
-    private func refreshIsDue(_ evaluation: Evaluation, now: Duration) -> Bool {
-        guard !exclusiveOperationInProgress,
-            inFlightRefresh == nil,
-            case let .state(state) = activation,
-            state.deactivationRequestedAt == nil,
-            state.serviceRevokedAt == nil,
-            let terms = evaluation.claims?.monthlyTerms
-        else {
-            return false
+    private func refreshDeadline(_ evaluation: Evaluation, now: Duration) -> Duration? {
+        guard case let .state(state) = activation,
+            state.deactivationRequestedAt == nil, state.serviceRevokedAt == nil,
+            let terms = evaluation.content.terms
+        else { return nil }
+        if let retry = refreshRetry.deadline, retry > now { return retry }
+        if !exclusiveOperationInProgress, inFlightRefresh == nil,
+            state.clockAnomalyDetectedAt != nil || evaluation.effectiveTime >= terms.refreshAfter
+        {
+            return now
         }
-        if state.clockAnomalyDetectedAt != nil { return refreshRetry.isDue(now: now) }
-        guard evaluation.effectiveTime >= terms.refreshAfter else {
-            return false
-        }
-        return refreshRetry.isDue(now: now)
+        return evaluation.deadline(for: terms.refreshAfter, now: now)
     }
 
     /// The earliest deadline that still needs work. Boundaries already in the past are never
@@ -912,53 +814,23 @@ public actor LicensingController {
     /// overdue (a refresh, a checkpoint, a pending deactivation) is scheduled immediately.
     private func nextDeadline(_ evaluation: Evaluation) -> Duration? {
         let now = clock.now()
-        var candidates: [Duration] = []
-
-        func addProtocolTime(_ time: Int64) {
-            guard time > evaluation.effectiveTime else { return }
-            let delta = time.subtractingReportingOverflow(evaluation.effectiveTime)
-            guard !delta.overflow else { return }
-            candidates.append(now + .seconds(delta.partialValue))
-        }
-
-        if activation == .notLoaded || persistencePending || clearPending {
-            candidates.append(storageRetry.deadline ?? now)
-        }
-        guard case let .state(state) = activation else {
-            return candidates.min()
-        }
+        let storage = activation == .notLoaded || pendingWrite != nil ? storageRetry.deadline ?? now : nil
+        guard case let .state(state) = activation else { return storage }
         if state.deactivationRequestedAt != nil {
-            if !exclusiveOperationInProgress {
-                candidates.append(refreshRetry.deadline ?? now)
-            }
-            return candidates.min()
+            let release = exclusiveOperationInProgress ? nil : (refreshRetry.deadline ?? now)
+            return [storage, release].compactMap { $0 }.min()
         }
-        guard let terms = evaluation.claims?.monthlyTerms else {
-            return candidates.min()
-        }
-        if refreshIsDue(evaluation, now: now) {
-            return now
-        }
-        if state.serviceRevokedAt == nil {
-            if let deadline = refreshRetry.deadline, deadline > now {
-                candidates.append(deadline)
-            } else {
-                addProtocolTime(terms.refreshAfter)
-            }
-        }
-        addProtocolTime(terms.billingPeriodEnd)
-        addProtocolTime(terms.recoveryUntil)
-        addProtocolTime(terms.expiresAt)
-        if trustedTime.needsPersistence, !persistencePending {
-            return now
-        }
-        let persistenceTime = trustedTime.lastPersistedTrustedTime.addingReportingOverflow(
+        guard let terms = evaluation.content.terms else { return storage }
+        let refresh = refreshDeadline(evaluation, now: now)
+        if refresh == now || (trustedTime.needsPersistence && pendingWrite != .save) { return now }
+
+        var boundaries = [terms.billingPeriodEnd, terms.recoveryUntil, terms.expiresAt]
+        let checkpoint = trustedTime.lastPersistedTrustedTime.addingReportingOverflow(
             TrustedTimeState.persistenceIntervalSeconds
         )
-        if !persistenceTime.overflow {
-            addProtocolTime(persistenceTime.partialValue)
-        }
-        return candidates.min()
+        if !checkpoint.overflow { boundaries.append(checkpoint.partialValue) }
+        let nextBoundary = boundaries.compactMap { evaluation.deadline(for: $0, now: now) }.min()
+        return [storage, refresh, nextBoundary].compactMap { $0 }.min()
     }
 
     private func reschedule(_ evaluation: Evaluation) {
@@ -989,10 +861,10 @@ public actor LicensingController {
         }
         scheduler = nil
         loadIfNeeded()
-        if clearPending, storageRetry.isDue(now: clock.now()) {
+        if pendingWrite == .clear, storageRetry.isDue(now: clock.now()) {
             clearActivation()
         }
-        if persistencePending,
+        if pendingWrite == .save,
             storageRetry.isDue(now: clock.now()),
             case let .state(state) = activation,
             state.deactivationRequestedAt != nil
@@ -1002,7 +874,8 @@ public actor LicensingController {
         if case let .state(state) = activation, state.deactivationRequestedAt != nil {
             if refreshRetry.isDue(now: clock.now()), !exclusiveOperationInProgress {
                 try? await completeDeactivation(state)
-            } else {
+            }
+            if !isShutdown {
                 publishAndReschedule()
             }
             return
@@ -1012,7 +885,8 @@ public actor LicensingController {
         if storageRetry.isDue(now: clock.now()) {
             persistTrustedTime(force: false)
         }
-        if refreshIsDue(evaluation, now: clock.now()) {
+        let now = clock.now()
+        if refreshDeadline(evaluation, now: now) == now {
             let refresh = Task { await self.performRefresh() }
             inFlightRefresh = refresh
             reschedule(evaluation)

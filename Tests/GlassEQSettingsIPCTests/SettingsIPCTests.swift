@@ -1,11 +1,25 @@
 import AppKit
 import Foundation
-@_spi(GlassEQSettingsUI) import GlassEQCore
+import GlassEQCore
 import GlassEQSettingsIPC
 import SwiftUI
+import Synchronization
 import Testing
 @testable import GlassEQSettings
 @testable import GlassEQSettingsUI
+
+func profileSnapshot(_ profiles: [EQProfile], selected: EQProfile) -> SettingsSnapshotDTO {
+    var snapshot = SettingsSnapshotDTO.disconnected
+    snapshot.profiles = profiles
+    snapshot.selectedProfileID = selected.id
+    snapshot.draftProfile = selected
+    return snapshot
+}
+
+private func roundTrip(_ message: SettingsPipeMessage) throws -> SettingsPipeMessage {
+    let line = try SettingsPipeCodec.encodeLine(message)
+    return try SettingsPipeCodec.decodeLine(Data(line.dropLast()))
+}
 
 @Suite
 struct SettingsIPCTests {
@@ -53,20 +67,16 @@ struct SettingsIPCTests {
         #expect(!cancellation.shouldClearExistingSelection)
     }
 
-    @Test
-    func importedEQTextDetectorRecognizesREWHeaders() {
-        #expect(ImportedEQTextDetector.format(for: "* Filter Settings file") == .rew)
-        #expect(ImportedEQTextDetector.format(for: "Filter Settings file") == .rew)
-        #expect(ImportedEQTextDetector.format(for: "Room EQ Wizard V5.40") == .rew)
-        #expect(
-            ImportedEQTextDetector.format(
-                for: "Filter 1: ON Modal Fc 44 Hz Gain -5 dB Q 3"
-            ) == .rew)
-        #expect(ImportedEQTextDetector.format(for: "GraphicEQ: 20 0; 20000 -1") == .autoEQ)
-        #expect(
-            ImportedEQTextDetector.format(
-                for: "Filter 1: ON PK Fc 1000 Hz Gain -2 dB Q 1"
-            ) == .autoEQ)
+    @Test(arguments: [
+        ("* Filter Settings file", ImportedEQTextFormat.rew),
+        ("Filter Settings file", .rew),
+        ("Room EQ Wizard V5.40", .rew),
+        ("Filter 1: ON Modal Fc 44 Hz Gain -5 dB Q 3", .rew),
+        ("GraphicEQ: 20 0; 20000 -1", .autoEQ),
+        ("Filter 1: ON PK Fc 1000 Hz Gain -2 dB Q 1", .autoEQ),
+    ])
+    func importedEQTextDetectorRecognizesREWHeaders(text: String, expected: ImportedEQTextFormat) {
+        #expect(ImportedEQTextDetector.format(for: text) == expected)
     }
 
     @Test(arguments: [0.707, 0.12345678901234567, 20_000.125])
@@ -96,10 +106,7 @@ struct SettingsIPCTests {
     func profileDeletionIsDisabledDuringComparison() {
         let candidate = EQProfile(name: "Candidate", mode: .parametric, filters: [])
         let active = EQProfile(name: "Active", mode: .parametric, filters: [])
-        var snapshot = SettingsSnapshotDTO.disconnected
-        snapshot.profiles = [candidate, active]
-        snapshot.selectedProfileID = candidate.id
-        snapshot.draftProfile = candidate
+        var snapshot = profileSnapshot([candidate, active], selected: candidate)
         snapshot.activeProfileID = active.id
 
         #expect(settingsCanDeleteProfile(snapshot, id: candidate.id))
@@ -225,10 +232,7 @@ struct SettingsIPCTests {
     @MainActor
     func profileTitleBindingHonorsTheCurrentEditingLock(protectedStore: Bool) {
         let profile = EQProfile(name: "Original", mode: .parametric, filters: [])
-        var snapshot = SettingsSnapshotDTO.disconnected
-        snapshot.profiles = [profile]
-        snapshot.selectedProfileID = profile.id
-        snapshot.draftProfile = profile
+        var snapshot = profileSnapshot([profile], selected: profile)
         let model = GlassEQSettingsViewModel(snapshot: snapshot)
         @Bindable var controller = SettingsController(model: model)
         let title = $controller.draftName
@@ -256,10 +260,7 @@ struct SettingsIPCTests {
     func profileSelectionStaysLockedUntilComparisonEnds() {
         let first = EQProfile(name: "First", mode: .parametric, filters: [])
         let second = EQProfile(name: "Second", mode: .parametric, filters: [])
-        var snapshot = SettingsSnapshotDTO.disconnected
-        snapshot.profiles = [first, second]
-        snapshot.selectedProfileID = first.id
-        snapshot.draftProfile = first
+        var snapshot = profileSnapshot([first, second], selected: first)
         let model = GlassEQSettingsViewModel(snapshot: snapshot)
         let controller = SettingsController(model: model)
         controller.draftProfile.preampDB = -4.5
@@ -290,10 +291,7 @@ struct SettingsIPCTests {
         let second = EQProfile(name: "Second", mode: .parametric, filters: [])
         var editedSecond = second
         editedSecond.preampDB = -3.25
-        var initial = SettingsSnapshotDTO.disconnected
-        initial.profiles = [first, second]
-        initial.selectedProfileID = second.id
-        initial.draftProfile = second
+        let initial = profileSnapshot([first, second], selected: second)
         let model = GlassEQSettingsViewModel(snapshot: initial)
         let controller = SettingsController(model: model)
         controller.draftProfile = editedSecond
@@ -317,10 +315,7 @@ struct SettingsIPCTests {
         let profile = EQProfile(name: "Profile", mode: .parametric, filters: [])
         var renamed = profile
         renamed.name = "Renamed"
-        var initial = SettingsSnapshotDTO.disconnected
-        initial.profiles = [profile]
-        initial.selectedProfileID = profile.id
-        initial.draftProfile = profile
+        let initial = profileSnapshot([profile], selected: profile)
         let model = GlassEQSettingsViewModel(snapshot: initial)
         let controller = SettingsController(model: model)
         var latest = initial
@@ -338,10 +333,7 @@ struct SettingsIPCTests {
     func cleanImportedProfileCanBeAppliedDuringAudition() async {
         let active = EQProfile(name: "Active", mode: .parametric, filters: [])
         let imported = EQProfile(name: "Imported", mode: .parametric, filters: [])
-        var snapshot = SettingsSnapshotDTO.disconnected
-        snapshot.profiles = [active, imported]
-        snapshot.selectedProfileID = imported.id
-        snapshot.draftProfile = imported
+        var snapshot = profileSnapshot([active, imported], selected: imported)
         snapshot.activeProfileID = active.id
         snapshot.programmeComparison.isActive = true
         let model = GlassEQSettingsViewModel(snapshot: snapshot)
@@ -351,22 +343,20 @@ struct SettingsIPCTests {
         snapshot.activeProfileID = imported.id
         model.accept(snapshot: snapshot)
         #expect(!controller.canApplyDraft)
-        model.accept(patch: SettingsSnapshotPatchDTO(activeProfileMatchesLibrary: false))
+        var runtime = model.snapshot.runtime
+        runtime.activeProfileMatchesLibrary = false
+        model.accept(runtimeState: runtime)
         #expect(controller.canApplyDraft)
-        var protection = snapshot.profileStoreProtection
-        protection.isProtected = true
-        model.accept(patch: SettingsSnapshotPatchDTO(profileStoreProtection: protection))
+        runtime.profileStoreProtection.isProtected = true
+        model.accept(runtimeState: runtime)
         #expect(!controller.canApplyDraft)
     }
 
     @Test(arguments: [false, true])
     @MainActor
     func editorSendsProfileContentsOnlyWhenSavingAnEditedAssignment(edited: Bool) async {
-        var snapshot = SettingsSnapshotDTO.disconnected
         let saved = EQProfile(name: "Speakers", mode: .parametric, filters: [])
-        snapshot.profiles = [saved]
-        snapshot.selectedProfileID = saved.id
-        snapshot.draftProfile = saved
+        var snapshot = profileSnapshot([saved], selected: saved)
         snapshot.currentOutputUID = "speakers"
         let client = ScriptedSettingsCommandClient()
         let controller = SettingsController(model: client.makeModel(snapshot: snapshot))
@@ -386,11 +376,8 @@ struct SettingsIPCTests {
     @MainActor
     func editorOffersAssignmentOnlyWhenTheMappingWouldChange() {
         let profile = EQProfile.flatParametric
-        var snapshot = SettingsSnapshotDTO.disconnected
-        snapshot.profiles = [profile]
+        var snapshot = profileSnapshot([profile], selected: profile)
         snapshot.currentOutputUID = "speakers"
-        snapshot.selectedProfileID = profile.id
-        snapshot.draftProfile = profile
         snapshot.activeProfileID = profile.id
         snapshot.currentOutputMappedProfileID = profile.id
         let model = GlassEQSettingsViewModel(snapshot: snapshot)
@@ -415,10 +402,7 @@ struct SettingsIPCTests {
     func compareLocksTheCurrentDraftBeforeDispatching(comparisonStarted: Bool) async {
         let first = EQProfile(name: "First", mode: .parametric, filters: [])
         let second = EQProfile(name: "Second", mode: .parametric, filters: [])
-        var snapshot = SettingsSnapshotDTO.disconnected
-        snapshot.profiles = [first, second]
-        snapshot.selectedProfileID = first.id
-        snapshot.draftProfile = first
+        let snapshot = profileSnapshot([first, second], selected: first)
         var reply = snapshot
         reply.programmeComparison = EQProgrammeComparisonSnapshot(isActive: comparisonStarted)
         let client = ScriptedSettingsCommandClient(publishing: reply)
@@ -504,10 +488,7 @@ struct SettingsIPCTests {
     func comparisonRepliesPreserveTheSelectedDraftUntilApply(stopBeforeApply: Bool) async {
         let first = EQProfile(name: "First", mode: .parametric, filters: [])
         let second = EQProfile(name: "Second", mode: .parametric, filters: [])
-        var snapshot = SettingsSnapshotDTO.disconnected
-        snapshot.profiles = [first, second]
-        snapshot.selectedProfileID = first.id
-        snapshot.draftProfile = first
+        var snapshot = profileSnapshot([first, second], selected: first)
         let client = ScriptedSettingsCommandClient(publishing: snapshot)
         let model = client.makeModel(snapshot: snapshot)
         let controller = SettingsController(model: model)
@@ -614,10 +595,7 @@ struct SettingsIPCTests {
     @MainActor
     func stoppingPlaybackPreservesLocalFilterEdits() {
         let profile = EQProfile.flatParametric
-        var initial = SettingsSnapshotDTO.disconnected
-        initial.profiles = [profile]
-        initial.selectedProfileID = profile.id
-        initial.draftProfile = profile
+        var initial = profileSnapshot([profile], selected: profile)
         let model = GlassEQSettingsViewModel(snapshot: initial)
         let controller = SettingsController(model: model)
         controller.draftProfile.preampDB = -4
@@ -636,10 +614,7 @@ struct SettingsIPCTests {
     func commandSnapshotAdoptsIntentionalSelectionChangeWhenLocalDraftIsUnchanged() async {
         let original = EQProfile(name: "Original", mode: .parametric, filters: [])
         let duplicate = EQProfile(name: "Duplicate", mode: .parametric, filters: [])
-        var dispatched = SettingsSnapshotDTO.disconnected
-        dispatched.profiles = [original]
-        dispatched.selectedProfileID = original.id
-        dispatched.draftProfile = original
+        let dispatched = profileSnapshot([original], selected: original)
         var latest = dispatched
         latest.profiles = [original, duplicate]
         latest.selectedProfileID = duplicate.id
@@ -660,10 +635,7 @@ struct SettingsIPCTests {
     func commandSnapshotPreservesEditsMadeWhileCommandWasPending() async {
         let first = EQProfile(name: "First", mode: .parametric, filters: [])
         let second = EQProfile(name: "Second", mode: .parametric, filters: [])
-        var dispatched = SettingsSnapshotDTO.disconnected
-        dispatched.profiles = [first, second]
-        dispatched.selectedProfileID = first.id
-        dispatched.draftProfile = first
+        let dispatched = profileSnapshot([first, second], selected: first)
         var latest = dispatched
         latest.statusMessage = "Command completed"
         let client = ScriptedSettingsCommandClient(publishing: latest)
@@ -684,10 +656,7 @@ struct SettingsIPCTests {
     @MainActor
     func snapshotlessCommandPreservesUnsavedDraft() async {
         let profile = EQProfile(name: "Profile", mode: .parametric, filters: [])
-        var initial = SettingsSnapshotDTO.disconnected
-        initial.profiles = [profile]
-        initial.selectedProfileID = profile.id
-        initial.draftProfile = profile
+        let initial = profileSnapshot([profile], selected: profile)
         let client = ScriptedSettingsCommandClient()
         let model = client.makeModel(snapshot: initial)
         let controller = SettingsController(model: model)
@@ -704,10 +673,7 @@ struct SettingsIPCTests {
     @MainActor
     func failedCommandPreservesUnsavedDraft() async {
         let profile = EQProfile(name: "Profile", mode: .parametric, filters: [])
-        var initial = SettingsSnapshotDTO.disconnected
-        initial.profiles = [profile]
-        initial.selectedProfileID = profile.id
-        initial.draftProfile = profile
+        let initial = profileSnapshot([profile], selected: profile)
         let model = GlassEQSettingsViewModel(
             snapshot: initial,
             client: FailingSettingsCommandClient()
@@ -743,7 +709,9 @@ struct SettingsIPCTests {
         metrics.capturedFrames = 42
 
         model.accept(metrics: metrics)
-        model.accept(patch: SettingsSnapshotPatchDTO(isRunning: true))
+        var runtime = model.snapshot.runtime
+        runtime.isRunning = true
+        model.accept(runtimeState: runtime)
 
         #expect(model.snapshot.metrics.capturedFrames == 42)
         #expect(model.profileSnapshotRevision == initialRevision)
@@ -801,56 +769,36 @@ struct SettingsIPCTests {
         #expect(parseEditableNumber(text, locale: Locale(identifier: "en_US_POSIX")) == nil)
     }
 
-    @Test
-    func pipeMessageRoundTripsConnectRequest() throws {
-        let message = SettingsPipeMessage.request(sessionToken: "token", id: "request-1", kind: .connect, command: nil)
-
-        let encoded = try SettingsPipeCodec.encodeLine(message)
-        let decoded = try SettingsPipeCodec.decodeLine(Data(encoded.dropLast()))
-
+    @Test(arguments: [
+        (SettingsPipeRequestKind.connect, "request-1"), (.ready, "request-2"), (.cancel, "command-request"),
+    ])
+    func controlRequestsRoundTrip(kind: SettingsPipeRequestKind, id: String) throws {
+        let message = SettingsPipeMessage.request(sessionToken: "token", id: id, kind: kind, command: nil)
+        let decoded = try roundTrip(message)
         #expect(decoded == message)
         try decoded.validateSessionToken("token")
     }
 
-    @Test
-    func pipeMessageRoundTripsReadyRequest() throws {
-        let message = SettingsPipeMessage.request(sessionToken: "token", id: "request-2", kind: .ready, command: nil)
-
-        let encoded = try SettingsPipeCodec.encodeLine(message)
-        let decoded = try SettingsPipeCodec.decodeLine(Data(encoded.dropLast()))
-
-        #expect(decoded == message)
-    }
-
-    @Test
-    func pipeMessageRoundTripsCommandCancellation() throws {
-        let message = SettingsPipeMessage.request(
-            sessionToken: "token",
-            id: "command-request",
-            kind: .cancel,
-            command: nil
-        )
-
-        let encoded = try SettingsPipeCodec.encodeLine(message)
-        let decoded = try SettingsPipeCodec.decodeLine(Data(encoded.dropLast()))
-
-        #expect(decoded == message)
-    }
-
     @Test @MainActor
     func cancellingFileImportPanelAwaitClosesThePanel() async {
-        let panel = TestFileImportPanel()
+        var didBegin = false
+        var cancelCallCount = 0
+        var completion: ((NSApplication.ModalResponse) -> Void)?
         let task = Task { @MainActor in
             try await SettingsFileImportPicker.waitForPanelResponse(
-                begin: { completion in
-                    panel.begin(completion)
+                begin: {
+                    didBegin = true
+                    completion = $0
                 },
                 cancel: {
-                    panel.cancel()
+                    cancelCallCount += 1
+                    let finish = completion
+                    completion = nil
+                    finish?(.cancel)
                 }
             )
         }
-        for _ in 0..<100 where !panel.didBegin {
+        for _ in 0..<100 where !didBegin {
             await Task.yield()
         }
 
@@ -859,30 +807,21 @@ struct SettingsIPCTests {
         await #expect(throws: CancellationError.self) {
             try await task.value
         }
-        #expect(panel.cancelCallCount == 1)
+        #expect(cancelCallCount == 1)
     }
 
     @Test(arguments: [false, true]) @MainActor
     func coalescedCommandReplyCannotUndoALaterComparisonPatch(picker: Bool) async throws {
-        let pipe = Pipe()
-        let recorder = SettingsPipePumpRecorder(expectedMessageCount: 1)
-        let pump = SettingsPipeReadPump(
-            label: "com.glasseq.tests.reply-order", onMessages: recorder.record, onEndOfFile: recorder.recordEndOfFile)
-        pump.install(on: pipe.fileHandleForReading)
-        let model = GlassEQSettingsViewModel()
-        let client = SettingsPipeClient(testingToken: "token", model: model, output: pipe.fileHandleForWriting)
+        let harness = PipeClientHarness(label: "com.glasseq.tests.reply-order")
         let initial = SettingsSnapshotDTO.disconnected
-        model.attach(client: client, snapshot: initial)
+        harness.model.attach(client: harness.client, snapshot: initial)
         let command = picker ? SettingsCommand.chooseImportFiles(mode: .single) : .applyProfile(initial.draftProfile)
-        let pending = Task { await model.perform(command) }
+        let pending = Task { await harness.model.perform(command) }
         defer {
             pending.cancel()
-            client.disconnect()
-            pump.invalidate(handle: pipe.fileHandleForReading)
+            harness.tearDown()
         }
-        let received = await Task.detached { recorder.waitForMessages(timeout: .now() + 5) }.value
-        try #require(received)
-        let message = try #require(recorder.snapshot().messages.first)
+        let message = try await harness.awaitMessage()
         guard case let .request(_, id, .command, _) = message else {
             Issue.record("Expected a Settings command")
             return
@@ -892,49 +831,31 @@ struct SettingsIPCTests {
         let comparison = EQProgrammeComparisonSnapshot(isActive: true, selection: .reference)
         var saved = initial
         saved.profiles[0].preampDB = -9
+        var updatedRuntime = saved.runtime
+        updatedRuntime.programmeComparison = comparison
         // A command continuation has no authority to replace a newer event, even if its reply includes a snapshot.
-        client.handlePipeMessages([
+        harness.client.handlePipeMessages([
             .event(sessionToken: "token", event: .snapshotChanged(saved)),
             .response(
                 sessionToken: "token", id: id,
                 response: SettingsCommandResponse(snapshot: picker ? nil : initial, fileImportSelection: selection),
                 error: nil),
-            .event(
-                sessionToken: "token",
-                event: .snapshotPatched(SettingsSnapshotPatchDTO(programmeComparison: comparison))),
+            .event(sessionToken: "token", event: .runtimeStateChanged(updatedRuntime)),
         ])
         let response = try #require(await pending.value)
         #expect(response.fileImportSelection == selection)
-        #expect(model.snapshot.profiles == saved.profiles)
-        #expect(model.snapshot.programmeComparison == comparison)
+        #expect(harness.model.snapshot.profiles == saved.profiles)
+        #expect(harness.model.snapshot.programmeComparison == comparison)
     }
 
     @Test @MainActor
     func settingsPipeClientCancellationSendsCancelForOriginalRequest() async throws {
-        let pipe = Pipe()
-        let recorder = SettingsPipePumpRecorder(expectedMessageCount: 2)
-        let readPump = SettingsPipeReadPump(
-            label: "com.glasseq.tests.settings-cancellation",
-            onMessages: recorder.record,
-            onEndOfFile: recorder.recordEndOfFile
-        )
-        readPump.install(on: pipe.fileHandleForReading)
-        let client = SettingsPipeClient(
-            testingToken: "token",
-            model: GlassEQSettingsViewModel(),
-            output: pipe.fileHandleForWriting
-        )
-        defer {
-            client.disconnect()
-            readPump.invalidate(handle: pipe.fileHandleForReading)
-        }
+        let harness = PipeClientHarness(label: "com.glasseq.tests.settings-cancellation")
+        defer { harness.tearDown() }
         let requestTask = Task { @MainActor in
-            try await client.perform(.chooseImportFiles(mode: .single))
+            try await harness.client.perform(.chooseImportFiles(mode: .single))
         }
-        for _ in 0..<100 where recorder.snapshot().messages.isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let commandMessage = try #require(recorder.snapshot().messages.first)
+        let commandMessage = try await harness.awaitMessage()
         guard case let .request(_, requestID, .command, _) = commandMessage else {
             Issue.record("Expected the file-picker command request")
             return
@@ -945,81 +866,24 @@ struct SettingsIPCTests {
         await #expect(throws: CancellationError.self) {
             try await requestTask.value
         }
-        for _ in 0..<100 where recorder.snapshot().messages.count < 2 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let messages = recorder.snapshot().messages
-        #expect(messages.count >= 2)
-        if messages.count >= 2 {
-            #expect(
-                messages[1]
-                    == .request(
-                        sessionToken: "token",
-                        id: requestID,
-                        kind: .cancel,
-                        command: nil
-                    ))
-        }
-
+        let cancelMessage = try await harness.awaitMessage(at: 1)
+        #expect(cancelMessage == .request(sessionToken: "token", id: requestID, kind: .cancel, command: nil))
     }
 
     @Test
-    func pipeMessageRoundTripsBootstrapToken() throws {
-        let message = SettingsPipeMessage.bootstrap(sessionToken: "bootstrap-token")
-
-        let encoded = try SettingsPipeCodec.encodeLine(message)
-        let decoded = try SettingsPipeCodec.decodeLine(Data(encoded.dropLast()))
-
-        #expect(decoded == message)
-        try decoded.validateSessionToken("bootstrap-token")
-    }
-
-    @Test
-    func pipeMessageRoundTripsCommandResponseAndEvent() throws {
-        let response = SettingsPipeMessage.response(
-            sessionToken: "token",
-            id: "request-2",
-            response: SettingsCommandResponse(snapshot: .disconnected),
-            error: nil
-        )
-        let event = SettingsPipeMessage.event(
-            sessionToken: "token",
-            event: .metricsChanged(SettingsAudioMetricsDTO(capturedFrames: 42))
-        )
-
-        let decodedResponse = try SettingsPipeCodec.decodeLine(
-            Data(try SettingsPipeCodec.encodeLine(response).dropLast()))
-        let decodedEvent = try SettingsPipeCodec.decodeLine(Data(try SettingsPipeCodec.encodeLine(event).dropLast()))
-
-        #expect(decodedResponse == response)
-        #expect(decodedEvent == event)
-    }
-
-    @Test
-    func aggregateBufferCommandsAndOutputDeepLinkRoundTrip() throws {
-        let messages = [
-            SettingsPipeMessage.request(
-                sessionToken: "token",
-                id: "buffer-mode",
-                kind: .command,
-                command: .setAggregateBufferMode(.frames128)
-            ),
-            SettingsPipeMessage.request(
-                sessionToken: "token",
-                id: "buffer-retry",
-                kind: .command,
-                command: .retryAutomaticAggregateBuffer
-            ),
-            SettingsPipeMessage.event(
-                sessionToken: "token",
-                event: .sectionRequested(.output)
-            ),
+    func pipeResponsesAndEventsRoundTrip() throws {
+        var metrics = SettingsAudioMetricsDTO()
+        metrics.capturedFrames = 42
+        let messages: [SettingsPipeMessage] = [
+            .response(sessionToken: "token", id: "request-2", response: .init(snapshot: .disconnected), error: nil),
+            .event(sessionToken: "token", event: .metricsChanged(metrics)),
+            .event(sessionToken: "token", event: .sectionRequested(.output)),
+            .bootstrap(sessionToken: "bootstrap-token"),
         ]
-
         for message in messages {
-            let encoded = try SettingsPipeCodec.encodeLine(message)
-            let decoded = try SettingsPipeCodec.decodeLine(Data(encoded.dropLast()))
+            let decoded = try roundTrip(message)
             #expect(decoded == message)
+            if case .bootstrap = message { try decoded.validateSessionToken("bootstrap-token") }
         }
     }
 
@@ -1037,124 +901,39 @@ struct SettingsIPCTests {
     }
 
     @Test
-    func programmeComparisonCommandsRoundTrip() throws {
-        let profile = EQProfile(name: "Draft", mode: .parametric, filters: [])
-        let commands: [SettingsCommand] = [
-            .startProgrammeComparison(profile),
-            .selectProgrammeComparison(.reference),
-            .stopProgrammeComparison,
+    func settingsCommandsRoundTrip() throws {
+        let commands: [(String, SettingsCommand)] = [
+            ("buffer-mode", .setAggregateBufferMode(.frames128)),
+            ("buffer-retry", .retryAutomaticAggregateBuffer),
+            ("comparison-0", .startProgrammeComparison(EQProfile(name: "Draft", mode: .parametric, filters: []))),
+            ("comparison-1", .selectProgrammeComparison(.reference)),
+            ("comparison-2", .stopProgrammeComparison),
+            ("impulse-response", .importParsedProfile(impulseResponseProfile("Room IR", samples: [1, 0.25, -0.125]))),
+            ("file-command-0", .chooseImportFiles(mode: .single)),
+            ("file-command-1", .chooseImportFiles(mode: .stereoPair)),
         ]
-
-        for (index, command) in commands.enumerated() {
-            let message = SettingsPipeMessage.request(
-                sessionToken: "token",
-                id: "comparison-\(index)",
-                kind: .command,
-                command: command
-            )
-            let encoded = try SettingsPipeCodec.encodeLine(message)
-            let decoded = try SettingsPipeCodec.decodeLine(Data(encoded.dropLast()))
-            #expect(decoded == message)
+        for (id, command) in commands {
+            let message = SettingsPipeMessage.request(sessionToken: "token", id: id, kind: .command, command: command)
+            #expect(try roundTrip(message) == message)
         }
     }
 
     @Test
-    func impulseResponseImportCommandRoundTrips() throws {
-        let profile = EQProfile(
-            name: "Room IR",
-            mode: .convolution,
-            filters: [],
-            convolution: .impulseResponse(
-                ImpulseResponseSource(
-                    sampleRate: 48_000,
-                    samples: [1, 0.25, -0.125]
-                ))
-        )
-        let command = SettingsCommand.importParsedProfile(profile)
-        let message = SettingsPipeMessage.request(
-            sessionToken: "token",
-            id: "impulse-response",
-            kind: .command,
-            command: command
-        )
-
-        let encoded = try SettingsPipeCodec.encodeLine(message)
-        let decoded = try SettingsPipeCodec.decodeLine(Data(encoded.dropLast()))
-
-        #expect(decoded == message)
-    }
-
-    @Test
-    func fileImportSelectionCommandsAndResponsesRoundTrip() throws {
-        let profile = EQProfile(
-            name: "Imported",
-            mode: .convolution,
-            filters: [],
-            convolution: .impulseResponse(
-                ImpulseResponseSource(
-                    sampleRate: 48_000,
-                    samples: [1, 0.25]
-                ))
-        )
-        let commands: [SettingsCommand] = [
-            .chooseImportFiles(mode: .single),
-            .chooseImportFiles(mode: .stereoPair),
-        ]
+    func fileImportSelectionResponsesRoundTrip() throws {
+        let profile = impulseResponseProfile("Imported", samples: [1, 0.25])
         let selections: [SettingsFileImportSelectionDTO] = [
-            .text(
-                suggestedName: "Headphones",
-                filename: "Headphones.txt",
-                text: "Preamp: -6 dB"
-            ),
+            .text(suggestedName: "Headphones", filename: "Headphones.txt", text: "Preamp: -6 dB"),
             .impulseResponse(
-                profile: profile,
-                channels: [
-                    SettingsImpulseResponseChannelDTO(
-                        filename: "room.wav",
-                        frameCount: 2,
-                        sampleRate: 48_000
-                    )
-                ],
-                sourceFileCount: 1
-            ),
-            .stereoText(
-                profile: profile,
-                leftFilename: "left.txt",
-                rightFilename: "right.txt"
-            ),
+                profile: profile, channels: [.init(filename: "room.wav", frameCount: 2, sampleRate: 48_000)],
+                sourceFileCount: 1),
+            .stereoText(profile: profile, leftFilename: "left.txt", rightFilename: "right.txt"),
         ]
-
-        for (index, command) in commands.enumerated() {
-            let message = SettingsPipeMessage.request(
-                sessionToken: "token",
-                id: "file-command-\(index)",
-                kind: .command,
-                command: command
-            )
-            let encoded = try SettingsPipeCodec.encodeLine(message)
-            #expect(try SettingsPipeCodec.decodeLine(Data(encoded.dropLast())) == message)
-        }
-
         for (index, selection) in selections.enumerated() {
             let message = SettingsPipeMessage.response(
-                sessionToken: "token",
-                id: "file-response-\(index)",
-                response: SettingsCommandResponse(fileImportSelection: selection),
-                error: nil
-            )
-            let encoded = try SettingsPipeCodec.encodeLine(message)
-            #expect(try SettingsPipeCodec.decodeLine(Data(encoded.dropLast())) == message)
+                sessionToken: "token", id: "file-response-\(index)", response: .init(fileImportSelection: selection),
+                error: nil)
+            #expect(try roundTrip(message) == message)
         }
-    }
-
-    @Test
-    func aggregateBufferSnapshotDefaultsLegacyPayloadToAutomaticSixteen() throws {
-        let decoded = try JSONDecoder().decode(
-            SettingsAggregateBufferDTO.self,
-            from: Data("{}".utf8)
-        )
-
-        #expect(decoded == SettingsAggregateBufferDTO())
     }
 
     @Test
@@ -1167,27 +946,15 @@ struct SettingsIPCTests {
         )
         let data = try JSONEncoder().encode(snapshot)
         #expect(try JSONDecoder().decode(SettingsAggregateBufferDTO.self, from: data) == snapshot)
-        let legacy = Data(#"{"mode":"frames16","automaticFrameSize":32,"isAvailable":true}"#.utf8)
-        let decoded = try JSONDecoder().decode(SettingsAggregateBufferDTO.self, from: legacy)
-        #expect(decoded.mode == .frames16)
-        #expect(decoded.automaticFrameSize == 32)
-        #expect(decoded.defaultFrameSize == 16)
     }
 
     @Test
-    func bluetoothRouteMetadataRoundTripsAndDecodesOlderPayloads() throws {
+    func bluetoothRouteMetadataRoundTrips() throws {
         let route = SettingsAudioRouteDTO(transport: "Bluetooth LE", isBluetoothTransport: true)
         let encoded = try JSONEncoder().encode(route)
         #expect(try JSONDecoder().decode(SettingsAudioRouteDTO.self, from: encoded) == route)
-
-        var legacy = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        legacy.removeValue(forKey: "isBluetoothTransport")
-        let decoded = try JSONDecoder().decode(
-            SettingsAudioRouteDTO.self,
-            from: JSONSerialization.data(withJSONObject: legacy)
-        )
-        #expect(decoded.isBluetoothTransport == nil)
-        #expect(!shouldShowMacOS27BluetoothBufferNotice(route: decoded, operatingSystemMajorVersion: 27))
+        #expect(
+            !shouldShowMacOS27BluetoothBufferNotice(route: SettingsAudioRouteDTO(), operatingSystemMajorVersion: 27))
     }
 
     @Test(arguments: [26, 27, 28], [true, false])
@@ -1209,162 +976,70 @@ struct SettingsIPCTests {
             ) == "The active buffer is 256 frames. Your 32-frame preference is saved.")
     }
 
-    @Test
-    func outputBufferSummaryInterpolatesFixedAndAutomaticFrameSizes() {
-        #expect(
-            outputBufferSummary(
-                aggregateBuffer: SettingsAggregateBufferDTO(
-                    mode: .frames16,
-                    automaticFrameSize: 16,
-                    isAvailable: true
-                ),
-                currentFrameSize: 16
-            ) == "16 frames")
-        #expect(
-            outputBufferSummary(
-                aggregateBuffer: SettingsAggregateBufferDTO(
-                    mode: .frames16,
-                    automaticFrameSize: 16,
-                    isAvailable: true
-                ),
-                currentFrameSize: 32
-            ) == "16 selected, 32 frames active")
-        #expect(
-            outputBufferSummary(
-                aggregateBuffer: SettingsAggregateBufferDTO(
-                    mode: .automatic,
-                    automaticFrameSize: 64,
-                    isAvailable: true
-                ),
-                currentFrameSize: 64
-            ) == "Automatic, 64 frames active")
-        #expect(
-            outputBufferSummary(
-                aggregateBuffer: SettingsAggregateBufferDTO(
-                    mode: .automatic,
-                    automaticFrameSize: 16,
-                    isAvailable: false
-                ),
-                currentFrameSize: 480
-            ) == "480 frames, compatibility path")
-    }
-
-    @Test
-    func audioMetricsDecodeOldPayloadsWithDefaultedNewFields() throws {
-        let data = Data(
-            """
-            {
-              "capturedFrames": 42,
-              "playedFrames": 24,
-              "playbackUnderrunFrames": 1,
-              "saturatedSamples": 2,
-            }
-            """.utf8)
-
-        let metrics = try JSONDecoder().decode(SettingsAudioMetricsDTO.self, from: data)
-
-        #expect(metrics.capturedFrames == 42)
-        #expect(metrics.playedFrames == 24)
-        #expect(metrics.playbackUnderrunFrames == 1)
-        #expect(metrics.saturatedSamples == 2)
-        #expect(metrics.maximumCaptureCallbackFrames == 0)
-        #expect(metrics.maximumPlaybackCallbackFrames == 0)
-        #expect(metrics.renderDeadlineMisses == 0)
-        #expect(metrics.callbackStartStarvations == 0)
-        #expect(metrics.renderOverruns == 0)
-        #expect(metrics.pairedTimestampDiscontinuities == 0)
-        #expect(metrics.droppedInputFrames == 0)
-        #expect(metrics.tapToOutputLatencyObservations == 0)
-        #expect(metrics.minimumTapToOutputLatencyNanoseconds == 0)
-        #expect(metrics.maximumTapToOutputLatencyNanoseconds == 0)
-        #expect(metrics.averageTapToOutputLatencyNanoseconds == 0)
-        #expect(metrics.renderTiming == SettingsAudioRenderTimingDTO())
-        #expect(metrics.playbackUnderrunEvents == 0)
-        #expect(metrics.captureCallbackSizeObservations.isEmpty)
-        #expect(metrics.playbackCallbackSizeObservations.isEmpty)
-        #expect(metrics.diagnostics == SettingsAudioDiagnosticsDTO())
+    @Test(arguments: [
+        (SettingsAggregateBufferMode.frames16, 16, true, 16, "16 frames"),
+        (.frames16, 16, true, 32, "16 selected, 32 frames active"),
+        (.automatic, 64, true, 64, "Automatic, 64 frames active"),
+        (.automatic, 16, false, 480, "480 frames, compatibility path"),
+    ])
+    func outputBufferSummaryInterpolatesFixedAndAutomaticFrameSizes(
+        mode: SettingsAggregateBufferMode, automaticFrames: UInt32, available: Bool, activeFrames: UInt32,
+        expected: String
+    ) {
+        let buffer = SettingsAggregateBufferDTO(mode: mode, automaticFrameSize: automaticFrames, isAvailable: available)
+        #expect(outputBufferSummary(aggregateBuffer: buffer, currentFrameSize: activeFrames) == expected)
     }
 
     @Test
     func audioMetricsRoundTripTapToOutputLatency() throws {
         let metrics = SettingsAudioMetricsDTO(
-            playbackUnderrunEvents: 3,
-            pairedTimestampDiscontinuities: 4,
-            qualifyingPairedTimestampDiscontinuities: 2,
-            lastInputTimestampJumpFrames: 16,
-            lastOutputTimestampJumpFrames: -8,
-            lastInputHostIntervalErrorNanoseconds: 125_000,
-            lastOutputHostIntervalErrorNanoseconds: -250_000,
-            timestampJumpIntervalObservations: 2,
-            minimumTimestampJumpIntervalNanoseconds: 1_000_000,
-            maximumTimestampJumpIntervalNanoseconds: 3_000_000,
-            averageTimestampJumpIntervalNanoseconds: 2_000_000,
-            captureCallbackSizeObservations: [
-                SettingsAudioCallbackSizeObservationDTO(
-                    frameCount: 16,
-                    observations: 20
+            AudioEngineMetrics(
+                playbackUnderrunEvents: 3,
+                pairedTimestampDiscontinuities: 4,
+                qualifyingPairedTimestampDiscontinuities: 2,
+                lastInputTimestampJumpFrames: 16,
+                lastOutputTimestampJumpFrames: -8,
+                lastInputHostIntervalErrorNanoseconds: 125_000,
+                lastOutputHostIntervalErrorNanoseconds: -250_000,
+                timestampJumpInterval: AudioDurationSummary(
+                    observations: 2, minimumNanoseconds: 1_000_000, maximumNanoseconds: 3_000_000,
+                    averageNanoseconds: 2_000_000),
+                captureCallbackSizeObservations: [AudioCallbackSizeObservation(frameCount: 16, observations: 20)],
+                playbackCallbackSizeObservations: [AudioCallbackSizeObservation(frameCount: nil, observations: 1)],
+                renderDeadlineMisses: 7,
+                callbackStartStarvations: 5,
+                renderOverruns: 2,
+                tapToOutputLatency: AudioDurationSummary(
+                    observations: 500, minimumNanoseconds: 1_250_000, maximumNanoseconds: 2_750_000,
+                    averageNanoseconds: 1_500_000),
+                inputAge: AudioDurationSummary(
+                    observations: 500, minimumNanoseconds: 250_000, maximumNanoseconds: 750_000,
+                    averageNanoseconds: 500_000),
+                outputLead: AudioDurationSummary(
+                    observations: 500, minimumNanoseconds: 1_000_000, maximumNanoseconds: 2_000_000,
+                    averageNanoseconds: 1_500_000),
+                renderTiming: AudioRenderTimingMetrics(
+                    callbackStartLateness: AudioDurationPercentiles(
+                        observations: 10_000, p50Nanoseconds: 25_000, p99Nanoseconds: 80_000,
+                        p999Nanoseconds: 100_000, p9999Nanoseconds: 125_000, maximumNanoseconds: 330_000),
+                    directHead: AudioDurationPercentiles(
+                        observations: 10_000, p50Nanoseconds: 1_000, p99Nanoseconds: 2_000,
+                        p999Nanoseconds: 3_000, p9999Nanoseconds: 4_000, maximumNanoseconds: 12_000),
+                    tailWork: AudioDurationPercentiles(
+                        observations: 10_000, p50Nanoseconds: 750, p99Nanoseconds: 1_500,
+                        p999Nanoseconds: 2_250, p9999Nanoseconds: 3_000, maximumNanoseconds: 9_000),
+                    totalRender: AudioDurationPercentiles(
+                        observations: 10_000, p50Nanoseconds: 5_000, p99Nanoseconds: 10_000,
+                        p999Nanoseconds: 12_000, p9999Nanoseconds: 15_000, maximumNanoseconds: 42_000),
+                    completionLateness: AudioDurationPercentiles(
+                        observations: 10_000, maximumNanoseconds: 8_000),
+                    tailCompletionObservations: 625,
+                    minimumTailCompletionSlackFrames: 16,
+                    tailDeadlineMisses: 0
                 )
-            ],
-            playbackCallbackSizeObservations: [
-                SettingsAudioCallbackSizeObservationDTO(
-                    frameCount: nil,
-                    observations: 1
-                )
-            ],
-            renderDeadlineMisses: 7,
-            callbackStartStarvations: 5,
-            renderOverruns: 2,
-            tapToOutputLatencyObservations: 500,
-            minimumTapToOutputLatencyNanoseconds: 1_250_000,
-            maximumTapToOutputLatencyNanoseconds: 2_750_000,
-            averageTapToOutputLatencyNanoseconds: 1_500_000,
-            callbackTimingObservations: 500,
-            minimumInputAgeNanoseconds: 250_000,
-            maximumInputAgeNanoseconds: 750_000,
-            averageInputAgeNanoseconds: 500_000,
-            minimumOutputLeadNanoseconds: 1_000_000,
-            maximumOutputLeadNanoseconds: 2_000_000,
-            averageOutputLeadNanoseconds: 1_500_000,
-            renderTiming: SettingsAudioRenderTimingDTO(
-                callbackStartLatenessObservations: 10_000,
-                callbackStartLatenessP50Nanoseconds: 25_000,
-                callbackStartLatenessP99Nanoseconds: 80_000,
-                callbackStartLatenessP999Nanoseconds: 100_000,
-                callbackStartLatenessP9999Nanoseconds: 125_000,
-                maximumCallbackStartLatenessNanoseconds: 330_000,
-                directHeadObservations: 10_000,
-                directHeadP50Nanoseconds: 1_000,
-                directHeadP99Nanoseconds: 2_000,
-                directHeadP999Nanoseconds: 3_000,
-                directHeadP9999Nanoseconds: 4_000,
-                maximumDirectHeadNanoseconds: 12_000,
-                tailWorkObservations: 10_000,
-                tailWorkP50Nanoseconds: 750,
-                tailWorkP99Nanoseconds: 1_500,
-                tailWorkP999Nanoseconds: 2_250,
-                tailWorkP9999Nanoseconds: 3_000,
-                maximumTailWorkNanoseconds: 9_000,
-                totalRenderObservations: 10_000,
-                totalRenderP50Nanoseconds: 5_000,
-                totalRenderP99Nanoseconds: 10_000,
-                totalRenderP999Nanoseconds: 12_000,
-                totalRenderP9999Nanoseconds: 15_000,
-                maximumTotalRenderNanoseconds: 42_000,
-                completionLatenessObservations: 10_000,
-                completionLatenessP50Nanoseconds: 0,
-                completionLatenessP99Nanoseconds: 0,
-                completionLatenessP999Nanoseconds: 0,
-                completionLatenessP9999Nanoseconds: 0,
-                maximumCompletionLatenessNanoseconds: 8_000,
-                tailCompletionObservations: 625,
-                minimumTailCompletionSlackFrames: 16,
-                tailDeadlineMisses: 0
             ),
             diagnostics: SettingsAudioDiagnosticsDTO(
-                status: SettingsAudioStatusDTO(
-                    health: .stable,
-                    isUsingSaferBuffer: true
-                ),
+                status: SettingsAudioStatusDTO(health: .stable, isUsingSaferBuffer: true),
                 route: SettingsAudioRouteDTO(
                     transport: "USB",
                     observedDeviceSampleRate: 48_000,
@@ -1462,6 +1137,18 @@ struct SettingsIPCTests {
     }
 
     @Test
+    func localizedIntegerHandlesFullWidthBinaryIntegersWithoutTrapping() {
+        #expect(!localizedInteger(0).isEmpty)
+        #expect(!localizedInteger(-42).isEmpty)
+        #expect(!localizedInteger(Int64.min).isEmpty)
+        #expect(!localizedInteger(UInt64.max).isEmpty)
+        #expect(!localizedInteger(Int128.min).isEmpty)
+        #expect(!localizedInteger(UInt128.max).isEmpty)
+        #expect(localizedFrameCount(1).hasSuffix("frame"))
+        #expect(localizedFrameCount(UInt128.max).hasSuffix("frames"))
+    }
+
+    @Test
     func pipeMessageRejectsMismatchedSessionToken() throws {
         let message = SettingsPipeMessage.event(sessionToken: "actual", event: .shutdown)
 
@@ -1519,12 +1206,12 @@ struct SettingsIPCTests {
         let secondLine = try SettingsPipeCodec.encodeLine(second)
         let thirdLine = try SettingsPipeCodec.encodeLine(third)
         let splitIndex = firstLine.index(firstLine.startIndex, offsetBy: firstLine.count / 2)
-        let recorder = SettingsPipePumpRecorder(expectedMessageCount: 3)
+        let recorder = RecordedEvents<Result<SettingsPipeMessage, any Error>>()
         let pipe = Pipe()
         let pump = SettingsPipeReadPump(
             label: "com.glasseq.tests.settings-pipe-read-pump",
-            onMessages: { recorder.record($0) },
-            onEndOfFile: { recorder.recordEndOfFile() }
+            onMessages: recorder.recordMessages,
+            onEndOfFile: {}
         )
 
         pump.install(on: pipe.fileHandleForReading)
@@ -1537,10 +1224,8 @@ struct SettingsIPCTests {
         try pipe.fileHandleForWriting.write(contentsOf: Data(firstLine[..<splitIndex]))
         try pipe.fileHandleForWriting.write(contentsOf: Data(firstLine[splitIndex...]) + secondLine + thirdLine)
 
-        #expect(recorder.waitForMessages(timeout: .now() + 2))
-        let snapshot = recorder.snapshot()
-        #expect(snapshot.messages == [first, second, third])
-        #expect(snapshot.errorCount == 0)
+        #expect(recorder.wait(for: 3, timeout: .now() + 2))
+        #expect(try recorder.events.map { try $0.get() } == [first, second, third])
     }
 
     @Test
@@ -1569,11 +1254,12 @@ struct SettingsIPCTests {
 
     @Test
     func pipeWritePumpPreservesFIFOOrder() {
-        let recorder = SettingsPipeWriteRecorder(expectedWriteCount: 3)
+        let writes = RecordedEvents<SettingsPipeMessage>()
+        let completions = RecordedEvents<Result<Void, any Error>>()
         let pump = SettingsPipeWritePump(
             label: "com.glasseq.tests.settings-pipe-write-pump.order",
             sink: SettingsPipeWriteSink { data in
-                try recorder.write(data)
+                writes.record(try SettingsPipeCodec.decodeLine(Data(data.dropLast())))
             }
         )
         let messages: [SettingsPipeMessage] = [
@@ -1583,21 +1269,17 @@ struct SettingsIPCTests {
         ]
 
         for message in messages {
-            pump.enqueue(message) { result in
-                recorder.recordCompletion(result)
-            }
+            pump.enqueue(message, completion: completions.record)
         }
 
-        #expect(recorder.waitForCompletions(timeout: .now() + 2))
-        let snapshot = recorder.snapshot()
-        #expect(snapshot.messages == messages)
-        #expect(snapshot.successCount == 3)
-        #expect(snapshot.errorCount == 0)
+        #expect(completions.wait(for: 3, timeout: .now() + 2))
+        #expect(writes.events == messages)
+        #expect(completions.events.map(\.isSuccess) == [true, true, true])
     }
 
     @Test
-    func pipeWritePumpReportsWriteFailure() {
-        let recorder = SettingsPipeWriteRecorder(expectedWriteCount: 1)
+    func pipeWritePumpReportsWriteFailure() throws {
+        let completions = RecordedEvents<Result<Void, any Error>>()
         let pump = SettingsPipeWritePump(
             label: "com.glasseq.tests.settings-pipe-write-pump.failure",
             sink: SettingsPipeWriteSink { _ in
@@ -1606,17 +1288,15 @@ struct SettingsIPCTests {
         )
 
         let start = Date()
-        pump.enqueue(.event(sessionToken: "token", event: .shutdown)) { result in
-            recorder.recordCompletion(result)
-        }
+        pump.enqueue(.event(sessionToken: "token", event: .shutdown), completion: completions.record)
         let elapsed = Date().timeIntervalSince(start)
 
         #expect(elapsed < 0.05)
-        #expect(recorder.waitForCompletions(timeout: .now() + 1))
-        let snapshot = recorder.snapshot()
-        #expect(snapshot.messages.isEmpty)
-        #expect(snapshot.successCount == 0)
-        #expect(snapshot.errorCount == 1)
+        #expect(completions.wait(timeout: .now() + 1))
+        let results = completions.events
+        #expect(results.count == 1)
+        let result = try #require(results.first)
+        #expect(throws: SettingsPipeWriteTestError.failed) { try result.get() }
     }
 
     @Test
@@ -1626,18 +1306,16 @@ struct SettingsIPCTests {
         defer {
             try? pipe.fileHandleForWriting.close()
         }
-        let completion = SettingsPipeResultRecorder()
+        let completion = RecordedEvents<Result<Void, any Error>>()
         let pump = SettingsPipeWritePump(
             label: "com.glasseq.tests.settings-pipe-write-pump.closed-pipe",
             fileHandle: pipe.fileHandleForWriting
         )
 
-        pump.enqueue(.event(sessionToken: "token", event: .shutdown)) { result in
-            completion.record(result)
-        }
+        pump.enqueue(.event(sessionToken: "token", event: .shutdown), completion: completion.record)
 
         #expect(completion.wait(timeout: .now() + 2))
-        guard case .failure = completion.result else {
+        guard case .failure = completion.events.first else {
             Issue.record("Expected broken pipe write to fail")
             return
         }
@@ -1646,8 +1324,8 @@ struct SettingsIPCTests {
     @Test
     func pipeWritePumpDrainClosesAfterQueuedWritesFinish() {
         let sink = BlockingSettingsPipeWriteSink()
-        let writeCompletion = SettingsPipeResultRecorder()
-        let drainCompletion = SettingsPipeResultRecorder()
+        let writeCompletion = RecordedEvents<Result<Void, any Error>>()
+        let drainCompletion = RecordedEvents<Result<Void, any Error>>()
         let pump = SettingsPipeWritePump(
             label: "com.glasseq.tests.settings-pipe-write-pump.drain",
             sink: SettingsPipeWriteSink(
@@ -1660,14 +1338,10 @@ struct SettingsIPCTests {
             )
         )
 
-        pump.enqueue(.event(sessionToken: "token", event: .shutdown)) { result in
-            writeCompletion.record(result)
-        }
+        pump.enqueue(.event(sessionToken: "token", event: .shutdown), completion: writeCompletion.record)
         #expect(sink.waitUntilWriteStarted(timeout: .now() + 1))
 
-        pump.drainAndClose { result in
-            drainCompletion.record(result)
-        }
+        pump.drainAndClose(completion: drainCompletion.record)
 
         #expect(!sink.waitUntilClosed(timeout: .now() + 0.05))
         sink.unblock()
@@ -1675,15 +1349,15 @@ struct SettingsIPCTests {
         #expect(writeCompletion.wait(timeout: .now() + 1))
         #expect(drainCompletion.wait(timeout: .now() + 1))
         #expect(sink.closeCount == 1)
-        #expect(writeCompletion.result?.isSuccess == true)
-        #expect(drainCompletion.result?.isSuccess == true)
+        #expect(writeCompletion.events.first?.isSuccess == true)
+        #expect(drainCompletion.events.first?.isSuccess == true)
     }
 
     @Test
     func pipeWritePumpRejectsEnqueueAfterDrain() {
         let sink = BlockingSettingsPipeWriteSink()
-        let drainCompletion = SettingsPipeResultRecorder()
-        let enqueueCompletion = SettingsPipeResultRecorder()
+        let drainCompletion = RecordedEvents<Result<Void, any Error>>()
+        let enqueueCompletion = RecordedEvents<Result<Void, any Error>>()
         let pump = SettingsPipeWritePump(
             label: "com.glasseq.tests.settings-pipe-write-pump.closed",
             sink: SettingsPipeWriteSink(
@@ -1694,42 +1368,39 @@ struct SettingsIPCTests {
             )
         )
 
-        pump.drainAndClose { result in
-            drainCompletion.record(result)
-        }
+        pump.drainAndClose(completion: drainCompletion.record)
         #expect(drainCompletion.wait(timeout: .now() + 1))
 
-        pump.enqueue(.event(sessionToken: "token", event: .shutdown)) { result in
-            enqueueCompletion.record(result)
-        }
+        pump.enqueue(.event(sessionToken: "token", event: .shutdown), completion: enqueueCompletion.record)
 
         #expect(enqueueCompletion.wait(timeout: .now() + 1))
         #expect(sink.closeCount == 1)
-        #expect(enqueueCompletion.result?.isClosedPipePumpFailure == true)
+        #expect(enqueueCompletion.events.first?.isClosedPipePumpFailure == true)
     }
 
     @Test
     func orderedMainActorDeliveryPreservesCallbackOrder() {
-        let delivery = SettingsPipeOrderedMainActorDelivery(
-            label: "com.glasseq.tests.settings-pipe-delivery.order"
-        )
-        let recorder = OrderedDeliveryRecorder(expectedCount: 4)
+        let delivery = SettingsPipeOrderedMainActorDelivery()
+        let recorder = RecordedEvents<String>()
+        let events = ["messages-1", "failure", "messages-2", "eof"]
+        for event in events {
+            delivery.enqueue { recorder.record(event) }
+        }
+        #expect(recorder.wait(for: events.count, timeout: .now() + 2))
+        #expect(recorder.events == events)
+    }
 
-        delivery.enqueue {
-            recorder.record("messages-1")
+    @Test @MainActor
+    func invalidatedDeliveryImmediatelyReleasesNewCallbacks() {
+        let delivery = SettingsPipeOrderedMainActorDelivery()
+        delivery.invalidate()
+        weak var retained: RecordedEvents<String>?
+        do {
+            let recorder = RecordedEvents<String>()
+            retained = recorder
+            delivery.enqueue { recorder.record("unexpected") }
         }
-        delivery.enqueue {
-            recorder.record("failure")
-        }
-        delivery.enqueue {
-            recorder.record("messages-2")
-        }
-        delivery.enqueue {
-            recorder.record("eof")
-        }
-
-        #expect(recorder.wait(timeout: .now() + 2))
-        #expect(recorder.events == ["messages-1", "failure", "messages-2", "eof"])
+        #expect(retained == nil)
     }
 
     @Test
@@ -1742,76 +1413,70 @@ struct SettingsIPCTests {
     }
 
     @Test
-    func snapshotPatchRoundTripsOptionalMapping() throws {
+    func runtimeStateRoundTripsOptionalMapping() throws {
         let profileID = UUID()
-        let patch = SettingsSnapshotPatchDTO(
-            statusMessage: "Running",
-            isRunning: true,
-            programmeComparison: EQProgrammeComparisonSnapshot(
-                isActive: true,
-                isReady: true,
-                selection: .reference
-            ),
-            activeProfileID: profileID,
-            activeProfileName: "Flat",
-            currentOutput: SettingsOutputDTO(
-                name: "DAC",
-                uid: "dac",
-                sampleRate: 48_000,
-                channelCount: 2,
-                bufferFrameSize: 256
-            ),
-            currentOutputMappedProfileID: .set(profileID),
-            profileStoreProtection: SettingsProfileStoreProtectionDTO(
-                isProtected: true,
-                message: "Newer store",
-                resetButtonTitle: "Reset profiles for this version"
-            )
+        var runtime = SettingsSnapshotDTO.disconnected.runtime
+        runtime.statusMessage = "Running"
+        runtime.isRunning = true
+        runtime.programmeComparison = EQProgrammeComparisonSnapshot(
+            isActive: true,
+            isReady: true,
+            selection: .reference
         )
-        let message = SettingsPipeMessage.event(sessionToken: "token", event: .snapshotPatched(patch))
+        runtime.activeProfileID = profileID
+        runtime.activeProfileName = "Flat"
+        runtime.currentOutputName = "DAC"
+        runtime.currentOutputUID = "dac"
+        runtime.currentOutputSampleRate = 48_000
+        runtime.currentOutputChannelCount = 2
+        runtime.currentOutputBufferFrameSize = 256
+        runtime.currentOutputMappedProfileID = profileID
+        runtime.profileStoreProtection = SettingsProfileStoreProtectionDTO(
+            isProtected: true,
+            message: "Newer store",
+            resetButtonTitle: "Reset profiles for this version"
+        )
+        let message = SettingsPipeMessage.event(sessionToken: "token", event: .runtimeStateChanged(runtime))
 
-        let decoded = try SettingsPipeCodec.decodeLine(Data(try SettingsPipeCodec.encodeLine(message).dropLast()))
+        let decoded = try roundTrip(message)
 
         #expect(decoded == message)
     }
 
     @Test
-    func snapshotDecodeDefaultsMissingRunningStateToStopped() throws {
-        var snapshot = SettingsSnapshotDTO.disconnected
-        snapshot.isRunning = true
-        let encoded = try JSONEncoder().encode(snapshot)
-        var object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        object.removeValue(forKey: "isRunning")
-        object.removeValue(forKey: "programmeComparison")
-        object.removeValue(forKey: "currentProcessingSampleRate")
-
-        let decoded = try JSONDecoder().decode(
-            SettingsSnapshotDTO.self,
-            from: JSONSerialization.data(withJSONObject: object)
-        )
-
-        #expect(!decoded.isRunning)
-        #expect(decoded.programmeComparison == EQProgrammeComparisonSnapshot())
-        #expect(decoded.currentProcessingSampleRate == decoded.currentOutputSampleRate)
-    }
-
-    @Test
     @MainActor
-    func snapshotPatchUpdatesRunningState() {
+    func runtimeStateUpdateUpdatesRunningState() throws {
         let model = GlassEQSettingsViewModel()
+        var runtime = model.snapshot.runtime
 
-        model.accept(patch: SettingsSnapshotPatchDTO(isRunning: true))
+        runtime.isRunning = true
+        model.accept(runtimeState: runtime)
         #expect(model.snapshot.isRunning)
 
-        model.accept(patch: SettingsSnapshotPatchDTO(isRunning: false))
+        runtime.isRunning = false
+        model.accept(runtimeState: runtime)
         #expect(!model.snapshot.isRunning)
+
+        let revisionBeforeDraft = model.profileSnapshotRevision
+        let nextDraft = EQProfile(name: "Mapped Route", mode: .parametric, filters: [])
+        model.accept(runtimeState: runtime, draftProfile: nextDraft)
+        #expect(model.snapshot.draftProfile == nextDraft)
+        #expect(model.profileSnapshotRevision == revisionBeforeDraft)
+        let encoded = try roundTrip(
+            SettingsPipeMessage.event(
+                sessionToken: "token",
+                event: .runtimeStateChanged(runtime, draftProfile: nextDraft)
+            ))
+        #expect(
+            encoded
+                == .event(sessionToken: "token", event: .runtimeStateChanged(runtime, draftProfile: nextDraft)))
     }
 
     @Test
     @MainActor
     func cancelledCommandDoesNotBecomeAVisibleSettingsError() async {
         let model = GlassEQSettingsViewModel(
-            client: CancellingSettingsCommandClient()
+            client: FailingSettingsCommandClient(CancellationError())
         )
         model.commandErrorMessage = "Earlier command failed."
 
@@ -1823,62 +1488,31 @@ struct SettingsIPCTests {
 
     @Test
     func settingsHostValidationChecksProcessParentAndBundleID() throws {
-        let launchInfo = try #require(
-            SettingsLaunchInfo(commandLineArguments: [
-                "GlassEQSettings",
-                "--glasseq-main-pid", "123",
-            ]))
-
-        try SettingsHostValidator.validate(
-            launchInfo: launchInfo,
-            resolver: FakeHostProcessResolver(
-                snapshot: SettingsHostProcessSnapshot(
-                    exists: true,
-                    bundleIdentifier: "com.glasseq.app",
-                    parentProcessIdentifier: 123
-                ))
-        )
-        #expect(throws: SettingsCommandFailure.self) {
-            try SettingsHostValidator.validate(
-                launchInfo: launchInfo,
-                resolver: FakeHostProcessResolver(
-                    snapshot: SettingsHostProcessSnapshot(
-                        exists: false,
-                        bundleIdentifier: nil,
-                        parentProcessIdentifier: nil
-                    ))
-            )
-        }
-        #expect(throws: SettingsCommandFailure.self) {
-            try SettingsHostValidator.validate(
-                launchInfo: launchInfo,
-                resolver: FakeHostProcessResolver(
-                    snapshot: SettingsHostProcessSnapshot(
-                        exists: true,
-                        bundleIdentifier: "com.glasseq.app",
-                        parentProcessIdentifier: 456
-                    ))
-            )
-        }
-        #expect(throws: SettingsCommandFailure.self) {
-            try SettingsHostValidator.validate(
-                launchInfo: launchInfo,
-                resolver: FakeHostProcessResolver(
-                    snapshot: SettingsHostProcessSnapshot(
-                        exists: true,
-                        bundleIdentifier: "com.example.other",
-                        parentProcessIdentifier: 123
-                    ))
-            )
+        let launch = try #require(SettingsLaunchInfo(commandLineArguments: launchArguments()))
+        let host = SettingsHostProcessSnapshot(
+            exists: true, bundleIdentifier: "com.glasseq.app", parentProcessIdentifier: 123)
+        try SettingsHostValidator.validate(launchInfo: launch) { _ in host }
+        let invalidHosts: [SettingsHostProcessSnapshot] = [
+            .init(exists: false, bundleIdentifier: nil, parentProcessIdentifier: nil),
+            .init(exists: true, bundleIdentifier: "com.glasseq.app", parentProcessIdentifier: 456),
+            .init(exists: true, bundleIdentifier: "com.example.other", parentProcessIdentifier: 123),
+        ]
+        for host in invalidHosts {
+            #expect(throws: SettingsCommandFailure.self, "Host \(host)") {
+                try SettingsHostValidator.validate(launchInfo: launch) { _ in host }
+            }
         }
     }
 
     @Test
     @MainActor
     func settingsLaunchConnectsAfterArgumentsAreParsed() async {
-        let factory = FakeSettingsPipeClientFactory()
+        var launchInfos: [SettingsLaunchInfo] = []
         let model = GlassEQSettingsViewModel()
-        let coordinator = SettingsLaunchCoordinator(model: model, clientFactory: factory)
+        let coordinator = SettingsLaunchCoordinator(model: model) { launchInfo, _ in
+            launchInfos.append(launchInfo)
+            return FakeSettingsPipeClient()
+        }
 
         #expect(model.commandErrorMessage == nil)
         coordinator.finishLaunching(arguments: launchArguments())
@@ -1886,31 +1520,33 @@ struct SettingsIPCTests {
 
         #expect(model.isConnected)
         #expect(model.commandErrorMessage == nil)
-        #expect(factory.launchInfos.map(\.mainProcessIdentifier) == [123])
+        #expect(launchInfos.map(\.mainProcessIdentifier) == [123])
     }
 
     @Test
     @MainActor
     func settingsLaunchWithoutGlassEQArgumentsShowsDirectLaunchWarning() {
-        let factory = FakeSettingsPipeClientFactory()
+        var launchCount = 0
         let model = GlassEQSettingsViewModel()
-        let coordinator = SettingsLaunchCoordinator(model: model, clientFactory: factory)
+        let coordinator = SettingsLaunchCoordinator(model: model) { _, _ in
+            launchCount += 1
+            return FakeSettingsPipeClient()
+        }
 
         coordinator.finishLaunching(arguments: ["GlassEQSettings"])
 
         #expect(!model.isConnected)
         #expect(model.commandErrorMessage == "Settings was not launched by GlassEQ.")
-        #expect(factory.launchInfos.isEmpty)
+        #expect(launchCount == 0)
     }
 
     @Test
     @MainActor
     func settingsLaunchValidationFailureSurfacesConnectionError() async {
-        let factory = FakeSettingsPipeClientFactory(
-            makeError: SettingsCommandFailure(message: "Settings was launched by an unexpected host application.")
-        )
         let model = GlassEQSettingsViewModel()
-        let coordinator = SettingsLaunchCoordinator(model: model, clientFactory: factory)
+        let coordinator = SettingsLaunchCoordinator(model: model) { _, _ in
+            throw SettingsCommandFailure(message: "Settings was launched by an unexpected host application.")
+        }
 
         coordinator.finishLaunching(arguments: launchArguments())
         await coordinator.waitForConnectionTask()
@@ -1920,57 +1556,43 @@ struct SettingsIPCTests {
     }
 }
 
-private struct FakeHostProcessResolver: SettingsHostProcessResolving {
-    var snapshot: SettingsHostProcessSnapshot
-
-    func snapshot(for processIdentifier: pid_t) -> SettingsHostProcessSnapshot {
-        snapshot
-    }
-}
-
 @MainActor
-private final class FakeSettingsPipeClientFactory: SettingsPipeClientMaking {
-    private let makeError: (any Error)?
-    private let connectError: (any Error)?
-    private let snapshot: SettingsSnapshotDTO
-    private(set) var launchInfos: [SettingsLaunchInfo] = []
+private final class PipeClientHarness {
+    let pipe = Pipe()
+    let recorder = RecordedEvents<Result<SettingsPipeMessage, any Error>>()
+    let readPump: SettingsPipeReadPump
+    let model = GlassEQSettingsViewModel()
+    let client: SettingsPipeClient
 
-    init(
-        snapshot: SettingsSnapshotDTO = .disconnected,
-        makeError: (any Error)? = nil,
-        connectError: (any Error)? = nil
-    ) {
-        self.snapshot = snapshot
-        self.makeError = makeError
-        self.connectError = connectError
+    init(label: String) {
+        readPump = SettingsPipeReadPump(label: label, onMessages: recorder.recordMessages, onEndOfFile: {})
+        readPump.install(on: pipe.fileHandleForReading)
+        client = SettingsPipeClient(testingToken: "token", model: model, output: pipe.fileHandleForWriting)
     }
 
-    func makeClient(
-        launchInfo: SettingsLaunchInfo,
-        model: GlassEQSettingsViewModel
-    ) throws -> any SettingsPipeClientConnection {
-        if let makeError {
-            throw makeError
-        }
-        launchInfos.append(launchInfo)
-        return FakeSettingsPipeClient(
-            snapshot: snapshot,
-            connectError: connectError
-        )
+    func awaitMessage(at index: Int = 0) async throws -> SettingsPipeMessage {
+        let recorder = recorder
+        let count = index + 1
+        try #require(await Task.detached { recorder.wait(for: count, timeout: .now() + 5) }.value)
+        return try recorder.events[index].get()
     }
-}
 
-@MainActor
-private final class CancellingSettingsCommandClient: SettingsCommanding {
-    func perform(_ command: SettingsCommand) async throws -> SettingsCommandResponse {
-        throw CancellationError()
+    func tearDown() {
+        client.disconnect()
+        readPump.invalidate(handle: pipe.fileHandleForReading)
     }
 }
 
 @MainActor
 private final class FailingSettingsCommandClient: SettingsCommanding {
+    private let error: any Error
+
+    init(_ error: any Error = SettingsCommandFailure(message: "Command failed")) {
+        self.error = error
+    }
+
     func perform(_ command: SettingsCommand) async throws -> SettingsCommandResponse {
-        throw SettingsCommandFailure(message: "Command failed")
+        throw error
     }
 }
 
@@ -2017,22 +1639,8 @@ private final class ScriptedSettingsCommandClient: SettingsCommanding {
 }
 
 @MainActor
-private final class FakeSettingsPipeClient: SettingsPipeClientConnection, @unchecked Sendable {
-    private let snapshot: SettingsSnapshotDTO
-    private let connectError: (any Error)?
-    private(set) var didDisconnect = false
-
-    init(snapshot: SettingsSnapshotDTO, connectError: (any Error)?) {
-        self.snapshot = snapshot
-        self.connectError = connectError
-    }
-
-    func connect() async throws -> SettingsSnapshotDTO {
-        if let connectError {
-            throw connectError
-        }
-        return snapshot
-    }
+private final class FakeSettingsPipeClient: SettingsPipeClientConnection {
+    func connect() async throws -> SettingsSnapshotDTO { .disconnected }
 
     func perform(_ command: SettingsCommand) async throws -> SettingsCommandResponse {
         SettingsCommandResponse()
@@ -2040,9 +1648,7 @@ private final class FakeSettingsPipeClient: SettingsPipeClientConnection, @unche
 
     func acknowledgeReady() async throws {}
 
-    func disconnect() {
-        didDisconnect = true
-    }
+    func disconnect() {}
 }
 
 private func launchArguments() -> [String] {
@@ -2052,71 +1658,34 @@ private func launchArguments() -> [String] {
     ]
 }
 
-private final class SettingsPipePumpRecorder: @unchecked Sendable {
-    private let expectedMessageCount: Int
-    private let lock = NSLock()
-    private let semaphore = DispatchSemaphore(value: 0)
-    private var messages: [SettingsPipeMessage] = []
-    private var errorCount = 0
-    private var endOfFileCount = 0
+private final class RecordedEvents<Event: Sendable>: Sendable {
+    private let storage = Mutex<[Event]>([])
+    private let changed = DispatchSemaphore(value: 0)
 
-    init(expectedMessageCount: Int) {
-        self.expectedMessageCount = expectedMessageCount
+    var events: [Event] { storage.withLock { $0 } }
+
+    func record(_ event: Event) {
+        storage.withLock { $0.append(event) }
+        changed.signal()
     }
 
-    func record(_ result: Result<[SettingsPipeMessage], any Error>) {
-        lock.lock()
-        defer {
-            lock.unlock()
+    /// The test has one waiter. A batch or a stale signal can wake it before the threshold.
+    func wait(for count: Int = 1, timeout: DispatchTime) -> Bool {
+        while storage.withLock({ $0.count < count }) {
+            if changed.wait(timeout: timeout) == .timedOut { return false }
         }
-
-        switch result {
-        case .success(let messages):
-            self.messages.append(contentsOf: messages)
-        case .failure:
-            errorCount += 1
-        }
-
-        if self.messages.count >= expectedMessageCount {
-            semaphore.signal()
-        }
-    }
-
-    func recordEndOfFile() {
-        lock.lock()
-        endOfFileCount += 1
-        lock.unlock()
-    }
-
-    func waitForMessages(timeout: DispatchTime) -> Bool {
-        semaphore.wait(timeout: timeout) == .success
-    }
-
-    func snapshot() -> (messages: [SettingsPipeMessage], errorCount: Int, endOfFileCount: Int) {
-        lock.lock()
-        defer {
-            lock.unlock()
-        }
-        return (messages, errorCount, endOfFileCount)
+        return true
     }
 }
 
-@MainActor
-private final class TestFileImportPanel {
-    private(set) var didBegin = false
-    private(set) var cancelCallCount = 0
-    private var completion: ((NSApplication.ModalResponse) -> Void)?
-
-    func begin(_ completion: @escaping (NSApplication.ModalResponse) -> Void) {
-        didBegin = true
-        self.completion = completion
-    }
-
-    func cancel() {
-        cancelCallCount += 1
-        let completion = completion
-        self.completion = nil
-        completion?(.cancel)
+private extension RecordedEvents where Event == Result<SettingsPipeMessage, any Error> {
+    func recordMessages(_ result: Result<[SettingsPipeMessage], any Error>) {
+        switch result {
+        case .success(let messages):
+            for message in messages { record(.success(message)) }
+        case .failure(let error):
+            record(.failure(error))
+        }
     }
 }
 
@@ -2142,79 +1711,13 @@ private extension Result where Success == Void, Failure == any Error {
     }
 }
 
-private final class SettingsPipeResultRecorder: @unchecked Sendable {
-    private let lock = NSLock()
-    private let semaphore = DispatchSemaphore(value: 0)
-    private var _result: Result<Void, any Error>?
-
-    var result: Result<Void, any Error>? {
-        lock.lock()
-        defer {
-            lock.unlock()
-        }
-        return _result
-    }
-
-    func record(_ result: Result<Void, any Error>) {
-        lock.lock()
-        _result = result
-        lock.unlock()
-        semaphore.signal()
-    }
-
-    func wait(timeout: DispatchTime) -> Bool {
-        semaphore.wait(timeout: timeout) == .success
-    }
-}
-
-private final class OrderedDeliveryRecorder: @unchecked Sendable {
-    private let expectedCount: Int
-    private let lock = NSLock()
-    private let semaphore = DispatchSemaphore(value: 0)
-    private var _events: [String] = []
-
-    init(expectedCount: Int) {
-        self.expectedCount = expectedCount
-    }
-
-    var events: [String] {
-        lock.lock()
-        defer {
-            lock.unlock()
-        }
-        return _events
-    }
-
-    func record(_ event: String) {
-        lock.lock()
-        _events.append(event)
-        let shouldSignal = _events.count >= expectedCount
-        lock.unlock()
-
-        if shouldSignal {
-            semaphore.signal()
-        }
-    }
-
-    func wait(timeout: DispatchTime) -> Bool {
-        semaphore.wait(timeout: timeout) == .success
-    }
-}
-
-private final class BlockingSettingsPipeWriteSink: @unchecked Sendable {
+private final class BlockingSettingsPipeWriteSink: Sendable {
     private let started = DispatchSemaphore(value: 0)
     private let unblocker = DispatchSemaphore(value: 0)
     private let closed = DispatchSemaphore(value: 0)
-    private let lock = NSLock()
-    private var _closeCount = 0
+    private let closes = Mutex(0)
 
-    var closeCount: Int {
-        lock.lock()
-        defer {
-            lock.unlock()
-        }
-        return _closeCount
-    }
+    var closeCount: Int { closes.withLock { $0 } }
 
     func write(_ data: Data) {
         started.signal()
@@ -2230,61 +1733,11 @@ private final class BlockingSettingsPipeWriteSink: @unchecked Sendable {
     }
 
     func close() {
-        lock.lock()
-        _closeCount += 1
-        lock.unlock()
+        closes.withLock { $0 += 1 }
         closed.signal()
     }
 
     func waitUntilClosed(timeout: DispatchTime) -> Bool {
         closed.wait(timeout: timeout) == .success
-    }
-}
-
-private final class SettingsPipeWriteRecorder: @unchecked Sendable {
-    private let expectedWriteCount: Int
-    private let lock = NSLock()
-    private let semaphore = DispatchSemaphore(value: 0)
-    private var messages: [SettingsPipeMessage] = []
-    private var successCount = 0
-    private var errorCount = 0
-
-    init(expectedWriteCount: Int) {
-        self.expectedWriteCount = expectedWriteCount
-    }
-
-    func write(_ data: Data) throws {
-        let message = try SettingsPipeCodec.decodeLine(Data(data.dropLast()))
-        lock.lock()
-        messages.append(message)
-        lock.unlock()
-    }
-
-    func recordCompletion(_ result: Result<Void, any Error>) {
-        lock.lock()
-        defer {
-            lock.unlock()
-        }
-        switch result {
-        case .success:
-            successCount += 1
-        case .failure:
-            errorCount += 1
-        }
-        if successCount + errorCount >= expectedWriteCount {
-            semaphore.signal()
-        }
-    }
-
-    func waitForCompletions(timeout: DispatchTime) -> Bool {
-        semaphore.wait(timeout: timeout) == .success
-    }
-
-    func snapshot() -> (messages: [SettingsPipeMessage], successCount: Int, errorCount: Int) {
-        lock.lock()
-        defer {
-            lock.unlock()
-        }
-        return (messages, successCount, errorCount)
     }
 }

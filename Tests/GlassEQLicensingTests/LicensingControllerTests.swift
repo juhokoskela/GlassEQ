@@ -1,9 +1,22 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import GlassEQLicensing
 
 @Suite
-struct LicensingControllerTests {
+struct LicensingControllerTests: Sendable {
+    private let fixture: EntitlementFixture
+
+    init() throws {
+        fixture = try EntitlementFixture()
+    }
+
+    private func monthlyHarness(at time: Int64? = nil) throws -> ControllerHarness {
+        ControllerHarness(
+            fixture: fixture, activation: try fixture.monthlyActivationState(highestTrustedTime: time), wallTime: time
+        )
+    }
+
     private func notEligible() -> LicenseServiceError {
         .service(code: .licenseNotEligible, retryAfterSeconds: nil)
     }
@@ -19,7 +32,7 @@ struct LicensingControllerTests {
 
     @Test
     func emptyStoreIsUnlicensedWithoutNetworkOrScheduling() async throws {
-        let harness = ControllerHarness(fixture: try EntitlementFixture(), identity: false)
+        let harness = ControllerHarness(fixture: fixture, identity: false)
 
         let snapshot = await harness.subscribe()
 
@@ -33,8 +46,7 @@ struct LicensingControllerTests {
 
     @Test
     func storageReadFailureFailsClosedAndRecoversOnRetry() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.store.loadFailure = .keychain(-25_300)
 
         let snapshot = await harness.subscribe()
@@ -53,13 +65,12 @@ struct LicensingControllerTests {
     }
 
     @Test(arguments: [
-        (LicenseState.monthlyActive, Int64(0)),
-        (.monthlyRecovery, 0),
-        (.monthlyGrace, 0),
-        (.monthlyExpired, 0),
+        LicenseState.monthlyActive,
+        .monthlyRecovery,
+        .monthlyGrace,
+        .monthlyExpired,
     ])
-    func timelineStatesFollowEffectiveTime(expected: LicenseState, _: Int64) async throws {
-        let fixture = try EntitlementFixture()
+    func timelineStatesFollowEffectiveTime(expected: LicenseState) async throws {
         let times: [LicenseState: [Int64]] = [
             .monthlyActive: [fixture.issuedAt, fixture.billingPeriodEnd - 1],
             .monthlyRecovery: [fixture.billingPeriodEnd, fixture.recoveryUntil - 1],
@@ -67,29 +78,16 @@ struct LicensingControllerTests {
             .monthlyExpired: [fixture.expiresAt, fixture.expiresAt + 1],
         ]
         for time in times[expected]! {
-            let harness = ControllerHarness(
-                fixture: fixture,
-                activation: try fixture.monthlyActivationState(highestTrustedTime: time),
-                wallTime: time
-            )
+            let harness = try monthlyHarness(at: time)
             let snapshot = await harness.subscribe()
             #expect(snapshot.content.state == expected, "at \(time)")
             #expect(snapshot.content.permitsProcessing == expected.permitsProcessing)
-            #expect(
-                snapshot.content.terms
-                    == MonthlyTerms(
-                        billingState: .active,
-                        billingPeriodEnd: fixture.billingPeriodEnd,
-                        recoveryUntil: fixture.recoveryUntil,
-                        refreshAfter: fixture.refreshAfter,
-                        expiresAt: fixture.expiresAt
-                    ))
+            #expect(snapshot.content.terms == fixture.monthlyTerms)
         }
     }
 
     @Test
     func perpetualEntitlementNeverSchedulesOrRefreshes() async throws {
-        let fixture = try EntitlementFixture()
         let harness = ControllerHarness(
             fixture: fixture,
             activation: try fixture.perpetualActivationState(),
@@ -107,7 +105,6 @@ struct LicensingControllerTests {
 
     @Test
     func corruptRecordAndForeignInstallationAreInvalidEntitlements() async throws {
-        let fixture = try EntitlementFixture()
         let corrupt = ControllerHarness(fixture: fixture)
         corrupt.store.activationLoadFailure = .corruptRecord
         let foreign = ControllerHarness(
@@ -130,7 +127,6 @@ struct LicensingControllerTests {
 
     @Test
     func snapshotsReportWhatActivationWouldDoWithTheStoredRecord() async throws {
-        let fixture = try EntitlementFixture()
 
         let empty = ControllerHarness(fixture: fixture)
         #expect(await empty.controller.currentSnapshot().content.activation == .available)
@@ -187,12 +183,7 @@ struct LicensingControllerTests {
         #expect(wrongIssuerSnapshot.content.activation == .needsRemoval)
 
         let active = ControllerHarness(fixture: fixture)
-        active.service.onActivate { _, installationID, _ in
-            ActivationResponse(
-                activationToken: "gea_new",
-                entitlement: try fixture.sign(payload: fixture.perpetualPayload(installationID: installationID))
-            )
-        }
+        active.serveActivation(.perpetualV1)
         let activated = try await active.controller.activate(licenseKey: "GEQ1-KEY")
         #expect(activated.content.state == .perpetual)
         #expect(activated.content.activation == .activated)
@@ -208,19 +199,13 @@ struct LicensingControllerTests {
 
     @Test
     func anExpiredRevokedRecordIsRemovableSoTheMacCanActivateAgain() async throws {
-        let fixture = try EntitlementFixture()
         var revoked = try fixture.monthlyActivationState()
         revoked.serviceRevokedAt = fixture.issuedAt
         let harness = ControllerHarness(fixture: fixture, activation: revoked, wallTime: fixture.expiresAt)
         harness.service.onDeactivate { _ in
             throw LicenseServiceError.service(code: .invalidCredentials, retryAfterSeconds: nil)
         }
-        harness.service.onActivate { _, installationID, _ in
-            ActivationResponse(
-                activationToken: "gea_new",
-                entitlement: try fixture.sign(payload: fixture.perpetualPayload(installationID: installationID))
-            )
-        }
+        harness.serveActivation(.perpetualV1)
 
         let expired = await harness.controller.currentSnapshot()
         #expect(expired.content.state == .monthlyExpired)
@@ -238,16 +223,10 @@ struct LicensingControllerTests {
 
     @Test
     func aCorruptIdentityKeepsTheActivationUntilItsTokenReleasesTheSlot() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.store.identityLoadFailure = .corruptRecord
         harness.service.onDeactivate { _ in }
-        harness.service.onActivate { _, installationID, _ in
-            ActivationResponse(
-                activationToken: "gea_new",
-                entitlement: try fixture.sign(payload: fixture.perpetualPayload(installationID: installationID))
-            )
-        }
+        harness.serveActivation(.perpetualV1)
 
         let loaded = await harness.controller.currentSnapshot()
         #expect(loaded.content.state == .invalidEntitlement)
@@ -271,7 +250,6 @@ struct LicensingControllerTests {
 
     @Test
     func operationsAreRefusedAfterShutdown() async throws {
-        let fixture = try EntitlementFixture()
         let harness = ControllerHarness(fixture: fixture)
         harness.service.onActivate { _, _, _ in
             Issue.record("the service must not be called after shutdown")
@@ -290,14 +268,8 @@ struct LicensingControllerTests {
 
     @Test
     func activationCreatesTheIdentityOnceAndStoresTheEntitlement() async throws {
-        let fixture = try EntitlementFixture()
         let harness = ControllerHarness(fixture: fixture, identity: false)
-        harness.service.onActivate { _, installationID, _ in
-            ActivationResponse(
-                activationToken: "gea_new",
-                entitlement: try fixture.sign(payload: fixture.monthlyPayload(installationID: installationID))
-            )
-        }
+        harness.serveActivation(.monthly)
         _ = await harness.subscribe()
 
         try await harness.controller.activate(licenseKey: "GEQ1-KEY")
@@ -322,17 +294,17 @@ struct LicensingControllerTests {
 
     @Test
     func activationRetriesOnceAfterATimeoutWithTheSameIdempotencyKey() async throws {
-        let fixture = try EntitlementFixture()
         let harness = ControllerHarness(fixture: fixture)
-        let attempts = AttemptCounter()
+        let attempts = Mutex(0)
         harness.service.onActivate { _, installationID, _ in
-            if attempts.next() == 1 {
+            let attempt = attempts.withLock {
+                $0 += 1
+                return $0
+            }
+            if attempt == 1 {
                 throw LicenseServiceError.transport(.timedOut)
             }
-            return ActivationResponse(
-                activationToken: "gea_new",
-                entitlement: try fixture.sign(payload: fixture.perpetualPayload(installationID: installationID))
-            )
+            return try fixture.activationResponse(.perpetualV1, installationID: installationID)
         }
 
         try await harness.controller.activate(licenseKey: "GEQ1-KEY")
@@ -351,7 +323,6 @@ struct LicensingControllerTests {
 
     @Test
     func activationFailuresAreSurfacedAndLeaveTheStoreUntouched() async throws {
-        let fixture = try EntitlementFixture()
         let harness = ControllerHarness(fixture: fixture)
         let limit = LicenseServiceError.service(
             code: .activationLimit, retryAfterSeconds: nil
@@ -364,8 +335,7 @@ struct LicensingControllerTests {
         #expect(harness.store.activation == nil)
 
         harness.service.onActivate { _, _, _ in
-            ActivationResponse(
-                activationToken: "gea_new", entitlement: try fixture.sign(payload: fixture.monthlyPayload()))
+            try fixture.activationResponse(.monthly)
         }
         harness.service.onDeactivate { _ in }
         harness.store.saveFailure = .keychain(-25_291)
@@ -377,10 +347,7 @@ struct LicensingControllerTests {
 
         harness.store.saveFailure = nil
         harness.service.onActivate { _, _, _ in
-            ActivationResponse(
-                activationToken: "gea_unverifiable",
-                entitlement: try fixture.sign(payload: fixture.monthlyPayload(installationID: UUID()))
-            )
+            try fixture.activationResponse(.monthly, installationID: UUID(), token: "gea_unverifiable")
         }
         await #expect(throws: LicensingError.entitlement(.installationMismatch)) {
             try await harness.controller.activate(licenseKey: "GEQ1-KEY")
@@ -390,13 +357,9 @@ struct LicensingControllerTests {
 
     @Test
     func failedVerificationRetainsTheActivationTokenUntilCleanupSucceeds() async throws {
-        let fixture = try EntitlementFixture()
         let harness = ControllerHarness(fixture: fixture)
         harness.service.onActivate { _, _, _ in
-            ActivationResponse(
-                activationToken: "gea_unverifiable",
-                entitlement: try fixture.sign(payload: fixture.monthlyPayload(installationID: UUID()))
-            )
+            try fixture.activationResponse(.monthly, installationID: UUID(), token: "gea_unverifiable")
         }
         harness.service.onDeactivate { _ in throw LicenseServiceError.transport(.offline) }
 
@@ -422,14 +385,8 @@ struct LicensingControllerTests {
 
     @Test
     func failedActivationSaveKeepsCleanupAliveUntilStorageRecovers() async throws {
-        let fixture = try EntitlementFixture()
         let harness = ControllerHarness(fixture: fixture)
-        harness.service.onActivate { _, installationID, _ in
-            ActivationResponse(
-                activationToken: "gea_unsaved",
-                entitlement: try fixture.sign(payload: fixture.monthlyPayload(installationID: installationID))
-            )
-        }
+        harness.serveActivation(.monthly, token: "gea_unsaved")
         harness.service.onDeactivate { _ in throw LicenseServiceError.transport(.offline) }
         harness.store.saveFailure = .keychain(-25_291)
 
@@ -455,15 +412,11 @@ struct LicensingControllerTests {
 
     @Test
     func overlappingExclusiveOperationsAreRejected() async throws {
-        let fixture = try EntitlementFixture()
         let harness = ControllerHarness(fixture: fixture)
         let gate = AsyncGate()
         harness.service.onActivate { _, installationID, _ in
             await gate.wait()
-            return ActivationResponse(
-                activationToken: "gea_new",
-                entitlement: try fixture.sign(payload: fixture.monthlyPayload(installationID: installationID))
-            )
+            return try fixture.activationResponse(.monthly, installationID: installationID)
         }
 
         let first = Task { try await harness.controller.activate(licenseKey: "GEQ1-KEY") }
@@ -484,13 +437,8 @@ struct LicensingControllerTests {
 
     @Test
     func refreshRunsAtRefreshAfterAndStoresTheNewRevision() async throws {
-        let fixture = try EntitlementFixture()
         let start = fixture.refreshAfter - 10
-        let harness = ControllerHarness(
-            fixture: fixture,
-            activation: try fixture.monthlyActivationState(highestTrustedTime: start),
-            wallTime: start
-        )
+        let harness = try monthlyHarness(at: start)
         harness.serveMonthlyRefresh(revision: 8, startingAt: fixture.refreshAfter)
         _ = await harness.subscribe()
 
@@ -514,13 +462,8 @@ struct LicensingControllerTests {
 
     @Test
     func overdueRefreshAtLaunchRunsImmediately() async throws {
-        let fixture = try EntitlementFixture()
         let start = fixture.refreshAfter + 5
-        let harness = ControllerHarness(
-            fixture: fixture,
-            activation: try fixture.monthlyActivationState(highestTrustedTime: start),
-            wallTime: start
-        )
+        let harness = try monthlyHarness(at: start)
         harness.serveMonthlyRefresh(revision: 8)
 
         let snapshot = await harness.subscribe()
@@ -536,13 +479,8 @@ struct LicensingControllerTests {
 
     @Test
     func aRefreshedScheduleThatIsAlreadyDueRetriesAtTheCapInsteadOfLooping() async throws {
-        let fixture = try EntitlementFixture()
         let start = fixture.refreshAfter + 5
-        let harness = ControllerHarness(
-            fixture: fixture,
-            activation: try fixture.monthlyActivationState(highestTrustedTime: start),
-            wallTime: start
-        )
+        let harness = try monthlyHarness(at: start)
         harness.service.onRefresh { _, installationID in
             try fixture.sign(payload: fixture.monthlyPayload(revision: 8, installationID: installationID))
         }
@@ -557,13 +495,8 @@ struct LicensingControllerTests {
 
     @Test
     func signedExpiryIsPublishedWhileARefreshIsStillInFlight() async throws {
-        let fixture = try EntitlementFixture()
         let start = fixture.expiresAt - 1
-        let harness = ControllerHarness(
-            fixture: fixture,
-            activation: try fixture.monthlyActivationState(highestTrustedTime: start),
-            wallTime: start
-        )
+        let harness = try monthlyHarness(at: start)
         let gate = AsyncGate()
         harness.service.onRefresh { _, installationID in
             await gate.wait()
@@ -592,13 +525,8 @@ struct LicensingControllerTests {
 
     @Test
     func failedRefreshBacksOffAndBecomesVerificationNeededWhileStillProcessing() async throws {
-        let fixture = try EntitlementFixture()
         let start = fixture.refreshAfter - 10
-        let harness = ControllerHarness(
-            fixture: fixture,
-            activation: try fixture.monthlyActivationState(highestTrustedTime: start),
-            wallTime: start
-        )
+        let harness = try monthlyHarness(at: start)
         harness.serveRefreshFailure(.transport(.offline))
         _ = await harness.subscribe()
 
@@ -637,13 +565,8 @@ struct LicensingControllerTests {
 
     @Test
     func rateLimitingHonoursALongerRetryAfter() async throws {
-        let fixture = try EntitlementFixture()
         let start = fixture.refreshAfter
-        let harness = ControllerHarness(
-            fixture: fixture,
-            activation: try fixture.monthlyActivationState(highestTrustedTime: start),
-            wallTime: start
-        )
+        let harness = try monthlyHarness(at: start)
         harness.serveRefreshFailure(.service(code: .rateLimited, retryAfterSeconds: 500))
         _ = await harness.subscribe()
 
@@ -655,13 +578,8 @@ struct LicensingControllerTests {
 
     @Test
     func graceWithAFailedRefreshStaysGrace() async throws {
-        let fixture = try EntitlementFixture()
         let start = fixture.recoveryUntil + 5
-        let harness = ControllerHarness(
-            fixture: fixture,
-            activation: try fixture.monthlyActivationState(highestTrustedTime: start),
-            wallTime: start
-        )
+        let harness = try monthlyHarness(at: start)
         harness.serveRefreshFailure(.transport(.offline))
 
         let snapshot = await harness.subscribe()
@@ -676,12 +594,11 @@ struct LicensingControllerTests {
     }
 
     @Test(arguments: [
-        (LicenseState.monthlyRecovery, Int64(0)),
-        (.monthlyGrace, 0),
-        (.monthlyExpired, 0),
+        LicenseState.monthlyRecovery,
+        .monthlyGrace,
+        .monthlyExpired,
     ])
-    func schedulerWakesAtEachSignedBoundary(expected: LicenseState, _: Int64) async throws {
-        let fixture = try EntitlementFixture()
+    func schedulerWakesAtEachSignedBoundary(expected: LicenseState) async throws {
         let boundary: Int64 =
             switch expected {
             case .monthlyRecovery: fixture.billingPeriodEnd
@@ -714,11 +631,7 @@ struct LicensingControllerTests {
 
     @Test
     func noPastBoundaryIsScheduledAndTheHourlyCheckpointPersistsTheFloor() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(
-            fixture: fixture,
-            activation: try fixture.monthlyActivationState()
-        )
+        let harness = try monthlyHarness()
         _ = await harness.subscribe()
 
         let deadline = try #require(await harness.clock.waitForSleeper())
@@ -738,8 +651,7 @@ struct LicensingControllerTests {
 
     @Test
     func staleRevisionFromTheServerIsRejected() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.serveMonthlyRefresh(revision: 6)
         _ = await harness.subscribe()
 
@@ -753,8 +665,7 @@ struct LicensingControllerTests {
 
     @Test
     func temporaryServiceFailureIsReportedAsUnavailable() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.serveRefreshFailure(
             .service(
                 code: .temporarilyUnavailable,
@@ -770,8 +681,7 @@ struct LicensingControllerTests {
 
     @Test
     func refreshBeforeSubscriptionLoadsAndUpdatesTheStoredActivation() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.serveMonthlyRefresh(revision: 8)
 
         await harness.controller.refreshNow()
@@ -782,7 +692,6 @@ struct LicensingControllerTests {
 
     @Test
     func authenticatedRefreshRebasesAPoisonedForwardClockFloor() async throws {
-        let fixture = try EntitlementFixture()
         let correctedWall = fixture.issuedAt + 100
         let harness = ControllerHarness(
             fixture: fixture,
@@ -803,7 +712,6 @@ struct LicensingControllerTests {
 
     @Test
     func authenticatedRollbackBaselineSurvivesRelaunch() async throws {
-        let fixture = try EntitlementFixture()
         let serverTime = fixture.issuedAt + 10 * 60 * 60
         let harness = ControllerHarness(
             fixture: fixture,
@@ -827,8 +735,7 @@ struct LicensingControllerTests {
 
     @Test
     func licenseNotEligiblePersistsTheDenialAcrossAnOfflineRelaunch() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.serveRefreshFailure(notEligible())
         _ = await harness.subscribe()
 
@@ -861,8 +768,7 @@ struct LicensingControllerTests {
 
     @Test(arguments: [LicenseServiceErrorCode.activationRevoked, .invalidCredentials])
     func revokedCredentialsKeepOfflineAuthorityUntilTheSignedExpiry(code: LicenseServiceErrorCode) async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.serveRefreshFailure(.service(code: code, retryAfterSeconds: nil))
         _ = await harness.subscribe()
 
@@ -895,7 +801,6 @@ struct LicensingControllerTests {
 
     @Test
     func aRevokedPerpetualLicenseKeepsProcessing() async throws {
-        let fixture = try EntitlementFixture()
         let harness = ControllerHarness(fixture: fixture, activation: try fixture.perpetualActivationState())
         harness.serveRefreshFailure(.service(code: .activationRevoked, retryAfterSeconds: nil))
         _ = await harness.subscribe()
@@ -908,13 +813,8 @@ struct LicensingControllerTests {
 
     @Test
     func aFailedExclusiveOperationDoesNotStrandTheScheduler() async throws {
-        let fixture = try EntitlementFixture()
         let start = fixture.refreshAfter - 10
-        let harness = ControllerHarness(
-            fixture: fixture,
-            activation: try fixture.monthlyActivationState(highestTrustedTime: start),
-            wallTime: start
-        )
+        let harness = try monthlyHarness(at: start)
         harness.serveMonthlyRefresh(revision: 8)
         _ = await harness.subscribe()
 
@@ -930,7 +830,6 @@ struct LicensingControllerTests {
 
     @Test
     func anOverdueCheckpointRunsImmediatelyAfterRelaunch() async throws {
-        let fixture = try EntitlementFixture()
         let twoDays: Int64 = 2 * 24 * 60 * 60
         let harness = ControllerHarness(
             fixture: fixture,
@@ -945,30 +844,15 @@ struct LicensingControllerTests {
         #expect(harness.store.activation?.highestTrustedTime == fixture.issuedAt + twoDays)
     }
 
-    @Test
-    func activationCannotOverwriteAnExistingLicense() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(
-            fixture: fixture,
-            activation: try fixture.monthlyActivationState(highestTrustedTime: fixture.expiresAt + 1_000),
-            wallTime: fixture.issuedAt
-        )
-        #expect(await harness.subscribe().content.state == .monthlyExpired)
-
-        await #expect(throws: LicensingError.activationAlreadyExists) {
-            try await harness.controller.activate(licenseKey: "GEQ1-NEW")
+    @Test(arguments: [false, true])
+    func activationCannotOverwriteAnExistingOrTombstonedLicense(tombstoned: Bool) async throws {
+        var record = try fixture.monthlyActivationState(
+            highestTrustedTime: tombstoned ? nil : fixture.expiresAt + 1_000)
+        if tombstoned { record.deactivationRequestedAt = fixture.issuedAt }
+        let harness = ControllerHarness(fixture: fixture, activation: record, wallTime: fixture.issuedAt)
+        if !tombstoned {
+            #expect(await harness.subscribe().content.state == .monthlyExpired)
         }
-
-        #expect(harness.service.calls.isEmpty)
-        #expect(harness.store.activation?.activationToken == "gea_test")
-    }
-
-    @Test
-    func activationCannotOverwriteATombstonedLicense() async throws {
-        let fixture = try EntitlementFixture()
-        var tombstoned = try fixture.monthlyActivationState()
-        tombstoned.deactivationRequestedAt = fixture.issuedAt
-        let harness = ControllerHarness(fixture: fixture, activation: tombstoned)
 
         await #expect(throws: LicensingError.activationAlreadyExists) {
             try await harness.controller.activate(licenseKey: "GEQ1-NEW")
@@ -980,18 +864,9 @@ struct LicensingControllerTests {
 
     @Test
     func activationReplacesACorruptRecord() async throws {
-        let fixture = try EntitlementFixture()
         let harness = ControllerHarness(fixture: fixture)
         harness.store.activationLoadFailure = .corruptRecord
-        harness.service.onActivate { _, installationID, _ in
-            ActivationResponse(
-                activationToken: "gea_recovered",
-                entitlement: try fixture.sign(
-                    payload: fixture.monthlyPayload(
-                        installationID: installationID
-                    ))
-            )
-        }
+        harness.serveActivation(.monthly, token: "gea_recovered")
 
         #expect(await harness.subscribe().content.state == .invalidEntitlement)
 
@@ -1004,7 +879,7 @@ struct LicensingControllerTests {
 
     @Test
     func activationDoesNotReplaceAFutureActivationSchema() async throws {
-        let harness = ControllerHarness(fixture: try EntitlementFixture())
+        let harness = ControllerHarness(fixture: fixture)
         harness.store.activationLoadFailure = .unsupportedSchemaVersion(2)
 
         #expect(await harness.subscribe().content.state == .invalidEntitlement)
@@ -1018,7 +893,7 @@ struct LicensingControllerTests {
 
     @Test
     func deactivationClearsACorruptRecordWithoutCallingTheService() async throws {
-        let harness = ControllerHarness(fixture: try EntitlementFixture())
+        let harness = ControllerHarness(fixture: fixture)
         harness.store.activationLoadFailure = .corruptRecord
 
         try await harness.controller.deactivateCurrent()
@@ -1030,12 +905,10 @@ struct LicensingControllerTests {
 
     @Test
     func mutationsFailWhenTheStoreCannotBeRead() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.store.loadFailure = .keychain(-25_300)
         harness.service.onActivate { _, _, _ in
-            ActivationResponse(
-                activationToken: "gea_new", entitlement: try fixture.sign(payload: fixture.monthlyPayload()))
+            try fixture.activationResponse(.monthly)
         }
         harness.service.onDeactivate { _ in }
 
@@ -1052,13 +925,8 @@ struct LicensingControllerTests {
 
     @Test
     func storageAndRefreshRetriesKeepSeparateSchedules() async throws {
-        let fixture = try EntitlementFixture()
         let start = fixture.refreshAfter - 10
-        let harness = ControllerHarness(
-            fixture: fixture,
-            activation: try fixture.monthlyActivationState(highestTrustedTime: start),
-            wallTime: start
-        )
+        let harness = try monthlyHarness(at: start)
         harness.store.loadFailure = .keychain(-25_300)
         harness.serveRefreshFailure(.transport(.offline))
         _ = await harness.subscribe()
@@ -1078,8 +946,7 @@ struct LicensingControllerTests {
 
     @Test
     func aRefreshFinishingAfterDeactivationCannotRestoreTheOldState() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         let gate = AsyncGate()
         harness.service.onRefresh { _, installationID in
             await gate.wait()
@@ -1096,13 +963,15 @@ struct LicensingControllerTests {
 
         #expect(harness.store.activation == nil)
         #expect(await harness.controller.currentSnapshot().content.state == .unlicensed)
-        #expect(harness.recorder.snapshots.allSatisfy { $0.content.highestRevisionIsNotEight })
+        #expect(
+            harness.recorder.snapshots.allSatisfy {
+                $0.content.state == .unlicensed || $0.content.state == .monthlyActive
+            })
     }
 
     @Test
     func concurrentRefreshRequestsMakeOneRequest() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         let gate = AsyncGate()
         harness.service.onRefresh { _, installationID in
             await gate.wait()
@@ -1126,8 +995,7 @@ struct LicensingControllerTests {
 
     @Test
     func deactivationReleasesTheServerRegistrationAndClearsLocalState() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.service.onDeactivate { _ in }
         _ = await harness.subscribe()
 
@@ -1145,8 +1013,7 @@ struct LicensingControllerTests {
 
     @Test
     func deactivationFailsClosedBeforeTheRequestAndRetriesIt() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.service.onDeactivate { _ in throw LicenseServiceError.transport(.offline) }
         _ = await harness.subscribe()
 
@@ -1167,8 +1034,7 @@ struct LicensingControllerTests {
 
     @Test(arguments: [LicenseServiceErrorCode.rateLimited, .temporarilyUnavailable])
     func deactivationHonorsRetryAfter(code: LicenseServiceErrorCode) async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         let failure = LicenseServiceError.service(code: code, retryAfterSeconds: 3_600)
         harness.service.onDeactivate { _ in throw failure }
         _ = await harness.subscribe()
@@ -1182,8 +1048,7 @@ struct LicensingControllerTests {
 
     @Test
     func tombstoneDoesNotScheduleAnImmediateRetryWhileDeactivationIsInFlight() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         let gate = AsyncGate()
         harness.service.onDeactivate { _ in await gate.wait() }
         _ = await harness.subscribe()
@@ -1202,7 +1067,6 @@ struct LicensingControllerTests {
 
     @Test
     func aTombstonedRecordCompletesItsDeactivationOnRelaunch() async throws {
-        let fixture = try EntitlementFixture()
         var tombstoned = try fixture.monthlyActivationState()
         tombstoned.deactivationRequestedAt = fixture.issuedAt
         let harness = ControllerHarness(fixture: fixture, activation: tombstoned)
@@ -1218,8 +1082,7 @@ struct LicensingControllerTests {
 
     @Test
     func aFailedDeletionAfterServerSuccessStaysUnlicensedAndRetries() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.service.onDeactivate { _ in }
         _ = await harness.subscribe()
         harness.store.clearFailure = .keychain(-25_291)
@@ -1238,10 +1101,9 @@ struct LicensingControllerTests {
         #expect(await harness.controller.currentSnapshot().content.storageFailure == nil)
     }
 
-    @Test
-    func aSavedReplacementCancelsTheStaleDeletionRetry() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+    @Test(arguments: [1, 2])
+    func replacementTombstoneCancelsTheStaleDeletionRetry(saveFailures: Int) async throws {
+        let harness = try monthlyHarness()
         harness.service.onDeactivate { token in
             if token == "gea_new" {
                 throw LicenseServiceError.transport(.offline)
@@ -1255,19 +1117,23 @@ struct LicensingControllerTests {
         }
 
         harness.store.clearFailure = nil
-        harness.store.failNextActivationSave(with: .keychain(-25_291))
-        harness.service.onActivate { _, installationID, _ in
-            ActivationResponse(
-                activationToken: "gea_new",
-                entitlement: try fixture.sign(payload: fixture.monthlyPayload(installationID: installationID))
-            )
+        for _ in 0..<saveFailures {
+            harness.store.failNextActivationSave(with: .keychain(-25_291))
         }
+        harness.serveActivation(.monthly)
         await #expect(throws: LicensingError.storage(.keychain(-25_291))) {
             try await harness.controller.activate(licenseKey: "GEQ1-NEW")
         }
 
-        #expect(harness.store.activation?.activationToken == "gea_new")
+        #expect(harness.store.activation?.activationToken == (saveFailures == 1 ? "gea_new" : "gea_test"))
         #expect(try #require(await harness.clock.waitForSleeper()) == .seconds(60))
+        if saveFailures == 2 {
+            harness.advance(seconds: 60)
+            #expect(try #require(await harness.clock.waitForSleeper()) == .seconds(300))
+            harness.advance(seconds: 240)
+            #expect(await waitUntil { harness.store.activation?.activationToken == "gea_new" })
+            #expect(harness.store.clearCount == 1)
+        }
 
         harness.service.onDeactivate { _ in }
         harness.advance(seconds: 60)
@@ -1275,62 +1141,14 @@ struct LicensingControllerTests {
         #expect(
             harness.service.calls.filter {
                 $0 == .deactivate(activationToken: "gea_new")
-            }.count == 2)
-    }
-
-    @Test
-    func aPendingTombstoneSaveCancelsTheStaleDeletionRetry() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
-        harness.service.onDeactivate { token in
-            if token == "gea_new" {
-                throw LicenseServiceError.transport(.offline)
-            }
-        }
-        _ = await harness.subscribe()
-        harness.store.clearFailure = .keychain(-25_291)
-
-        await #expect(throws: LicensingError.storage(.keychain(-25_291))) {
-            try await harness.controller.deactivateCurrent()
-        }
-
-        harness.store.clearFailure = nil
-        harness.store.failNextActivationSave(with: .keychain(-25_291))
-        harness.store.failNextActivationSave(with: .keychain(-25_291))
-        harness.service.onActivate { _, installationID, _ in
-            ActivationResponse(
-                activationToken: "gea_new",
-                entitlement: try fixture.sign(payload: fixture.monthlyPayload(installationID: installationID))
-            )
-        }
-        await #expect(throws: LicensingError.storage(.keychain(-25_291))) {
-            try await harness.controller.activate(licenseKey: "GEQ1-NEW")
-        }
-
-        #expect(harness.store.activation?.activationToken == "gea_test")
-        #expect(try #require(await harness.clock.waitForSleeper()) == .seconds(60))
-        harness.advance(seconds: 60)
-        #expect(try #require(await harness.clock.waitForSleeper()) == .seconds(300))
-        harness.advance(seconds: 240)
-
-        #expect(await waitUntil { harness.store.activation?.activationToken == "gea_new" })
-        #expect(harness.store.clearCount == 1)
-
-        harness.service.onDeactivate { _ in }
-        harness.advance(seconds: 60)
-        #expect(await waitUntil { harness.store.activation == nil })
-        #expect(
-            harness.service.calls.filter {
-                $0 == .deactivate(activationToken: "gea_new")
-            }.count == 3)
+            }.count == saveFailures + 1)
     }
 
     // MARK: Trusted time
 
     @Test
     func rollbackBeyondToleranceRequestsAnImmediateRefreshAndKeepsProcessingOffline() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.serveRefreshFailure(.transport(.offline))
         _ = await harness.subscribe()
         let tolerance = TrustedTimeState.rollbackToleranceSeconds
@@ -1364,8 +1182,7 @@ struct LicensingControllerTests {
 
     @Test
     func rollbackMarkerPersistsTheAdvancedTrustedTimeFloor() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         harness.serveRefreshFailure(.transport(.offline))
         _ = await harness.subscribe()
 
@@ -1381,8 +1198,7 @@ struct LicensingControllerTests {
 
     @Test
     func checkpointPersistsTheAdvancedFloorAndALaterLaunchKeepsIt() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         _ = await harness.subscribe()
 
         await harness.controller.checkpoint()
@@ -1406,8 +1222,7 @@ struct LicensingControllerTests {
 
     @Test
     func failedCheckpointWriteKeepsProcessingAndRetries() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
         _ = await harness.subscribe()
         harness.store.saveFailure = .keychain(-25_291)
         harness.advance(seconds: 100)
@@ -1429,8 +1244,7 @@ struct LicensingControllerTests {
 
     @Test
     func snapshotsAreDeduplicatedAndSequencesIncrease() async throws {
-        let fixture = try EntitlementFixture()
-        let harness = ControllerHarness(fixture: fixture, activation: try fixture.monthlyActivationState())
+        let harness = try monthlyHarness()
 
         let first = await harness.subscribe()
         let again = await harness.controller.currentSnapshot()
@@ -1447,47 +1261,110 @@ struct LicensingControllerTests {
 
     @Test
     func shutdownReleasesTheSchedulerSoTheControllerDeinitializes() async throws {
-        let fixture = try EntitlementFixture()
-        var harness: ControllerHarness? = ControllerHarness(
-            fixture: fixture, activation: try fixture.monthlyActivationState())
-        let weakController = WeakControllerBox(harness?.controller)
+        struct WeakRef: @unchecked Sendable { weak var controller: LicensingController? }
+        var harness: ControllerHarness? = try monthlyHarness()
+        let weakController = Mutex(WeakRef(controller: harness?.controller))
         _ = await harness?.subscribe()
         _ = try #require(await harness?.clock.waitForSleeper())
 
         await harness?.controller.shutdown()
         harness = nil
 
-        #expect(await waitUntil { weakController.value == nil })
-    }
-}
-
-private final class WeakControllerBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private weak var controller: LicensingController?
-
-    init(_ controller: LicensingController?) {
-        self.controller = controller
+        #expect(await waitUntil { weakController.withLock { $0.controller } == nil })
     }
 
-    var value: LicensingController? { lock.withLock { controller } }
-}
-
-private final class AttemptCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-
-    func next() -> Int {
-        lock.withLock {
-            count += 1
-            return count
+    @Test
+    func shutdownBlocksRefreshCheckpointAndInFlightRefreshPersistence() async throws {
+        let harness = try monthlyHarness()
+        _ = await harness.subscribe()
+        let gate = AsyncGate()
+        let refreshed = try fixture.sign(payload: fixture.monthlyPayload(revision: 9))
+        harness.service.onRefresh { _, _ in
+            await gate.wait()
+            return refreshed
         }
-    }
-}
 
-private extension LicenseSnapshotContent {
-    /// The refreshed entitlement in these tests shifts no dates, so its only visible trace would be
-    /// a change of state after deactivation; an unlicensed tail is the expected outcome.
-    var highestRevisionIsNotEight: Bool {
-        state == .unlicensed || state == .monthlyActive
+        let inFlight = Task { await harness.controller.refreshNow() }
+        #expect(await waitUntil { harness.service.refreshCallCount == 1 })
+        let savedBeforeShutdown = harness.store.activation
+        let savesBeforeShutdown = harness.store.saveActivationCount
+
+        await harness.controller.shutdown()
+        gate.open()
+        await inFlight.value
+
+        harness.advance(seconds: 120)
+        await harness.controller.checkpoint()
+        await harness.controller.refreshNow()
+        harness.wall.time -= TrustedTimeState.rollbackToleranceSeconds + 1_000
+        _ = await harness.controller.currentSnapshot()
+
+        #expect(harness.store.activation == savedBeforeShutdown)
+        #expect(harness.store.saveActivationCount == savesBeforeShutdown)
+        #expect(harness.service.calls.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func shutdownDiscardsLateActivationAndSuppressesTimeoutRetry(timesOut: Bool) async throws {
+        let harness = ControllerHarness(fixture: fixture)
+        let gate = AsyncGate()
+        harness.service.onActivate { _, _, _ in
+            await gate.wait()
+            if timesOut { throw LicenseServiceError.transport(.timedOut) }
+            return try fixture.activationResponse(.monthly)
+        }
+        let request = Task { try await harness.controller.activate(licenseKey: "GEQ1-KEY") }
+        #expect(await waitUntil { harness.service.calls.count == 1 })
+        await harness.controller.shutdown()
+        gate.open()
+
+        await #expect(throws: LicensingError.shutDown) { try await request.value }
+        #expect(harness.store.saveActivationCount == 0)
+        #expect(harness.service.calls.count == 1)
+    }
+
+    @Test
+    func deactivationFinishingAfterShutdownLeavesTombstoneForRelaunch() async throws {
+        let harness = try monthlyHarness()
+        let gate = AsyncGate()
+        harness.service.onDeactivate { _ in await gate.wait() }
+        let request = Task { try await harness.controller.deactivateCurrent() }
+        #expect(await waitUntil { harness.service.calls.count == 1 })
+        await harness.controller.shutdown()
+        gate.open()
+
+        await #expect(throws: LicensingError.shutDown) { try await request.value }
+        #expect(harness.store.clearCount == 0)
+        #expect(harness.store.activation?.deactivationRequestedAt == fixture.issuedAt)
+    }
+
+    @Test
+    func preEpochWallClockProducesAValidActivationRecord() async throws {
+        let harness = ControllerHarness(fixture: fixture, wallTime: -100)
+        let entitlement = try fixture.sign(payload: fixture.monthlyPayload(startingAt: 0, revision: 1))
+        harness.service.onActivate { _, _, _ in
+            ActivationResponse(activationToken: "gea_new", entitlement: entitlement)
+        }
+
+        try await harness.controller.activate(licenseKey: "GEQ1-KEY")
+
+        let record = try #require(harness.store.activation)
+        #expect(record.wallClockAtLastVerification == 0)
+        try record.validate()
+    }
+
+    @Test
+    func refreshAfterForwardClockRebaseDoesNotHoldAtCap() async throws {
+        let initial = try fixture.monthlyActivationState(
+            highestTrustedTime: fixture.issuedAt + 10 * 86_400
+        )
+        let harness = ControllerHarness(fixture: fixture, activation: initial, wallTime: fixture.issuedAt)
+        let nextRefresh = fixture.issuedAt + 120
+        let refreshed = try fixture.sign(payload: fixture.monthlyPayload(revision: 8, refreshAfter: nextRefresh))
+        harness.service.onRefresh { _, _ in refreshed }
+        await harness.controller.refreshNow()
+
+        #expect(await harness.clock.waitForSleeper() == .seconds(120))
+        #expect(harness.store.activation?.highestAcceptedRevision == 8)
     }
 }

@@ -2,8 +2,9 @@ import Foundation
 import Synchronization
 @testable import GlassEQLicensing
 
+@dynamicMemberLookup
 final class InMemoryCredentialStore: LicenseCredentialStore {
-    private struct State: Sendable {
+    struct State: Sendable {
         var identity: InstallationIdentity?
         var activation: ActivationState?
         var loadFailure: LicenseCredentialStoreError?
@@ -22,94 +23,53 @@ final class InMemoryCredentialStore: LicenseCredentialStore {
         state = Mutex(State(identity: identity, activation: activation))
     }
 
-    var identity: InstallationIdentity? {
-        get { state.withLock { $0.identity } }
-        set { state.withLock { $0.identity = newValue } }
-    }
-
-    var activation: ActivationState? {
-        get { state.withLock { $0.activation } }
-        set { state.withLock { $0.activation = newValue } }
-    }
-
-    var loadFailure: LicenseCredentialStoreError? {
-        get { state.withLock { $0.loadFailure } }
-        set { state.withLock { $0.loadFailure = newValue } }
-    }
-
-    var identityLoadFailure: LicenseCredentialStoreError? {
-        get { state.withLock { $0.identityLoadFailure } }
-        set { state.withLock { $0.identityLoadFailure = newValue } }
-    }
-
-    var saveFailure: LicenseCredentialStoreError? {
-        get { state.withLock { $0.saveFailure } }
-        set { state.withLock { $0.saveFailure = newValue } }
+    subscript<T: Sendable>(dynamicMember keyPath: WritableKeyPath<State, T>) -> T {
+        get { state.withLock { $0[keyPath: keyPath] } }
+        set { state.withLock { $0[keyPath: keyPath] = newValue } }
     }
 
     func failNextActivationSave(with error: LicenseCredentialStoreError) {
         state.withLock { $0.nextActivationSaveFailures.append(error) }
     }
 
-    var clearFailure: LicenseCredentialStoreError? {
-        get { state.withLock { $0.clearFailure } }
-        set { state.withLock { $0.clearFailure = newValue } }
-    }
-
-    var activationLoadFailure: LicenseCredentialStoreError? {
-        get { state.withLock { $0.activationLoadFailure } }
-        set { state.withLock { $0.activationLoadFailure = newValue } }
-    }
-
-    var saveActivationCount: Int { state.withLock { $0.saveActivationCount } }
-    var clearCount: Int { state.withLock { $0.clearCount } }
-
     func loadInstallationIdentity() throws(LicenseCredentialStoreError) -> InstallationIdentity? {
-        let result = state.withLock { ($0.loadFailure, $0.identityLoadFailure, $0.identity) }
-        if let failure = result.0 { throw failure }
-        if let failure = result.1 { throw failure }
-        return result.2
+        try state.withLock { state throws(LicenseCredentialStoreError) in
+            if let failure = state.loadFailure ?? state.identityLoadFailure { throw failure }
+            return state.identity
+        }
     }
 
     func saveInstallationIdentity(_ identity: InstallationIdentity) throws(LicenseCredentialStoreError) {
-        let failure = state.withLock { state -> LicenseCredentialStoreError? in
-            guard state.saveFailure == nil else { return state.saveFailure }
+        try state.withLock { state throws(LicenseCredentialStoreError) in
+            if let failure = state.saveFailure { throw failure }
             state.identity = identity
             state.identityLoadFailure = nil
-            return nil
         }
-        if let failure { throw failure }
     }
 
     func loadActivationState() throws(LicenseCredentialStoreError) -> ActivationState? {
-        let result = state.withLock { ($0.loadFailure, $0.activationLoadFailure, $0.activation) }
-        if let failure = result.0 { throw failure }
-        if let failure = result.1 { throw failure }
-        return result.2
+        try state.withLock { state throws(LicenseCredentialStoreError) in
+            if let failure = state.loadFailure ?? state.activationLoadFailure { throw failure }
+            return state.activation
+        }
     }
 
     func saveActivationState(_ activation: ActivationState) throws(LicenseCredentialStoreError) {
-        let failure = state.withLock { state -> LicenseCredentialStoreError? in
+        try state.withLock { state throws(LicenseCredentialStoreError) in
             state.saveActivationCount += 1
-            if !state.nextActivationSaveFailures.isEmpty {
-                return state.nextActivationSaveFailures.removeFirst()
-            }
-            guard state.saveFailure == nil else { return state.saveFailure }
+            if !state.nextActivationSaveFailures.isEmpty { throw state.nextActivationSaveFailures.removeFirst() }
+            if let failure = state.saveFailure { throw failure }
             state.activation = activation
-            return nil
         }
-        if let failure { throw failure }
     }
 
     func clearActivationState() throws(LicenseCredentialStoreError) {
-        let failure = state.withLock { state -> LicenseCredentialStoreError? in
+        try state.withLock { state throws(LicenseCredentialStoreError) in
             state.clearCount += 1
-            guard state.clearFailure == nil else { return state.clearFailure }
+            if let failure = state.clearFailure { throw failure }
             state.activation = nil
             state.activationLoadFailure = nil
-            return nil
         }
-        if let failure { throw failure }
     }
 }
 
@@ -150,48 +110,41 @@ final class ScriptedLicenseService: LicenseServicing {
         state.withLock { $0.deactivate = handler }
     }
 
-    func activate(licenseKey: String, installationID: UUID, idempotencyKey: UUID) async throws(LicenseServiceError)
-        -> ActivationResponse
-    {
-        let handler = state.withLock {
-            $0.calls.append(
-                .activate(licenseKey: licenseKey, installationID: installationID, idempotencyKey: idempotencyKey))
-            return $0.activate
+    private func perform<Value>(
+        _ call: Call, _ invoke: (State) async throws -> Value
+    ) async throws(LicenseServiceError) -> Value {
+        let snapshot = state.withLock {
+            $0.calls.append(call)
+            return $0
         }
         do {
-            return try await handler(licenseKey, installationID, idempotencyKey)
+            return try await invoke(snapshot)
         } catch let error as LicenseServiceError {
             throw error
         } catch {
             throw .transport(.other)
+        }
+    }
+
+    func activate(licenseKey: String, installationID: UUID, idempotencyKey: UUID) async throws(LicenseServiceError)
+        -> ActivationResponse
+    {
+        try await perform(
+            .activate(licenseKey: licenseKey, installationID: installationID, idempotencyKey: idempotencyKey)
+        ) {
+            try await $0.activate(licenseKey, installationID, idempotencyKey)
         }
     }
 
     func refresh(activationToken: String, installationID: UUID) async throws(LicenseServiceError) -> String {
-        let handler = state.withLock {
-            $0.calls.append(.refresh(activationToken: activationToken, installationID: installationID))
-            return $0.refresh
-        }
-        do {
-            return try await handler(activationToken, installationID)
-        } catch let error as LicenseServiceError {
-            throw error
-        } catch {
-            throw .transport(.other)
+        try await perform(.refresh(activationToken: activationToken, installationID: installationID)) {
+            try await $0.refresh(activationToken, installationID)
         }
     }
 
     func deactivateCurrent(activationToken: String) async throws(LicenseServiceError) {
-        let handler = state.withLock {
-            $0.calls.append(.deactivate(activationToken: activationToken))
-            return $0.deactivate
-        }
-        do {
-            try await handler(activationToken)
-        } catch let error as LicenseServiceError {
-            throw error
-        } catch {
-            throw .transport(.other)
+        try await perform(.deactivate(activationToken: activationToken)) {
+            try await $0.deactivate(activationToken)
         }
     }
 }
@@ -334,14 +287,7 @@ final class TestLicensingClock: LicensingClock {
 
     /// Waits until at least one sleeper is registered. Returns its earliest deadline.
     func waitForSleeper() async -> Duration? {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while ContinuousClock.now < deadline {
-            if let earliest = pendingDeadlines.first {
-                return earliest
-            }
-            try? await Task.sleep(for: .milliseconds(1))
-        }
-        return nil
+        await poll { pendingDeadlines.first }
     }
 
     /// Advances to the next registered deadline and returns it.
@@ -367,14 +313,7 @@ final class SnapshotRecorder: Sendable {
     func waitForSnapshot(
         where predicate: @escaping (LicenseSnapshot) -> Bool
     ) async -> LicenseSnapshot? {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while ContinuousClock.now < deadline {
-            if let match = snapshots.last(where: predicate) {
-                return match
-            }
-            try? await Task.sleep(for: .milliseconds(1))
-        }
-        return nil
+        await poll { snapshots.last(where: predicate) }
     }
 
     func waitForSnapshot(state: LicenseState) async -> LicenseSnapshot? {
@@ -382,15 +321,18 @@ final class SnapshotRecorder: Sendable {
     }
 }
 
-func waitUntil(_ condition: @escaping @Sendable () -> Bool) async -> Bool {
+private func poll<Value>(_ read: () -> Value?) async -> Value? {
     let deadline = ContinuousClock.now + .seconds(5)
     while ContinuousClock.now < deadline {
-        if condition() {
-            return true
-        }
+        if let value = read() { return value }
         try? await Task.sleep(for: .milliseconds(1))
     }
-    return condition()
+    return nil
+}
+
+func waitUntil(_ condition: @escaping @Sendable () -> Bool) async -> Bool {
+    let matched = await poll { condition() ? true : nil }
+    return matched ?? condition()
 }
 
 /// Everything a controller test needs, wired together with manual clocks.
@@ -433,6 +375,12 @@ struct ControllerHarness {
     func advance(seconds: Int64) {
         wall.time += seconds
         clock.advance(by: .seconds(seconds))
+    }
+
+    func serveActivation(_ plan: EntitlementPlan, token: String = "gea_new") {
+        service.onActivate { [fixture] _, installationID, _ in
+            try fixture.activationResponse(plan, installationID: installationID, token: token)
+        }
     }
 
     func serveMonthlyRefresh(revision: Int64, startingAt issuedAt: Int64? = nil) {

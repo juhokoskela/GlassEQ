@@ -28,8 +28,8 @@ struct TrustedTimeState: Equatable, Sendable {
         return max(wallClock, highestTrustedTime, anchored.overflow ? .max : anchored.partialValue)
     }
 
-    func detectsRollback(wallClock: Int64) -> Bool {
-        let threshold = highestTrustedTime.subtractingReportingOverflow(Self.rollbackToleranceSeconds)
+    func detectsRollback(wallClock: Int64, since baseline: Int64? = nil) -> Bool {
+        let threshold = (baseline ?? highestTrustedTime).subtractingReportingOverflow(Self.rollbackToleranceSeconds)
         return wallClock < (threshold.overflow ? .min : threshold.partialValue)
     }
 
