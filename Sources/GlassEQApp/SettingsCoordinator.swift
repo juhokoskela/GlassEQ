@@ -5,6 +5,7 @@ import GlassEQCore
 import GlassEQSettingsIPC
 import GlassEQSettingsUI
 import Security
+import Synchronization
 import os
 
 enum SettingsOpenDisposition: Equatable {
@@ -558,11 +559,26 @@ final class SettingsCoordinator {
     }
 
     private nonisolated static func waitBounded(_ task: Task<Void, Never>, timeout: Duration) async {
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await task.value }
-            group.addTask { try? await Task.sleep(for: timeout) }
-            await group.next()
-            group.cancelAll()
+        await withCheckedContinuation { continuation in
+            let resumed = Mutex(false)
+            let finish: @Sendable () -> Void = {
+                if resumed.withLock({
+                    guard !$0 else { return false }
+                    $0 = true
+                    return true
+                }) {
+                    continuation.resume()
+                }
+            }
+            let timer = Task {
+                try? await Task.sleep(for: timeout)
+                finish()
+            }
+            Task {
+                await task.value
+                timer.cancel()
+                finish()
+            }
         }
     }
 

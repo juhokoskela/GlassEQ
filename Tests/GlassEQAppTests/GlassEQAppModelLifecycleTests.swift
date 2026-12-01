@@ -4318,17 +4318,20 @@ struct GlassEQAppModelLifecycleTests {
             store: store, engine: engine, lookup: FakeDefaultOutputLookup(.success(output)), observers: observers,
             outputDelay: .zero)
         await startOnOutput(output, model: model, engine: engine, observers: observers)
-        let launcher = SleepingSettingsHelperLauncher()
+        let launcher = StallingSettingsHelperLauncher()
         let coordinator = makeSettingsCoordinator(
             model: model, launcher: launcher,
             validator: SettingsHelperLaunchValidator(
-                validatedExecutableURL: { _ in URL(fileURLWithPath: "/bin/sleep") },
+                validatedExecutableURL: { _ in URL(fileURLWithPath: "/usr/bin/python3") },
                 validateRunningProcess: { _, _ in }
             ))
         model.settingsCoordinator = coordinator
         #expect(coordinator.openSettings() == .helper)
         let process = try #require(launcher.launchedProcesses.first)
         defer { if process.isRunning { process.terminate() } }
+        #expect(await waitUntil { coordinator.isHelperReadyForTesting })
+        // Enqueue an additional library snapshot so the unread stdin pipe buffer is guaranteed full.
+        try model.createProfile(kind: .parametric)
 
         let start = ContinuousClock.now
         await model.cleanupForTerminationAndWait()
@@ -5173,6 +5176,30 @@ private final class SleepingSettingsHelperLauncher: SettingsHelperLaunching {
     ) throws -> SettingsHelperLaunch {
         let launch = try ProcessSettingsHelperLauncher().launch(
             executableURL: executableURL, arguments: ["60"], terminationHandler: terminationHandler)
+        launchedProcesses.append(launch.process)
+        return launch
+    }
+}
+
+private final class StallingSettingsHelperLauncher: SettingsHelperLaunching {
+    private(set) var launchedProcesses: [Process] = []
+
+    func launch(
+        executableURL: URL,
+        arguments: [String],
+        terminationHandler: @escaping @Sendable (Process) -> Void
+    ) throws -> SettingsHelperLaunch {
+        let script = """
+            import json, sys, time
+            token = json.loads(sys.stdin.readline())["bootstrap"]["sessionToken"]
+            for kind in ("connect", "ready"):
+                sys.stdout.write(json.dumps({"request": {"id": kind, "kind": kind, "sessionToken": token}}) + "\\n")
+                sys.stdout.flush()
+                sys.stdin.readline()
+            time.sleep(60)
+            """
+        let launch = try ProcessSettingsHelperLauncher().launch(
+            executableURL: executableURL, arguments: ["-u", "-c", script], terminationHandler: terminationHandler)
         launchedProcesses.append(launch.process)
         return launch
     }
