@@ -1564,6 +1564,44 @@ struct EQCoreTests {
         #expect(crossing.weights[(blendStart + fade - 1)...].allSatisfy { $0 == 1 })
     }
 
+    @Test(arguments: [false, true], [0, 161, 166])
+    func enteringComparisonFadesIntoTheSelectedBranch(replacesComparison: Bool, selectionFrame: Int) throws {
+        let rate = 16_000.0
+        let warmup = 160
+        let fade = 16
+        let highPass = EQProfile(
+            name: "High pass", mode: .parametric, filters: [.init(kind: .highPass, frequency: 1_000)])
+        var transition = monoTransition(
+            .flatParametric, sampleRate: rate, maximumFrames: 256,
+            warmupSeconds: Double(warmup) / rate, blendSeconds: Double(fade) / rate)
+        func render(_ count: Int) -> [Float] {
+            var samples = Array(repeating: Float(0.25), count: count)
+            _ = transition.render(&samples, channels: 1)
+            return samples
+        }
+        func beginComparison() throws {
+            var candidate: EQProcessor? = monoProcessor(highPass, sampleRate: rate)
+            let began = transition.beginProgrammeComparison(equalizedProcessor: &candidate)
+            try #require(began)
+        }
+        if replacesComparison {
+            try beginComparison()
+            transition.setProgrammeComparisonSelection(.reference)
+            _ = render(256)
+        }
+        try beginComparison()
+        let prefix = render(selectionFrame)
+        transition.setProgrammeComparisonSelection(.reference)
+        let samples = prefix + render(256 - selectionFrame)
+        for (frame, sample) in samples.enumerated() {
+            let bankWeight = EQTransitionRenderResult.blendWeight(frame: frame - warmup, count: fade)
+            let referenceWeight: Float =
+                selectionFrame <= warmup + 1
+                ? 1 : EQTransitionRenderResult.blendWeight(frame: frame - selectionFrame, count: fade)
+            #expect(abs(sample - 0.25 * (1 - bankWeight + bankWeight * referenceWeight)) < 0.000_001)
+        }
+    }
+
     @Test
     func filtersOffKeepsTheReferenceWhenTheEqualizedBranchIsLouder() throws {
         let rate = 48_000.0
@@ -1586,7 +1624,7 @@ struct EQCoreTests {
         let result = transition.render(&output, channels: 1)
         #expect(result.programmeComparison.selection == .reference)
         #expect(!result.programmeComparison.isReady)
-        #expect(output[8...].map(\.bitPattern) == input[8...].map(\.bitPattern))
+        #expect(output.map(\.bitPattern) == input.map(\.bitPattern))
     }
 
     @Test
@@ -1610,8 +1648,8 @@ struct EQCoreTests {
         #expect(samples == [0.125, 0.375])
     }
 
-    @Test
-    func filtersOffKeepsStereoPreampsWhileTheDraftFIRAdvances() throws {
+    @Test(arguments: [false, true])
+    func filtersOffKeepsStereoPreampsWhileTheDraftFIRAdvances(selectDuringWarmup: Bool) throws {
         let rate = 48_000.0
         var impulse = [Float](repeating: 0, count: 257)
         impulse[0] = 0.5
@@ -1644,13 +1682,18 @@ struct EQCoreTests {
             _ = render(frames)
             warmup -= frames
         }
-        _ = render(4)
-        transition.setProgrammeComparisonSelection(.reference)
-        let ramp = render(4, input: 0.25)
-        let weights: [Float] = [0, 7.0 / 27, 20.0 / 27, 1]
-        for (frame, weight) in weights.enumerated() {
-            #expect(abs(ramp[2 * frame] - (1 + weight) * 0.0625) < 0.000_001)
-            #expect(abs(ramp[2 * frame + 1] - (1 + weight) * 0.03125) < 0.000_001)
+        if selectDuringWarmup {
+            transition.setProgrammeComparisonSelection(.reference)
+            _ = render(3)
+        } else {
+            _ = render(4)
+            transition.setProgrammeComparisonSelection(.reference)
+            let ramp = render(4, input: 0.25)
+            let weights: [Float] = [0, 7.0 / 27, 20.0 / 27, 1]
+            for (frame, weight) in weights.enumerated() {
+                #expect(abs(ramp[2 * frame] - (1 + weight) * 0.0625) < 0.000_001)
+                #expect(abs(ramp[2 * frame + 1] - (1 + weight) * 0.03125) < 0.000_001)
+            }
         }
         #expect(render(1, input: 0.25) == [0.125, 0.0625])
         _ = render(251)
