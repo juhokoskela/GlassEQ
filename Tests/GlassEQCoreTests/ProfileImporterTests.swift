@@ -146,6 +146,8 @@ struct ProfileImporterTests {
         let left = EQConvolutionSource.magnitudeCurve(
             MagnitudeCurveSource(points: [
                 EQMagnitudePoint(frequency: 20, gainDB: 2),
+                EQMagnitudePoint(frequency: 1_000.000_01, gainDB: 1.234_567_891),
+                EQMagnitudePoint(frequency: 1_000.000_02, gainDB: -1e-8),
                 EQMagnitudePoint(frequency: 20_000, gainDB: -1),
             ]))
         let right = EQConvolutionSource.magnitudeCurve(
@@ -365,8 +367,8 @@ struct ProfileImporterTests {
     }
 
     @Test
-    func stereoParametricExportPreservesEffectiveChannelPreamps() throws {
-        let left = EQFilter(kind: .peak, frequency: 100, gainDB: 2, q: 1)
+    func stereoParametricExportPreservesEffectiveChannelSettings() throws {
+        let left = EQFilter(kind: .peak, frequency: 31.25, gainDB: 3.125, q: 0.707_106_78)
         let right = EQFilter(kind: .peak, frequency: 200, gainDB: -3, q: 2)
         let profile = EQProfile(
             name: "Stereo Parametric",
@@ -374,7 +376,7 @@ struct ProfileImporterTests {
             channelMode: .stereo,
             preampDB: -4,
             filters: [],
-            leftPreampDB: -5,
+            leftPreampDB: -5.125,
             leftFilters: [left],
             rightPreampDB: -6,
             rightFilters: [right]
@@ -383,14 +385,42 @@ struct ProfileImporterTests {
         let exported = try EQProfileTextExporter.exportEqualizerAPO(profile)
         let imported = try EQProfileTextImporter.importAutoEQ(exported)
 
-        #expect(!exported.contains("Preamp: -4.00 dB"))
+        #expect(imported.preampDB == 0)
         #expect(imported.channelMode == .stereo)
-        #expect(imported.leftPreampDB == -5)
+        #expect(imported.leftPreampDB == profile.leftPreampDB)
         #expect(imported.rightPreampDB == -6)
         #expect(imported.leftFilters.map(\.frequency) == [left.frequency])
         #expect(imported.leftFilters.map(\.gainDB) == [left.gainDB])
+        #expect(imported.leftFilters.map(\.q) == [left.q])
         #expect(imported.rightFilters.map(\.frequency) == [right.frequency])
         #expect(imported.rightFilters.map(\.gainDB) == [right.gainDB])
+    }
+
+    @Test(arguments: [EQChannelMode.linked, .stereo])
+    func flatParametricExportRoundTrips(channelMode: EQChannelMode) throws {
+        var flat = EQProfile.flatParametric
+        flat.channelMode = channelMode
+        let exported = try EQProfileTextExporter.exportEqualizerAPO(flat)
+        let imported = try EQProfileTextImporter.importAutoEQ(exported)
+
+        #expect(imported.mode == .parametric)
+        #expect(imported.channelMode == channelMode)
+        #expect(imported.leftPreampDB == 0)
+        #expect(imported.rightPreampDB == 0)
+        #expect(imported.leftFilters.isEmpty)
+        #expect(imported.rightFilters.isEmpty)
+    }
+
+    @Test
+    func importsPreampsThatCancelOut() throws {
+        let profile = try EQProfileTextImporter.importAutoEQ("Preamp: -5 dB\nPreamp: 5 dB")
+        #expect(profile.channelMode == .linked)
+        #expect(profile.preampDB == 0)
+    }
+
+    @Test(arguments: ["", "# A comment\nUnknown: 0", "Channel: L\nFilter 1: OFF PK Fc 100 Hz Gain 2 dB Q 1"])
+    func rejectsEqualizerAPOWithoutActiveSettings(text: String) {
+        #expect(throws: ProfileImportError.noSupportedFilters) { try EQProfileTextImporter.importAutoEQ(text) }
     }
 
     @Test
@@ -485,14 +515,16 @@ struct ProfileImporterTests {
         #expect(profile.filters[0].q == 0.707_106_781_18)
     }
 
-    @Test
-    func importsGraphicProfileRoundTripAsGraphicMode() throws {
-        let exported = try EQProfileTextExporter.exportEqualizerAPO(.flatGraphic10)
+    @Test(arguments: [EQMode.graphic10, .graphic31])
+    func importsGraphicProfileRoundTripAsGraphicMode(mode: EQMode) throws {
+        let original: EQProfile = mode == .graphic10 ? .flatGraphic10 : .flatGraphic31
+        let exported = try EQProfileTextExporter.exportEqualizerAPO(original)
 
         let profile = try EQProfileTextImporter.importAutoEQ(exported)
 
-        #expect(profile.mode == .graphic10)
-        #expect(profile.filters.count == GraphicEQBands.tenBand.count)
+        #expect(profile.mode == original.mode)
+        #expect(profile.filters.map(\.frequency) == original.filters.map(\.frequency))
+        #expect(profile.filters.map(\.q) == original.filters.map(\.q))
     }
 
     @Test

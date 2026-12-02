@@ -152,17 +152,24 @@ public enum EQProfileTextImporter {
         var linked = EQChannelSettings(preampDB: 0, filters: [])
         var left = EQChannelSettings(preampDB: 0, filters: [])
         var right = EQChannelSettings(preampDB: 0, filters: [])
+        private var channelMode: EQChannelMode?
 
         mutating func update(
             _ selection: ImportChannel,
             _ body: (inout EQChannelSettings, String) throws -> Void
         ) rethrows {
-            if selection == .linked { try body(&linked, "linked") }
+            if selection == .linked {
+                channelMode = channelMode ?? .linked
+                try body(&linked, "linked")
+            } else {
+                channelMode = .stereo
+            }
             if selection != .right { try body(&left, "left") }
             if selection != .left { try body(&right, "right") }
         }
 
         func profile(name: String) throws -> EQProfile {
+            guard let channelMode else { throw ProfileImportError.noSupportedFilters }
             var left = left
             var right = right
             let mode: EQMode
@@ -175,15 +182,10 @@ public enum EQProfileTextImporter {
                     right.convolution = right.convolution ?? identity
                 }
             } else {
-                guard !left.filters.isEmpty || !right.filters.isEmpty || left.preampDB != 0 || right.preampDB != 0
-                else {
-                    throw ProfileImportError.noSupportedFilters
-                }
                 let leftMode = inferredMode(filters: left.filters)
                 mode = leftMode == inferredMode(filters: right.filters) ? leftMode : .parametric
             }
-            var profile = EQProfile(name: name, mode: mode, filters: [])
-            profile.channelMode = linked == left && linked == right ? .linked : .stereo
+            var profile = EQProfile(name: name, mode: mode, channelMode: channelMode, filters: [])
             profile[channel: .linked] = linked
             profile[channel: .left] = left
             profile[channel: .right] = right
@@ -556,7 +558,7 @@ public enum EQProfileTextExporter {
             case .left: lines.append("Channel: L")
             case .right: lines.append("Channel: R")
             }
-            lines.append(String(format: "Preamp: %.2f dB", settings.preampDB))
+            lines.append("Preamp: \(settings.preampDB) dB")
             if profile.mode == .convolution {
                 if let line = try graphicEQLine(settings.convolution) { lines.append(line) }
             } else {
@@ -576,29 +578,17 @@ public enum EQProfileTextExporter {
         }
         let declarations = curve.points
             .sorted { $0.frequency < $1.frequency }
-            .map {
-                String(
-                    format: "%.8g %.8g",
-                    locale: Locale(identifier: "en_US_POSIX"),
-                    $0.frequency,
-                    $0.gainDB
-                )
-            }
+            .map { "\($0.frequency) \($0.gainDB)" }
             .joined(separator: "; ")
         return "GraphicEQ: \(declarations)"
     }
 
     private static func filterLines(_ filters: [EQFilter]) -> [String] {
         filters.enumerated().map { index, filter in
-            String(
-                format: "Filter %d: %@ %@ Fc %.1f Hz Gain %.2f dB Q %.2f",
-                index + 1,
-                filter.isEnabled ? "ON" : "OFF",
-                equalizerAPOKind(filter.kind),
-                filter.frequency,
-                filter.gainDB,
-                filter.q
-            )
+            let state = filter.isEnabled ? "ON" : "OFF"
+            let kind = equalizerAPOKind(filter.kind)
+            return "Filter \(index + 1): \(state) \(kind) Fc \(filter.frequency) Hz"
+                + " Gain \(filter.gainDB) dB Q \(filter.q)"
         }
     }
 
