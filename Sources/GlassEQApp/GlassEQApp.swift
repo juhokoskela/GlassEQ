@@ -1816,7 +1816,6 @@ final class GlassEQAppModel {
             )
         }
 
-        engine.setProgrammeComparisonSelection(.equalized)
         guard engine.beginProgrammeComparison(profile: profile) else {
             throw SettingsCommandFailure(
                 message: localized("The audio engine could not start A/B comparison.")

@@ -523,26 +523,7 @@ struct MultiChannelOutputMappingTests {
             expectedCallbackFrames: 128, maxCallbackFrames: 480)
         runtime.setOutputMuted(false)
 
-        func render(_ total: Int) -> [Float] {
-            var samples: [Float] = []
-            let chunks = [17, 255, 1, 257, 480]
-            var block = 0
-            var remaining = total
-            while remaining > 0 {
-                let frames = min(chunks[block % chunks.count], remaining)
-                _ = withMappedBuffers(channelLayout: [2, 2], frames: frames, prefill: 0.125) { input in
-                    let output = withMappedBuffers(channelLayout: [2], frames: frames) { buffers in
-                        runtime.render(
-                            inputData: UnsafePointer(input.unsafeMutablePointer), inputTime: AudioTimeStamp(),
-                            outputData: buffers.unsafeMutablePointer, outputTime: AudioTimeStamp())
-                    }
-                    samples += output[0]
-                }
-                remaining -= frames
-                block += 1
-            }
-            return samples
-        }
+        func render(_ count: Int) -> [Float] { renderProgrammeAndAlerts(count, runtime: runtime) }
         try #require(render(1_024).last == 0.25)
         let unheard = runtime.publishPendingDSPConfig(prepared, startsComparison: true)
         #expect(render(framesBeforeClose).allSatisfy { $0 == 0.25 })
@@ -555,7 +536,113 @@ struct MultiChannelOutputMappingTests {
         #expect(render(16).allSatisfy { $0 == 0.25 })
     }
 
+    enum AuditionReplacement: CaseIterable {
+        case saved, differentProfile, apply, applyThroughQueuedComparison, applyAfterDone, applyAfterQueuedComparison
+    }
+
+    @Test(arguments: AuditionReplacement.allCases)
+    func replacingAPartlyAudibleAuditionKeepsBothSignalsOnTheRequestedFade(
+        replacement: AuditionReplacement
+    ) throws {
+        let rate = 48_000.0
+        let saved = try EQRenderConfiguration.prepare(profile: .flatParametric, sampleRate: rate, channelCount: 2)
+        func impulse(gain: Double, tap: Float) throws -> EQRenderConfiguration {
+            let profile = EQProfile(
+                name: "IR", mode: .convolution, preampDB: gain, filters: [],
+                convolution: .impulseResponse(.init(sampleRate: rate, samples: [tap])))
+            return try .prepare(profile: profile, sampleRate: rate, channelCount: 2)
+        }
+        let audition = try impulse(gain: 6.020_599_913, tap: 2)
+        let other = try impulse(gain: -6.020_599_913, tap: 0.5)
+        let runtime = SystemTapAudioEngine.AudioRuntime(
+            renderConfiguration: saved, inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
+            expectedCallbackFrames: 128, maxCallbackFrames: 480)
+        runtime.setOutputMuted(false)
+
+        func render(_ count: Int) -> [Float] { renderProgrammeAndAlerts(count, runtime: runtime) }
+        func audible(_ frame: Int) -> Float {
+            0.25 + 0.5 * EQTransitionRenderResult.blendWeight(frame: frame, count: 480)
+        }
+        try #require(render(1_024).last == 0.25)
+        let entering = runtime.publishPendingDSPConfig(audition, startsComparison: true)
+        let before = try #require(render(16_383 + 240).last)
+        try #require(abs(before - audible(239)) < 0.000_001)
+        let appliesForward = replacement == .apply || replacement == .applyThroughQueuedComparison
+        func queueDiscardedComparison() {
+            _ = runtime.publishPendingDSPConfig(other, startsComparison: true)
+            runtime.setProgrammeComparisonSelection(.reference)
+            runtime.drainDSPConfigBoxes()
+        }
+        let applied = try impulse(gain: 6.020_599_913, tap: 2)
+        let destination =
+            switch replacement {
+            case .apply, .applyThroughQueuedComparison: applied
+            case .differentProfile: other
+            case .saved, .applyAfterDone, .applyAfterQueuedComparison: saved
+            }
+        var target = runtime.publishPendingDSPConfig(destination)
+        if replacement == .applyThroughQueuedComparison {
+            queueDiscardedComparison()
+            target = runtime.publishPendingDSPConfig(applied)
+        }
+        let first = render(120)
+        if replacement == .applyAfterQueuedComparison {
+            queueDiscardedComparison()
+            _ = render(1)
+        }
+        if replacement == .applyAfterDone || replacement == .applyAfterQueuedComparison {
+            target = runtime.publishPendingDSPConfig(applied)
+        }
+        let second = render(120)
+        for i in first.indices {
+            let frame = i / 2
+            let firstFrame = appliesForward ? 240 + frame : 239 - frame
+            let secondFrame: Int
+            switch replacement {
+            case .apply, .applyThroughQueuedComparison: secondFrame = 360 + frame
+            case .applyAfterDone: secondFrame = 120 + frame
+            case .applyAfterQueuedComparison: secondFrame = 119 + frame
+            case .saved, .differentProfile: secondFrame = 119 - frame
+            }
+            #expect(abs(first[i] - audible(firstFrame)) < 0.000_001)
+            #expect(abs(second[i] - audible(secondFrame)) < 0.000_001)
+        }
+        #expect(runtime.dspTransitionProgress().hasCompleted(entering) == appliesForward)
+        let settled = try #require(render(18_000).last)
+        let expected: Float =
+            switch replacement {
+            case .saved: 0.25
+            case .differentProfile: 0.09375
+            case .apply, .applyThroughQueuedComparison, .applyAfterDone, .applyAfterQueuedComparison: 0.75
+            }
+        #expect(abs(settled - expected) < 0.000_001)
+        #expect(runtime.dspTransitionProgress().hasCompleted(target))
+        #expect(!runtime.snapshotProgrammeComparison().isActive)
+        runtime.drainDSPConfigBoxes()
+    }
+
     // MARK: - Helpers
+
+    private func renderProgrammeAndAlerts(_ total: Int, runtime: SystemTapAudioEngine.AudioRuntime) -> [Float] {
+        var samples: [Float] = []
+        let chunks = [17, 255, 1, 257, 480]
+        var block = 0
+        var remaining = total
+        while remaining > 0 {
+            let frames = min(chunks[block % chunks.count], remaining)
+            _ = withMappedBuffers(channelLayout: [2, 2], frames: frames, prefill: 0.125) { input in
+                let output = withMappedBuffers(channelLayout: [2], frames: frames) { buffers in
+                    runtime.render(
+                        inputData: UnsafePointer(input.unsafeMutablePointer), inputTime: AudioTimeStamp(),
+                        outputData: buffers.unsafeMutablePointer, outputTime: AudioTimeStamp())
+                }
+                samples += output[0]
+            }
+            remaining -= frames
+            block += 1
+        }
+        return samples
+    }
 
     /// Builds an AudioBufferList with one garbage-prefilled buffer per channelLayout entry,
     /// runs the body against it, and returns the resulting buffer contents.

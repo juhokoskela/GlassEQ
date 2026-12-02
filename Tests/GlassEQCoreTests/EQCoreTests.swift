@@ -1502,6 +1502,38 @@ struct EQCoreTests {
     }
 
     @Test
+    func reversingAnEntryKeepsTheIncumbentComparisonFrozenAcrossTheCallbackTail() throws {
+        let rate = 16_000.0
+        let warmup = 48
+        let fade = 16
+        var transition = monoTransition(
+            .flatParametric, sampleRate: rate, maximumFrames: 128,
+            warmupSeconds: Double(warmup) / rate, blendSeconds: Double(fade) / rate)
+        func render(_ count: Int) -> [Float] {
+            var samples = Array(repeating: Float(0.25), count: count)
+            _ = transition.render(&samples, channels: 1)
+            return samples
+        }
+        let highPass = EQProfile(
+            name: "High pass", mode: .parametric, filters: [.init(kind: .highPass, frequency: 1_000)])
+        var first: EQProcessor? = monoProcessor(highPass, sampleRate: rate)
+        let began = transition.beginProgrammeComparison(equalizedProcessor: &first)
+        try #require(began)
+        _ = render(128)
+        transition.setProgrammeComparisonSelection(.reference)
+        let held = try #require(render(fade / 2).last)
+        try #require(held > 0.05 && held < 0.20)
+        var second: EQProcessor? = monoProcessor(.flatParametric, sampleRate: rate)
+        let restarted = transition.beginProgrammeComparison(equalizedProcessor: &second)
+        try #require(restarted)
+        _ = render(warmup + fade / 2)
+        transition.reverseComparisonEntry(true)
+        let crossing = render(128)
+        #expect(crossing.dropFirst(fade / 2).allSatisfy { abs($0 - held) < 0.000_001 })
+        #expect(render(16).allSatisfy { abs($0 - held) < 0.000_001 })
+    }
+
+    @Test
     func comparisonReturnFollowsSampleTimeAcrossCallbackBoundaries() {
         let rate = 16_000.0
         let warmup = 30

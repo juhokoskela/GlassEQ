@@ -1526,12 +1526,12 @@ struct GlassEQAppModelLifecycleTests {
         try model.startProgrammeComparison(profile: draft)
 
         #expect(engine.programmeComparisonCalls == [draft])
-        #expect(engine.programmeComparisonSelections == [.equalized])
+        #expect(engine.programmeComparisonSelections.isEmpty)
         #expect(model.activeProfile == active)
         #expect(model.settingsSnapshot().programmeComparison.isActive)
 
         model.selectProgrammeComparison(.reference)
-        #expect(engine.programmeComparisonSelections == [.equalized, .reference])
+        #expect(engine.programmeComparisonSelections == [.reference])
         #expect(model.settingsSnapshot().programmeComparison.selection == .reference)
         model.inProcessSettingsDidAppear()
         let settingsModel = try #require(model.fallbackEditor)
@@ -1627,7 +1627,6 @@ struct GlassEQAppModelLifecycleTests {
         #expect(model.activeProfile == secondProfile)
         #expect(
             engine.programmeComparisonSelections == [
-                .equalized,
                 .reference,
                 .equalized,
             ])
