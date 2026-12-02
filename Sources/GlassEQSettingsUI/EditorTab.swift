@@ -177,7 +177,7 @@ struct EditorTab: View {
                     if case .impulseResponse(let source) = draftProfile[channel: channel].convolution {
                         ImportedImpulseResponseEditor(source: source)
                     } else {
-                        MagnitudeCurveEditor(points: $controller.draftProfile[channel: channel].magnitudePoints)
+                        MagnitudeCurveEditor(points: channelSettings.magnitudePoints)
                             .id(draftProfile.id)
                     }
                 }
