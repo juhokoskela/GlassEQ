@@ -226,6 +226,7 @@ private struct OnboardingProgress: View {
 
 struct OnboardingAudioCaptureStep: View {
     let state: OnboardingAudioCaptureState
+    let licenseMessage: String?
     let requestAudio: () -> Void
     let openPrivacySettings: () -> Void
 
@@ -244,7 +245,14 @@ struct OnboardingAudioCaptureStep: View {
                 systemName: "arrow.uturn.backward",
                 text: localized("If GlassEQ stops or quits, playback returns to normal by itself."))
         } status: {
-            status
+            if let licenseMessage {
+                VStack(spacing: 10) {
+                    onboardingNote(licenseMessage)
+                    onboardingNote(localized("Choose Back to return to the license step."))
+                }
+            } else {
+                status
+            }
         }
     }
 

@@ -203,7 +203,8 @@ struct OnboardingView: View {
     private var canSkipStep: Bool {
         switch step {
         case .license: model.onboardingLicenseState?.isSettled == false
-        case .audioCapture: audioCaptureState == .idle || audioCaptureState.isFailure
+        case .audioCapture:
+            model.onboardingCaptureLicenseMessage == nil && (audioCaptureState == .idle || audioCaptureState.isFailure)
         default: false
         }
     }
@@ -231,6 +232,7 @@ struct OnboardingView: View {
         case .audioCapture:
             OnboardingAudioCaptureStep(
                 state: audioCaptureState,
+                licenseMessage: model.onboardingCaptureLicenseMessage,
                 requestAudio: { model.startAudioForOnboarding() },
                 openPrivacySettings: { model.openPrivacySettingsForOnboarding() }
             )

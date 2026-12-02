@@ -1464,8 +1464,12 @@ final class GlassEQAppModel {
         }
     }
 
+    var onboardingCaptureLicenseMessage: String? {
+        processingIsLicensed ? nil : licenseBlockedStatusMessage()
+    }
+
     var onboardingCompletionMessage: String {
-        guard processingIsLicensed else { return licenseBlockedStatusMessage() }
+        if let onboardingCaptureLicenseMessage { return onboardingCaptureLicenseMessage }
         let state = (isGloballyBypassed || processingWasStopped) ? .bypassed : onboardingAudioCaptureState
         switch state {
         case .idle where !hasStartedAudio:

@@ -4044,6 +4044,7 @@ struct GlassEQAppModelLifecycleTests {
         )
 
         #expect(model.onboardingCompletionMessage.contains("When you finish setup"))
+        #expect(model.onboardingCaptureLicenseMessage == nil)
         model.startAudioForOnboarding()
         #expect(model.onboardingCompletionMessage.contains("waiting to start"))
         observers.observers[0].emit(.success(output))
@@ -6242,6 +6243,7 @@ struct LicenseEnforcementTests {
         await settleAsyncWork()
         #expect(observers.observers.isEmpty)
         #expect(model.statusMessage == localized("Checking license..."))
+        #expect(model.onboardingCaptureLicenseMessage == model.statusMessage)
         #expect(model.onboardingAudioCaptureState == .pending)
 
         source.release()
@@ -7104,6 +7106,7 @@ struct LicenseActivationOnboardingTests {
         }
         #expect(detail.contains("Renew"))
         #expect(expiredModel.onboardingLicenseState?.isSettled == true)
+        #expect(expiredModel.onboardingCaptureLicenseMessage == LicenseRecovery.renew.statusMessage)
 
         guard case let .replaceable(notice, nil)? = revokedModel.onboardingLicenseState else {
             Issue.record("expected the removal offer, got \(String(describing: revokedModel.onboardingLicenseState))")
@@ -7166,6 +7169,7 @@ struct LicenseActivationOnboardingTests {
                 continue
             }
             #expect(model.statusMessage == expected, "availability \(availability)")
+            #expect(model.onboardingCaptureLicenseMessage == expected, "availability \(availability)")
             #expect(!model.statusMessage.contains("Activate again") || availability == .available)
         }
     }
@@ -7263,6 +7267,7 @@ struct LicenseActivationOnboardingTests {
         model.activateLicense(key: "GEQ1-FRESH")
         await waitUntil { model.onboardingLicenseState?.isSettled == true }
         #expect(model.onboardingAudioCaptureState == .idle)
+        #expect(model.onboardingCaptureLicenseMessage == nil)
         #expect(observers.observers.isEmpty)
 
         model.startAudioForOnboarding()
