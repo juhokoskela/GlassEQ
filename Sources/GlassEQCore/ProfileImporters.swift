@@ -208,7 +208,7 @@ public enum EQProfileTextImporter {
             let lineNumber = index + 1
             let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty, !line.hasPrefix("#") else { continue }
-            let fields = tokens(in: line)
+            let fields = isGraphic ? tokens(in: line) : equalizerAPOTokens(in: line)
             let command = fields.first
             if command?.caseInsensitiveCompare("Channel") == .orderedSame {
                 selection = try ImportChannel(selectors: fields.dropFirst(), line: lineNumber)
@@ -330,6 +330,17 @@ public enum EQProfileTextImporter {
         line.replacingOccurrences(of: ":", with: " ").split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
+    private static func equalizerAPOTokens(in line: String) -> [String] {
+        guard line.contains("\u{00A0}"),
+            let match = line.firstMatch(of: /(?i)\bFc\s*+([-+0-9.,eE\u{00A0}]++)\s*+Hz\b/),
+            match.1.contains("\u{00A0}")
+        else { return tokens(in: line) }
+        var normalized = line
+        let frequency = match.1.filter { $0 != "\u{00A0}" }
+        normalized.replaceSubrange(match.range, with: "Fc \(frequency) Hz")
+        return tokens(in: normalized)
+    }
+
     private static func parseFilter(
         _ tokens: [String], format: FilterFormat, line: Int, limits: ProfileImportLimits
     ) throws -> EQFilter? {
@@ -354,7 +365,8 @@ public enum EQProfileTextImporter {
                 line: line, format: format.rawValue, parameters: parameters)
         }
         let fc =
-            try optionalValue(after: "Fc", in: tokens, field: "frequency", line: line)
+            try optionalValue(
+                after: "Fc", in: tokens, field: "frequency", line: line, equalizerAPOFrequency: format == .equalizerAPO)
             ?? optionalValue(after: "F", in: tokens, field: "frequency", line: line)
         guard
             let frequency = try fc
@@ -442,9 +454,9 @@ public enum EQProfileTextImporter {
         return tokens[(kindIndex + 1)..<frequencyIndex].joined(separator: " ")
     }
 
-    private static func optionalValue(after label: String, in tokens: [String], field: String, line: Int) throws
-        -> Double?
-    {
+    private static func optionalValue(
+        after label: String, in tokens: [String], field: String, line: Int, equalizerAPOFrequency: Bool = false
+    ) throws -> Double? {
         guard let index = tokens.firstIndex(where: { $0.caseInsensitiveCompare(label) == .orderedSame }) else {
             return nil
         }
@@ -452,7 +464,9 @@ public enum EQProfileTextImporter {
             throw ProfileImportError.missingNumber(line: line, field: field)
         }
 
-        return try parseNumber(tokens[index + 1], field: field, line: line)
+        let token = tokens[index + 1]
+        let value = try parseNumber(token, field: field, line: line)
+        return equalizerAPOFrequency && isGroupedEqualizerAPOFrequency(token) ? (value * 1_000).rounded() : value
     }
 
     private static func preamp(in tokens: [String], line: Int) throws -> Double {
@@ -620,8 +634,7 @@ public enum EQProfileTextExporter {
 
     private static func filterFrequency(_ frequency: Double) -> String {
         let text = String(frequency)
-        // Equalizer APO reads three decimal places in Fc as a thousands separator.
-        if text.suffix(4).first == ".", !text.contains("e") {
+        if isGroupedEqualizerAPOFrequency(text) {
             return text + "0"
         }
         return text
@@ -636,4 +649,12 @@ public enum EQProfileTextExporter {
         case .lowPass: "LP"
         }
     }
+}
+
+// Equalizer APO treats a separator three digits from the end of Fc as a thousands separator.
+private func isGroupedEqualizerAPOFrequency(_ token: String) -> Bool {
+    guard let separator = token.suffix(4).first, separator == "." || separator == ",", token.count >= 5 else {
+        return false
+    }
+    return !token.contains("e") && !token.contains("E")
 }

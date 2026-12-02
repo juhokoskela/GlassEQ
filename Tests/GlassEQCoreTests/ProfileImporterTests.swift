@@ -138,6 +138,8 @@ struct ProfileImporterTests {
             .multipleEqualizerAPOGraphicEQ(line: 3, channel: "left")
         ),
         ("Filter 1: ON PK 45.0 Hz Gain -4.5 dB Q 3.20", .missingNumber(line: 1, field: "frequency")),
+        ("Filter: ON PK Fc 1.2,345 Hz Gain 3 dB Q 1", .invalidNumber(line: 1, field: "frequency", value: "1.2,345")),
+        ("Filter: ON PK Fc 1.2.345 Hz Gain 3 dB Q 1", .invalidNumber(line: 1, field: "frequency", value: "1.2.345")),
     ])
     func rejectsInvalidEqualizerAPODirectives(text: String, expected: ProfileImportError) {
         #expect(throws: expected) { try EQProfileTextImporter.importAutoEQ(text) }
@@ -489,6 +491,39 @@ struct ProfileImporterTests {
         #expect(text.contains("ON LSC Fc 123.4560 Hz"))
         #expect(text.contains("ON HSC Fc 1234.56 Hz"))
         #expect(try EQProfileTextImporter.importAutoEQ(text).filters.map(\.frequency) == filters.map(\.frequency))
+    }
+
+    @Test(arguments: [
+        ("1.000 Hz", 1_000.0), ("1.001 Hz", 1_001), ("1,003 Hz", 1_003), ("8.001 Hz", 8_001),
+        ("1,250 Hz", 1_250), ("12.345 Hz", 12_345), ("1\u{00A0}000Hz", 1_000), ("1\u{00A0}000\u{00A0}Hz", 1_000),
+        ("1\u{00A0}234,5 Hz", 1_234.5), ("1.0000 Hz", 1), ("12,3450 Hz", 12.345), ("1.250e1 Hz", 12.5),
+        ("1.250E1 Hz", 12.5), ("1.2e3 Hz", 1_200), ("1,2E3 Hz", 1_200),
+    ])
+    func importsEqualizerAPOFrequencyNotation(written: String, expected: Double) throws {
+        let text = "Filter 1: ON PK Fc \(written) Gain -1.125 dB Q 1.375"
+        let profile = try EQProfileTextImporter.importAutoEQ(text)
+        let filter = try #require(profile.filters.first)
+        #expect(filter.frequency == expected)
+        #expect(filter.gainDB == -1.125)
+        #expect(filter.q == 1.375)
+        let copy = try EQProfileTextExporter.exportEqualizerAPO(profile)
+        if expected.rounded() == expected {
+            #expect(copy.contains("Fc \(expected) Hz"))
+        }
+        #expect(try EQProfileTextImporter.importAutoEQ(copy).filters.first?.frequency == expected)
+    }
+
+    @Test
+    func frequencyGroupingIsLimitedToEqualizerAPOFilterFrequencies() throws {
+        let text = "Filter 1: ON PK Fc 25.000 Hz Gain 3 dB Q 1"
+        #expect(
+            throws: ProfileImportError.valueOutOfRange(line: 1, field: "frequency", value: 25_000, range: 1...24_000)
+        ) {
+            try EQProfileTextImporter.importAutoEQ(text)
+        }
+        #expect(try EQProfileTextImporter.importREW(text).filters.first?.frequency == 25)
+        let graphic = try EQProfileTextImporter.importAutoEQ("GraphicEQ: 1.125 3.125; 20 0")
+        #expect(try requireCurve(graphic.convolution).points.first?.frequency == 1.125)
     }
 
     @Test
