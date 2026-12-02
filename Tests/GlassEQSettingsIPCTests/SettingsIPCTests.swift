@@ -863,6 +863,84 @@ struct SettingsIPCTests {
         #expect(controller.hasUnsavedDraft == !saved)
     }
 
+    @Test(arguments: [false, true])
+    @MainActor
+    func timedOutSaveFollowsTheRendererOutcome(applied: Bool) async {
+        let original = EQProfile.flatParametric
+        let initial = profileSnapshot([original, .flatGraphic31], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        client.onPerform = {
+            model.accept(snapshot: profileSnapshot([submitted, .flatGraphic31], selected: submitted))
+            controller.reconcileWithSnapshot()
+            controller.draftProfile.preampDB = -10
+            controller.draftProfile.preampDB = submitted.preampDB
+            throw SettingsCommandFailure(message: "Settings IPC request timed out.")
+        }
+        #expect(await controller.dispatch(.applyProfile(submitted)) == nil)
+
+        if applied {
+            var runtime = model.snapshot.runtime
+            runtime.activeProfileID = submitted.id
+            runtime.activeProfileMatchesLibrary = true
+            model.accept(runtimeState: runtime)
+            var remote = submitted
+            remote.preampDB = -2
+            model.accept(snapshot: profileSnapshot([remote, .flatGraphic31], selected: remote))
+            controller.reconcileWithSnapshot()
+            #expect(controller.draftProfile == remote)
+            #expect(!controller.hasUnsavedDraft)
+        } else {
+            model.accept(snapshot: initial)
+            controller.reconcileWithSnapshot()
+            #expect(controller.draftProfile == submitted)
+            #expect(controller.hasUnsavedDraft)
+            controller.revertDraft()
+            #expect(controller.draftProfile == original)
+        }
+    }
+
+    @Test
+    @MainActor
+    func anOlderFailedCommandCannotReclaimAnAlreadyConfirmedNewerSave() async {
+        let original = EQProfile.flatParametric
+        let other = EQProfile.flatGraphic31
+        let initial = profileSnapshot([original, other], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        let first = Task { await controller.dispatch(.applyProfile(submitted)) }
+        let firstReply = await client.waitForNextCommand()
+        controller.draftProfile.preampDB = -10
+        controller.draftProfile.preampDB = submitted.preampDB
+        let second = Task { await controller.dispatch(.applyProfile(submitted)) }
+        let secondReply = await client.waitForNextCommand()
+        var saved = profileSnapshot([submitted, other], selected: submitted)
+        saved.activeProfileID = submitted.id
+        saved.activeProfileMatchesLibrary = true
+        model.accept(snapshot: saved)
+        controller.reconcileWithSnapshot()
+        secondReply.resume()
+        #expect(await second.value != nil)
+        var runtime = saved.runtime
+        runtime.activeProfileID = other.id
+        model.accept(runtimeState: runtime)
+        firstReply.resume(throwing: SettingsCommandFailure(message: "No reply"))
+        #expect(await first.value == nil)
+
+        var updated = submitted
+        updated.preampDB = -2
+        model.accept(snapshot: profileSnapshot([updated, other], selected: updated))
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile == updated)
+        #expect(!controller.hasUnsavedDraft)
+    }
+
     @Test
     @MainActor
     func failedCommandPreservesUnsavedDraft() async {

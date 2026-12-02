@@ -17,6 +17,8 @@ public final class GlassEQSettingsViewModel {
     public var commandErrorMessage: String?
 
     private var client: (any SettingsCommanding)?
+    // A reply can time out before the renderer commits or rolls back its optimistic library edit.
+    @ObservationIgnored private(set) var unconfirmedDraft: EQProfile?
     private var fileImportTask: Task<SettingsCommandResponse, Error>?
 
     public init(snapshot: SettingsSnapshotDTO = .disconnected, client: (any SettingsCommanding)? = nil) {
@@ -26,6 +28,7 @@ public final class GlassEQSettingsViewModel {
 
     public func attach(client: any SettingsCommanding, snapshot: SettingsSnapshotDTO) {
         self.client = client
+        unconfirmedDraft = nil
         isConnected = true
         accept(snapshot: snapshot)
         commandErrorMessage = nil
@@ -33,20 +36,35 @@ public final class GlassEQSettingsViewModel {
 
     public func disconnect() {
         client = nil
+        unconfirmedDraft = nil
         isConnected = false
         fileImportTask?.cancel()
     }
 
     public func accept(snapshot: SettingsSnapshotDTO) {
         self.snapshot = snapshot
+        clearConfirmedDraft()
         profileSnapshotRevision += 1
     }
 
     public func accept(runtimeState: SettingsRuntimeStateDTO, draftProfile: EQProfile? = nil) {
         snapshot.runtime = runtimeState
+        clearConfirmedDraft()
         if let draftProfile {
             snapshot.draftProfile = draftProfile
         }
+    }
+
+    func retainUnconfirmedDraft(_ draft: EQProfile?) {
+        unconfirmedDraft = draft
+        clearConfirmedDraft()
+    }
+
+    private func clearConfirmedDraft() {
+        guard let unconfirmedDraft, snapshot.activeProfileMatchesLibrary,
+            snapshot.activeProfileID == unconfirmedDraft.id, snapshot.profiles.contains(unconfirmedDraft)
+        else { return }
+        self.unconfirmedDraft = nil
     }
 
     public func accept(metrics: SettingsAudioMetricsDTO) {

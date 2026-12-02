@@ -59,6 +59,7 @@ final class SettingsController {
     private(set) var hasUnsavedDraft = false
     @ObservationIgnored private var editorRevision = 0
     @ObservationIgnored private var lastLocalEdit: Int?
+    @ObservationIgnored private var latestDraftSaveRevision = 0
     private var pendingDraftSaves: [Int: EQProfile] = [:]
     private var pendingNewProfileImportRoute: ProfileImportRoute?
 
@@ -234,6 +235,7 @@ final class SettingsController {
 
     func revertDraft() {
         guard !isComparisonInProgress else { return }
+        model.retainUnconfirmedDraft(nil)
         draftProfile = storedProfile
         draftEditGeneration &+= 1
     }
@@ -408,7 +410,7 @@ final class SettingsController {
     }
 
     private var shouldPreserveDraftDuringSave: Bool {
-        if pendingDraftSaves[editorRevision] != nil { return true }
+        if pendingDraftSaves[editorRevision] != nil || model.unconfirmedDraft == draftProfile { return true }
         guard let lastLocalEdit else { return false }
         return pendingDraftSaves.contains { revision, submitted in
             revision < lastLocalEdit && submitted.id == selectedProfileID
@@ -416,6 +418,7 @@ final class SettingsController {
     }
 
     private func loadDraft(_ profile: EQProfile) {
+        model.retainUnconfirmedDraft(nil)
         draftProfile = profile
         lastLocalEdit = nil
     }
@@ -445,6 +448,7 @@ final class SettingsController {
         switch command {
         case .applyProfile(let profile), .useProfileForCurrentOutput(let profile, _):
             editorRevision &+= 1
+            latestDraftSaveRevision = editorRevision
             pendingDraftSaves[editorRevision] = profile
             return editorRevision
         default:
@@ -457,7 +461,11 @@ final class SettingsController {
         let dispatchedDraft = draftProfile
         let response = await model.perform(command)
         if let saveRevision {
-            let submitted = response != nil && saveRevision == editorRevision ? pendingDraftSaves[saveRevision] : nil
+            let pending = pendingDraftSaves[saveRevision]
+            let submitted = response != nil && saveRevision == editorRevision ? pending : nil
+            if saveRevision == latestDraftSaveRevision, lastLocalEdit != nil, let pending, draftProfile == pending {
+                model.retainUnconfirmedDraft(response == nil ? pending : nil)
+            }
             reconcileWithSnapshot(accepting: submitted)
             pendingDraftSaves[saveRevision] = nil
             return response
