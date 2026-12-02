@@ -20,8 +20,7 @@ struct ProfileSidebar: View {
         let isReadOnly = controller.isEditingLocked
         let isComparing = controller.isComparisonInProgress
         let selectedProfileID = controller.selectedProfileID
-        let profiles = controller.snapshot.profiles
-        let matches = searchText.isEmpty ? profiles : profiles.filter { $0.name.localizedStandardContains(searchText) }
+        let matches = EQProfile.matching(searchText, in: controller.snapshot.profiles)
         let selectionIsVisible = searchText.isEmpty || matches.contains { $0.id == selectedProfileID }
         let canDeleteSelectedProfile = controller.canDeleteProfile(selectedProfileID)
         return List(selection: selection(isVisible: selectionIsVisible)) {
