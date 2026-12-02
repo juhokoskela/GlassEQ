@@ -6,6 +6,18 @@ import Testing
 @Suite
 struct AutoEQRepositoryTests {
     @Test
+    func catalogueSearchPreservesLocalizedSourceSpellingAndOrder() {
+        let sources = ["ガレージ", "ガレージ".decomposedStringWithCanonicalMapping]
+        let entries = sources.enumerated().map { index, source in
+            AutoEQCatalogueEntry(name: "Model", encodedResultPath: "source/model-\(index)", source: source, form: nil)
+        }
+        for catalogue in [entries, Array(entries.reversed())] {
+            let expected = catalogue.filter { $0.source.localizedStandardContains("カ") }
+            #expect(AutoEQCatalogueEntry.matching("カ", in: catalogue) == expected)
+        }
+    }
+
+    @Test
     func autoEQCatalogueParserReadsRecommendedResults() throws {
         let markdown = """
             # Recommended Results

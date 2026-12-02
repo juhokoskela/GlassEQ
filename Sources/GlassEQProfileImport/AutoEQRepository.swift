@@ -18,6 +18,16 @@ package struct AutoEQCatalogueEntry: Hashable, Identifiable, Sendable {
     package var detail: String {
         form.map { "\(source) · \($0)" } ?? source
     }
+
+    package static func matching(_ query: String, in entries: [Self]) -> [Self] {
+        guard !query.isEmpty else { return [] }
+        // Localized search can distinguish canonically equivalent spellings. NSString keeps them separate.
+        let sources = Set(entries.lazy.map { $0.source as NSString })
+        let matchingSources = sources.filter { $0.localizedStandardContains(query) }
+        return entries.filter {
+            matchingSources.contains($0.source as NSString) || $0.name.localizedStandardContains(query)
+        }
+    }
 }
 
 package enum AutoEQProfileKind: String, Sendable {

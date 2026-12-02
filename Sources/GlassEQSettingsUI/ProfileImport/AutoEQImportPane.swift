@@ -83,15 +83,7 @@ struct AutoEQImportPane: View {
     }
 
     private func updateFilteredEntries() {
-        let query = query
-        guard !query.isEmpty else {
-            filteredEntries = []
-            return
-        }
-        let matchingSources = Set(entries.lazy.map(\.source)).filter { $0.localizedStandardContains(query) }
-        filteredEntries = entries.filter {
-            matchingSources.contains($0.source) || $0.name.localizedStandardContains(query)
-        }
+        filteredEntries = AutoEQCatalogueEntry.matching(query, in: entries)
     }
 
     private func loadCatalogue() async {
