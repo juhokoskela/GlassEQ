@@ -706,6 +706,10 @@ struct SettingsIPCTests {
             }
             model.accept(snapshot: profileSnapshot([original, other, .flatGraphic31], selected: original))
             controller.reconcileWithSnapshot()
+            var renamed = original
+            renamed.name = "Renamed in the library"
+            model.accept(snapshot: profileSnapshot([renamed, other, .flatGraphic31], selected: renamed))
+            controller.reconcileWithSnapshot()
             model.accept(snapshot: profileSnapshot([submitted, other, .flatGraphic31], selected: submitted))
             if reconcileBeforeReply { controller.reconcileWithSnapshot() }
         }

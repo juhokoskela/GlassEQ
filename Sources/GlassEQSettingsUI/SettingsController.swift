@@ -385,7 +385,7 @@ final class SettingsController {
         // A user can edit back to the old stored value while their save is in flight.
         // Its library event must update the stored copy without overwriting that newer edit.
         if draftProfile != latestStored,
-            draftProfile == submitted || (!hasUnsavedDraft && !editedAfterSaving(latestStored))
+            draftProfile == submitted || (!hasUnsavedDraft && !hasEditAfterPendingSave)
         {
             loadDraft(latestStored)
         } else {
@@ -394,10 +394,10 @@ final class SettingsController {
         storedProfile = latestStored
     }
 
-    private func editedAfterSaving(_ profile: EQProfile) -> Bool {
+    private var hasEditAfterPendingSave: Bool {
         guard let lastLocalEdit else { return false }
         return pendingDraftSaves.contains { revision, submitted in
-            revision < lastLocalEdit && submitted == profile
+            revision < lastLocalEdit && submitted.id == selectedProfileID
         }
     }
 
