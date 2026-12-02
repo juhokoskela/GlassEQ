@@ -101,6 +101,18 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
         incomingProcessor != nil
     }
 
+    package var canWithdrawIncomingComparison: Bool {
+        // The first blend sample still has zero incoming weight.
+        incomingComparisonSelection != nil && blendedFrames <= 1
+    }
+
+    /// Returns the unheard bank to its publication slot for off-thread reclamation.
+    package mutating func withdrawIncomingComparison(into slot: inout EQProcessor?) {
+        precondition(canWithdrawIncomingComparison && slot == nil)
+        incomingComparisonSelection = nil
+        swap(&slot, &incomingProcessor)
+    }
+
     public var isProgrammeComparisonActive: Bool {
         comparesActiveProcessor || incomingComparisonSelection != nil
     }

@@ -510,6 +510,51 @@ struct MultiChannelOutputMappingTests {
         #expect(settled == [referenceAndAlert, referenceAndAlert])
     }
 
+    @Test(arguments: [0, 1, 2_560, 16_383, 16_384])
+    func closingAnUnheardImpulseAuditionKeepsProgrammeAndAlertsOnTheSavedProfile(framesBeforeClose: Int) throws {
+        let rate = 48_000.0
+        let saved = try EQRenderConfiguration.prepare(profile: .flatParametric, sampleRate: rate, channelCount: 2)
+        let draft = EQProfile(
+            name: "Boosted IR", mode: .convolution, preampDB: 6.020_599_913, filters: [],
+            convolution: .impulseResponse(.init(sampleRate: rate, samples: [2])))
+        let prepared = try EQRenderConfiguration.prepare(profile: draft, sampleRate: rate, channelCount: 2)
+        let runtime = SystemTapAudioEngine.AudioRuntime(
+            renderConfiguration: saved, inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
+            expectedCallbackFrames: 128, maxCallbackFrames: 480)
+        runtime.setOutputMuted(false)
+
+        func render(_ total: Int) -> [Float] {
+            var samples: [Float] = []
+            let chunks = [17, 255, 1, 257, 480]
+            var block = 0
+            var remaining = total
+            while remaining > 0 {
+                let frames = min(chunks[block % chunks.count], remaining)
+                _ = withMappedBuffers(channelLayout: [2, 2], frames: frames, prefill: 0.125) { input in
+                    let output = withMappedBuffers(channelLayout: [2], frames: frames) { buffers in
+                        runtime.render(
+                            inputData: UnsafePointer(input.unsafeMutablePointer), inputTime: AudioTimeStamp(),
+                            outputData: buffers.unsafeMutablePointer, outputTime: AudioTimeStamp())
+                    }
+                    samples += output[0]
+                }
+                remaining -= frames
+                block += 1
+            }
+            return samples
+        }
+        try #require(render(1_024).last == 0.25)
+        let unheard = runtime.publishPendingDSPConfig(prepared, startsComparison: true)
+        #expect(render(framesBeforeClose).allSatisfy { $0 == 0.25 })
+        #expect(!runtime.dspTransitionProgress().hasCompleted(unheard))
+        let restore = runtime.publishPendingDSPConfig(saved)
+        #expect(render(1_440).allSatisfy { $0 == 0.25 })
+        #expect(runtime.dspTransitionProgress().hasCompleted(restore))
+        #expect(!runtime.snapshotProgrammeComparison().isActive)
+        runtime.drainDSPConfigBoxes()
+        #expect(render(16).allSatisfy { $0 == 0.25 })
+    }
+
     // MARK: - Helpers
 
     /// Builds an AudioBufferList with one garbage-prefilled buffer per channelLayout entry,

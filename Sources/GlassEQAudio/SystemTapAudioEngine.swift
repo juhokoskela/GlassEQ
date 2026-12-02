@@ -1359,10 +1359,10 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         }
 
         private func beginPendingDSPTransitionIfPossible() {
-            guard activeDSPConfigPointer == 0,
-                !dspTransition.isTransitioning
-            else {
-                return
+            if dspTransition.isTransitioning {
+                guard dspTransition.canWithdrawIncomingComparison,
+                    pendingDSPConfigPointer.load(ordering: .relaxed) != 0
+                else { return }
             }
             let rawPointer = pendingDSPConfigPointer.exchange(
                 0,
@@ -1377,6 +1377,13 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             guard pointer.pointee.processor != nil else {
                 pushRetiredDSPConfigBox(rawPointer)
                 return
+            }
+            // The exchange above claimed the replacement. Its publisher can no longer reclaim
+            // it, and the callback is the sole owner of the previous bank and its slot.
+            if let superseded = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: activeDSPConfigPointer) {
+                dspTransition.withdrawIncomingComparison(into: &superseded.pointee.processor)
+                pushRetiredDSPConfigBox(activeDSPConfigPointer)
+                activeDSPConfigPointer = 0
             }
             let didBegin: Bool
             if pointer.pointee.startsComparison {
