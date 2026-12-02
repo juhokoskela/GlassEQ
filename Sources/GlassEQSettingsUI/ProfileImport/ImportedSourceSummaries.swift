@@ -15,8 +15,8 @@ struct ImportedImpulseResponseSummary: View {
             swapChannels: imported.channels.count == 2 ? swapChannels : nil
         ) {
             if imported.channels.count == 2 {
-                LabeledContent(localized("Left"), value: description(of: imported.channels[0]))
-                LabeledContent(localized("Right"), value: description(of: imported.channels[1]))
+                LabeledContent(localized("Left"), value: description(at: 0))
+                LabeledContent(localized("Right"), value: description(at: 1))
             } else {
                 LabeledContent(localized("Length"), value: localized("\(imported.channels[0].frameCount) taps"))
                 LabeledContent(localized("Channels"), value: localized("Mono"))
@@ -28,8 +28,12 @@ struct ImportedImpulseResponseSummary: View {
         }
     }
 
-    private func description(of channel: ImportedImpulseResponse.Channel) -> String {
-        localized("\(channel.filename) · \(channel.frameCount) taps")
+    private func description(at index: Int) -> String {
+        let channel = imported.channels[index]
+        if let sourceChannel = imported.stereoFileChannelNumber(at: index) {
+            return localized("File channel \(sourceChannel) · \(channel.frameCount) taps")
+        }
+        return localized("\(channel.filename) · \(channel.frameCount) taps")
     }
 }
 

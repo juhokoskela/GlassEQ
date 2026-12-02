@@ -154,13 +154,22 @@ final class ImpulseResponseWAVImporterTests {
             [-1, -0.5, -0.25],
         ])
 
-        let imported = try ImpulseResponseWAVImporter.load(from: url)
+        var imported = try ImpulseResponseWAVImporter.load(from: url)
 
         #expect(imported.channels.count == 2)
         #expect(imported.sourceFileCount == 1)
         #expect(imported.profile.channelMode == .stereo)
+        #expect(imported.stereoFileChannelNumber(at: 0) == 1)
+        #expect(imported.stereoFileChannelNumber(at: 1) == 2)
         #expect(try requireImpulse(imported.profile.leftConvolution).samples == [1, 0.5, 0.25])
         #expect(try requireImpulse(imported.profile.rightConvolution).samples == [-1, -0.5, -0.25])
+
+        imported.swapStereoChannels()
+
+        #expect(imported.stereoFileChannelNumber(at: 0) == 2)
+        #expect(imported.stereoFileChannelNumber(at: 1) == 1)
+        #expect(try requireImpulse(imported.profile.leftConvolution).samples == [-1, -0.5, -0.25])
+        #expect(try requireImpulse(imported.profile.rightConvolution).samples == [1, 0.5, 0.25])
     }
 
     @Test
@@ -175,6 +184,7 @@ final class ImpulseResponseWAVImporterTests {
 
         #expect(imported.sourceFileCount == 2)
         #expect(imported.channels.count == 2)
+        #expect(imported.stereoFileChannelNumber(at: 0) == nil)
         let leftChannel = imported.channels[0]
         let rightChannel = imported.channels[1]
         #expect(leftChannel.filename == leftURL.lastPathComponent)

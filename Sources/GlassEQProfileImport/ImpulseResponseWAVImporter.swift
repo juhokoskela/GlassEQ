@@ -44,6 +44,7 @@ package struct ImportedImpulseResponse: Equatable, Sendable {
     package var profile: EQProfile
     package private(set) var channels: [Channel]
     package var sourceFileCount: Int
+    private var stereoChannelsSwapped = false
 
     package init?(profile: EQProfile, channels: [Channel], sourceFileCount: Int) {
         guard (1...2).contains(channels.count) else { return nil }
@@ -56,10 +57,16 @@ package struct ImportedImpulseResponse: Equatable, Sendable {
         channels[0].sampleRate
     }
 
+    package func stereoFileChannelNumber(at index: Int) -> Int? {
+        guard sourceFileCount == 1, channels.count == 2 else { return nil }
+        return stereoChannelsSwapped ? 2 - index : index + 1
+    }
+
     package mutating func swapStereoChannels() {
         guard channels.count == 2 else { return }
         profile.swapStereoChannels()
         channels.swapAt(0, 1)
+        stereoChannelsSwapped.toggle()
     }
 }
 
