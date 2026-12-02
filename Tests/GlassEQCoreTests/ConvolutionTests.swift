@@ -258,6 +258,38 @@ struct ConvolutionTests {
         }
     }
 
+    @Test(arguments: [
+        (0, 1, 0), (1, 1, 0), (511, 511, 0), (512, 512, 0),
+        (513, 512, 1), (768, 512, 1), (769, 512, 2), (3_000, 512, 10), (16_384, 512, 62),
+    ])
+    func preparedKernelOmitsOnlyTrailingZeros(taps: Int, directCount: Int, tailPartitions: Int) throws {
+        var impulse = [Float](repeating: 0, count: PreparedConvolutionKernel.tapCount)
+        if taps > 0 { impulse[taps - 1] = .leastNormalMagnitude }
+        let kernel = try PreparedConvolutionKernel(impulseResponse: impulse)
+        #expect(kernel.directCoefficientsReversed.count == directCount)
+        #expect(kernel.tailPartitionCount == tailPartitions)
+        #expect(kernel.tailSpectrumReal.count == tailPartitions * PreparedConvolutionKernel.packedBinCount)
+        #expect(kernel.tailSpectrumImaginary.count == kernel.tailSpectrumReal.count)
+    }
+
+    @Test
+    func directOnlyKernelRepairsInvalidInputWithoutSchedulingTailWork() throws {
+        let kernel = try PreparedConvolutionKernel(impulseResponse: [0, 0.5])
+        var convolver = RealtimeHybridConvolver(kernel: kernel)
+        var samples = [Float](repeating: 0, count: 1_025)
+        samples[510] = .nan
+        samples[511] = 0.5
+        let diagnostics = samples.withUnsafeMutableBufferPointer {
+            convolver.processInterleavedChannel(
+                $0, frameCount: $0.count, channel: 0, channelCount: 1, preampLinearGain: 1)
+        }
+        #expect(diagnostics.nonFiniteSamples == 1)
+        #expect(diagnostics.workTiming.tailCompletionObservations == 0)
+        #expect(diagnostics.workTiming.tailScheduledWorkHostTicks == 0)
+        #expect(samples[512] == 0.25)
+        #expect(samples.enumerated().allSatisfy { $0 == 512 || $1 == 0 })
+    }
+
     @Test
     func importedImpulseResponseRejectsMismatchedRenderRate() {
         let profile = impulseProfile("48 kHz IR", sampleRate: 48_000, samples: [1])

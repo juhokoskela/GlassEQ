@@ -1058,8 +1058,10 @@ struct EQCoreTests {
     @Test
     func convolutionTransitionWarmsEntireImpulseHistoryBeforeBlending() throws {
         let active = EQProfile.flatParametric
-        var incoming = EQProfile.flatConvolution
-        incoming.preampDB = 6.020_599_913
+        var impulse = [Float](repeating: 0, count: PreparedConvolutionKernel.tapCount)
+        impulse[0] = 1
+        impulse[impulse.count - 1] = 1
+        let incoming = impulseProfile("Full-length IR", sampleRate: 48_000, samples: impulse)
         let incomingConfiguration = try EQRenderConfiguration.prepare(
             profile: incoming,
             sampleRate: 48_000,
