@@ -2875,6 +2875,130 @@ struct GlassEQAppModelLifecycleTests {
     }
 
     @Test
+    func returningToTheStartingOutputUpdatesOpenSettings() async throws {
+        let output = makeOutput()
+        var transientOutput = output
+        transientOutput.id += 1
+        let engine = FakeAudioEngine()
+        let start = FakeAudioEngine.Operation.start(outputUID: output.uid)
+        let lookup = FakeDefaultOutputLookup(.success(output))
+        let observers = FakeDefaultOutputObserverFactory()
+        let settlement = OutputSettlementGate()
+        let model = makeModel(
+            engine: engine, lookup: lookup, observers: observers,
+            outputSleep: { await settlement.sleep(for: $0) })
+        defer {
+            engine.unblock(start)
+            settlement.release()
+            model.stop()
+        }
+        engine.block(start)
+        model.inProcessSettingsDidAppear()
+        let settings = try #require(model.fallbackEditor)
+        model.start()
+        let observer = try #require(observers.observers.first)
+        observer.emit(.success(output), reason: .initial)
+        try #require(await waitUntil { engine.startCalls.count == 1 })
+        try #require(settings.snapshot.currentOutputUID == output.uid)
+
+        settlement.hold()
+        lookup.result = .success(transientOutput)
+        observer.emit(lookup.result, reason: .defaultOutputDevice)
+        try #require(await waitUntil { settlement.waitCount == 1 && settings.snapshot.currentOutputUID.isEmpty })
+        lookup.result = .success(output)
+        observer.emit(lookup.result, reason: .defaultOutputDevice)
+        try #require(await waitUntil { model.settingsSnapshot().currentOutputUID == output.uid })
+        #expect(settings.snapshot.currentOutputUID == output.uid)
+        #expect(!model.isRunning)
+    }
+
+    @Test
+    func enablingDuringWakeRestoresTheCurrentOutputInOpenSettings() async throws {
+        let output = makeOutput()
+        let (model, engine, _, observers) = makeRouteModel(output: output, wakeDelay: .zero)
+        let start = FakeAudioEngine.Operation.start(outputUID: output.uid)
+        defer {
+            engine.unblock(start)
+            model.stop()
+        }
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        model.inProcessSettingsDidAppear()
+        let settings = try #require(model.fallbackEditor)
+        model.handleWillSleep()
+        try #require(settings.snapshot.currentOutputUID.isEmpty)
+        model.handleDidWake()
+        try #require(await waitUntil { observers.observers.count == 2 })
+        let observer = observers.observers[1]
+        _ = try await model.performSettingsCommand(.setEqualizerEnabled(false))
+        try #require(await waitUntil { !engine.holdsProcessingMute })
+        engine.block(start)
+        model.menuProcessingEnabled = true
+        let revision = settings.profileSnapshotRevision
+        try #require(await waitUntil { engine.startCalls.count == 2 && settings.profileSnapshotRevision > revision })
+        try #require(settings.snapshot.currentOutputUID.isEmpty)
+        observer.emit(.success(output), reason: .defaultOutputDevice)
+        try #require(await waitUntil { model.settingsSnapshot().currentOutputUID == output.uid })
+        #expect(settings.snapshot.currentOutputUID == output.uid)
+        #expect(!model.isRunning)
+    }
+
+    @Test(arguments: [false, true])
+    func unavailableOutputIsShownAsLastKnownUntilAnotherDeviceIsObserved(bypass: Bool) async throws {
+        let speakers = makeOutput(uid: "speakers", name: "USB Speakers")
+        let headset = makeOutput(uid: "headset", name: "Headphones", id: 401)
+        let userProfile = makeProfile(name: "Room EQ")
+        let otherProfile = makeProfile(name: "Headphones EQ")
+        let store = makeMappedStore(fallback: otherProfile, assigning: userProfile, to: speakers)
+        let engine = FakeAudioEngine()
+        let lookup = FakeDefaultOutputLookup(.success(speakers))
+        let observers = FakeDefaultOutputObserverFactory()
+        let settlement = OutputSettlementGate()
+        defer { settlement.release() }
+        let model = makeModel(
+            store: store, engine: engine, lookup: lookup, observers: observers,
+            outputSleep: { await settlement.sleep(for: $0) })
+        let observer = await startOnOutput(speakers, model: model, engine: engine, observers: observers)
+        model.inProcessSettingsDidAppear()
+        let settings = try #require(model.fallbackEditor)
+        if bypass {
+            _ = try await model.performSettingsCommand(.setEqualizerEnabled(false))
+            try #require(await waitUntil { !engine.holdsProcessingMute })
+        }
+        try #require(settings.snapshot.currentOutputUID == speakers.uid)
+
+        settlement.hold()
+        lookup.result = .failure(AudioDeviceAvailabilityError.noDefaultOutput)
+        observer.emit(lookup.result, reason: .deviceAlive)
+        try #require(await waitUntil { settlement.waitCount == 1 })
+        #expect(settings.snapshot.currentOutputUID.isEmpty)
+        settlement.release()
+        try #require(await waitUntil { settings.snapshot.statusMessage.contains("Default output unavailable") })
+        #expect(settings.snapshot.currentOutputName == speakers.name)
+        #expect(settings.snapshot.currentOutputUID.isEmpty)
+        #expect(settings.snapshot.currentOutputMappedProfileID == nil)
+        let support = model.supportSnapshot()
+        #expect(support.currentOutputUID == speakers.uid)
+        #expect(support.currentOutputMappedProfileID == userProfile.id)
+        await #expect(throws: SettingsCommandFailure.self) {
+            _ = try await model.performSettingsCommand(
+                .setOutputAssignment(outputUID: speakers.uid, profileID: otherProfile.id))
+        }
+        #expect(model.profileStore == store)
+
+        lookup.result = .success(headset)
+        observer.emit(lookup.result, reason: .defaultOutputDevice)
+        try #require(await waitUntil { settings.snapshot.currentOutputUID == headset.uid })
+        #expect(settings.snapshot.activeProfileID == otherProfile.id)
+        if bypass {
+            #expect(engine.startCalls.count == 1)
+        } else {
+            try #require(await waitUntil { settings.snapshot.aggregateBuffer.isAvailable })
+            #expect(engine.startCalls.last?.profile == otherProfile)
+        }
+        model.stop()
+    }
+
+    @Test
     func outputAssignmentUsesSavedProfilesAndCanReturnToFallback() async throws {
         let first = makeProfile(name: "First")
         let second = makeProfile(name: "Second")

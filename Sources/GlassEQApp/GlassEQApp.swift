@@ -437,6 +437,7 @@ final class GlassEQAppModel {
     @ObservationIgnored private var saveGeneration = 0
     @ObservationIgnored private var pendingPreparedSave: ProfilePersistence.PreparedSave?
     private var lifecycleObserverTokens: [NSObjectProtocol] = []
+    private var observedDefaultOutput: AudioOutputDevice?
     private var lastHandledDefaultOutput: AudioOutputDevice?
     private var wakeReconnectAttempts = 0
     private var observerCallbackGeneration = 0
@@ -460,7 +461,6 @@ final class GlassEQAppModel {
     private var diagnosticsRuntimeStart: ObservationStart?
     private var diagnosticsHasStartedRuntime = false
     private var diagnosticsRecovery = SettingsAudioRecoveryDTO()
-    private var diagnosticsObservedDeviceSampleRate = 0.0
     private var diagnosticsTransportType: UInt32?
     private var diagnosticsLatencyMetadata: AudioEngineLatencyMetadata?
     private let storeURL: URL
@@ -834,6 +834,14 @@ final class GlassEQAppModel {
         return statusMessage
     }
 
+    fileprivate var confirmedDefaultOutput: AudioOutputDevice? {
+        guard !processingWasStopped, let observedDefaultOutput,
+            observedDefaultOutput.uid == currentOutputUID,
+            lastHandledDefaultOutput?.matchesRenderRoute(observedDefaultOutput) == true
+        else { return nil }
+        return observedDefaultOutput
+    }
+
     var currentOutputMappedProfileID: UUID? {
         profileStore.outputMappings.first(where: { $0.outputDeviceUID == currentOutputUID })?.profileID
     }
@@ -848,11 +856,13 @@ final class GlassEQAppModel {
         if isRunning { engineMetrics = engine.snapshotMetrics() }
         var snapshot = settingsSnapshot()
         snapshot.currentOutputUID = currentOutputUID
+        snapshot.currentOutputMappedProfileID = currentOutputMappedProfileID
         return snapshot
     }
 
     func settingsSnapshot() -> SettingsSnapshot {
-        SettingsSnapshot(
+        let output = confirmedDefaultOutput
+        return SettingsSnapshot(
             profiles: profileStore.profiles,
             draftProfile: draftProfile,
             runtime: SettingsRuntimeStateDTO(
@@ -861,12 +871,12 @@ final class GlassEQAppModel {
                 activeProfileMatchesLibrary: profileStore.profiles.contains(activeProfile),
                 activeProfileName: activeProfile.name,
                 currentOutputName: currentOutputName,
-                currentOutputUID: processingWasStopped ? "" : currentOutputUID,
+                currentOutputUID: output?.uid ?? "",
                 currentOutputSampleRate: currentOutputSampleRate,
                 currentProcessingSampleRate: processingSampleRateForSettings(),
                 currentOutputChannelCount: currentOutputChannelCount,
                 currentOutputBufferFrameSize: currentOutputBufferFrameSize,
-                currentOutputMappedProfileID: currentOutputMappedProfileID,
+                currentOutputMappedProfileID: output == nil ? nil : currentOutputMappedProfileID,
                 aggregateBuffer: aggregateBufferSnapshot(),
                 fallbackProfileID: profileStore.fallbackProfileID,
                 statusMessage: statusMessage,
@@ -947,7 +957,7 @@ final class GlassEQAppModel {
             route: SettingsAudioRouteDTO(
                 transport: Self.transportDescription(diagnosticsTransportType),
                 isBluetoothTransport: currentOutputIsBluetooth,
-                observedDeviceSampleRate: diagnosticsObservedDeviceSampleRate,
+                observedDeviceSampleRate: observedDefaultOutput?.nominalSampleRate ?? 0,
                 activeDeviceSampleRate: currentOutputSampleRate,
                 processingSampleRate: processingSampleRate,
                 nativeOutputStreamIndex: activeAggregateRoute?.nativeOutputStreamIndex,
@@ -1591,10 +1601,9 @@ final class GlassEQAppModel {
         guard generation == assignmentGeneration else {
             throw SettingsCommandFailure(message: localized("A newer profile change replaced this assignment."))
         }
-        guard !processingWasStopped, lifecycleState.acceptsAudioWork,
-            !outputUID.isEmpty, outputUID == currentOutputUID, let output, output.uid == outputUID,
-            let lastHandledDefaultOutput,
-            output.matchesRenderRoute(lastHandledDefaultOutput)
+        guard lifecycleState.acceptsAudioWork, !outputUID.isEmpty,
+            let confirmedDefaultOutput, outputUID == confirmedDefaultOutput.uid,
+            let output, output.matchesRenderRoute(confirmedDefaultOutput)
         else {
             throw SettingsCommandFailure(
                 message: localized("The output changed. Choose a profile for the current output."))
@@ -2061,18 +2070,20 @@ final class GlassEQAppModel {
         else {
             return
         }
+        let previousConfirmedUID = confirmedDefaultOutput?.uid
+        observedDefaultOutput = try? result.get()
         if isGloballyBypassed, lifecycleState == .waking, case .failure = result {
             // A fresh device lookup cannot confirm that the observer attached its device listeners.
             handleDefaultOutputChange(result)
             return
         }
         if processingIntent.awaitsRetry {
-            if case .success(let output) = result {
-                followDefaultOutput(output)
-                notifyModelDidChange()
-            }
+            if case .success(let output) = result { followDefaultOutput(output) }
+            notifyModelDidChange()
             return
         }
+        var shouldNotify = previousConfirmedUID != confirmedDefaultOutput?.uid
+        defer { if shouldNotify { notifyModelDidChange() } }
         if !reason.requiresFreshAudioGraph,
             case .success(let output) = result,
             let lastHandledDefaultOutput,
@@ -2094,7 +2105,7 @@ final class GlassEQAppModel {
                     statusMessage = processingStatus(outputName: output.name)
                     onboardingAudioCaptureState = .running(outputName: output.name)
                     startAggregateStabilityMonitoring()
-                    notifyModelDidChange()
+                    shouldNotify = true
                 }
                 return
             }
@@ -2119,7 +2130,7 @@ final class GlassEQAppModel {
         )
         if transition != .none {
             statusMessage = outputChangeStatusMessage(for: result)
-            notifyModelDidChange()
+            shouldNotify = true
         }
         let sleep = timing.outputChangeSleep
         outputChangeTask = Task { @MainActor [weak self] in
@@ -2209,7 +2220,7 @@ final class GlassEQAppModel {
             draftProfile = activeProfile
         }
         lastHandledDefaultOutput = output
-        diagnosticsObservedDeviceSampleRate = output.nominalSampleRate
+        observedDefaultOutput = output
         refreshCurrentOutputMetadata(from: output)
     }
 
@@ -2237,7 +2248,7 @@ final class GlassEQAppModel {
                 scheduleEngineStart(output: output, rollback: rollback)
             }
         case .failure(let error):
-            diagnosticsObservedDeviceSampleRate = 0
+            observedDefaultOutput = nil
             diagnosticsTransportType = nil
             diagnosticsLatencyMetadata = nil
             lastHandledDefaultOutput = nil
@@ -3568,6 +3579,7 @@ final class GlassEQAppModel {
     }
 
     private func stopObserver() {
+        observedDefaultOutput = nil
         observerCallbackGeneration += 1
         let observerToStop = observer
         observer = nil
@@ -3872,8 +3884,11 @@ private struct MenuBarView: View {
 
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                 GridRow {
-                    Text(model.processingWasStopped ? localized("Last Output") : localized("Output"))
-                        .foregroundStyle(.secondary)
+                    Text(
+                        model.currentOutputUID.isEmpty || model.confirmedDefaultOutput != nil
+                            ? localized("Output") : localized("Last Output")
+                    )
+                    .foregroundStyle(.secondary)
                     Text(model.currentOutputName)
                         .lineLimit(2)
                 }
