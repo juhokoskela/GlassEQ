@@ -412,6 +412,20 @@ struct ProfileImporterTests {
     }
 
     @Test
+    func exportsShelfCentersWithUnambiguousEqualizerAPOFrequencies() throws {
+        let filters = [
+            EQFilter(kind: .lowShelf, frequency: 123.456, gainDB: 12),
+            EQFilter(kind: .highShelf, frequency: 1_234.56, gainDB: -6),
+        ]
+        let profile = EQProfile(name: "Shelves", mode: .parametric, filters: filters)
+        let text = try EQProfileTextExporter.exportEqualizerAPO(profile)
+
+        #expect(text.contains("ON LSC Fc 123.4560 Hz"))
+        #expect(text.contains("ON HSC Fc 1234.56 Hz"))
+        #expect(try EQProfileTextImporter.importAutoEQ(text).filters.map(\.frequency) == filters.map(\.frequency))
+    }
+
+    @Test
     func importsPreampsThatCancelOut() throws {
         let profile = try EQProfileTextImporter.importAutoEQ("Preamp: -5 dB\nPreamp: 5 dB")
         #expect(profile.channelMode == .linked)

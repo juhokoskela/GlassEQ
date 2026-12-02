@@ -587,16 +587,25 @@ public enum EQProfileTextExporter {
         filters.enumerated().map { index, filter in
             let state = filter.isEnabled ? "ON" : "OFF"
             let kind = equalizerAPOKind(filter.kind)
-            return "Filter \(index + 1): \(state) \(kind) Fc \(filter.frequency) Hz"
+            return "Filter \(index + 1): \(state) \(kind) Fc \(filterFrequency(filter.frequency)) Hz"
                 + " Gain \(filter.gainDB) dB Q \(filter.q)"
         }
+    }
+
+    private static func filterFrequency(_ frequency: Double) -> String {
+        let text = String(frequency)
+        // Equalizer APO reads three decimal places in Fc as a thousands separator.
+        if text.suffix(4).first == ".", !text.contains("e") {
+            return text + "0"
+        }
+        return text
     }
 
     private static func equalizerAPOKind(_ kind: FilterKind) -> String {
         switch kind {
         case .peak: "PK"
-        case .lowShelf: "LS"
-        case .highShelf: "HS"
+        case .lowShelf: "LSC"
+        case .highShelf: "HSC"
         case .highPass: "HP"
         case .lowPass: "LP"
         }
