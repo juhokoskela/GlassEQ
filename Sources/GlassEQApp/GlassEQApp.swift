@@ -2279,6 +2279,9 @@ final class GlassEQAppModel {
         }
 
         guard !processingIntent.awaitsRetry, licenseStopTask == nil else { return }
+        if programmeComparison.isActive {
+            clearProgrammeComparisonSession(restoringEqualizedRendererIfRunning: true)
+        }
         processingIntent = .requested
         engineStartGeneration += 1
         let generation = engineStartGeneration
@@ -2910,8 +2913,8 @@ final class GlassEQAppModel {
         pendingAggregateBufferIncrease = PendingAggregateBufferIncrease(
             route: route, outputName: output.name, previousFrameSize: previousFrameSize,
             newFrameSize: nextFrameSize, kind: kind)
-        notifyModelDidChange()
         scheduleEngineStart(output: output, aggregateBufferFrameSize: nextFrameSize)
+        notifyModelDidChange()
         return true
     }
 
@@ -2943,8 +2946,8 @@ final class GlassEQAppModel {
             statusMessage = localized(
                 "Timing interruption detected; switching \(output.name) to \(nextFrameSize)-frame buffers..."
             )
-            notifyModelDidChange()
             scheduleEngineStart(output: output, aggregateBufferFrameSize: nextFrameSize)
+            notifyModelDidChange()
             return true
         } catch {
             statusMessage = localized(
@@ -2971,8 +2974,8 @@ final class GlassEQAppModel {
             statusMessage = localized(
                 "Revalidating \(output.name) with \(nextFrameSize)-frame buffers..."
             )
-            notifyModelDidChange()
             scheduleEngineStart(output: output, aggregateBufferFrameSize: nextFrameSize)
+            notifyModelDidChange()
             return true
         } catch {
             statusMessage = localized(
@@ -3361,8 +3364,8 @@ final class GlassEQAppModel {
             statusMessage = localized(
                 "Rebuilding \(output.name) with \(restoredFixedFrameSize)-frame buffers..."
             )
-            notifyModelDidChange()
             scheduleEngineStart(output: output, aggregateBufferFrameSize: restoredFixedFrameSize)
+            notifyModelDidChange()
             return
         }
         restartEngineWithActiveProfile()
@@ -3400,8 +3403,8 @@ final class GlassEQAppModel {
             retryAutomatic
             ? localized("Retrying \(frameSize)-frame buffers on \(output.name)...")
             : localized("Rebuilding \(output.name) with \(frameSize)-frame buffers...")
-        notifyModelDidChange()
         scheduleEngineStart(output: output, aggregateBufferFrameSize: frameSize)
+        notifyModelDidChange()
     }
 
     func openPrivacySettings() throws {
@@ -3528,8 +3531,8 @@ final class GlassEQAppModel {
             statusMessage = localized(
                 "Audio rendering stalled; rebuilding \(output.name)..."
             )
-            notifyModelDidChange()
             scheduleEngineWork(.recoverRenderStall(output: output, frameSize: frameSize))
+            notifyModelDidChange()
         case .stop:
             suspendUntilRetry(
                 localized(

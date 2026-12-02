@@ -798,30 +798,44 @@ struct GlassEQAppModelLifecycleTests {
         #expect(model.settingsSnapshot().currentOutputBufferFrameSize == appliedFrameSize)
     }
 
-    @Test
-    func aggregateBufferControlsAreUnavailableDuringARebuild() async throws {
+    @Test(arguments: [false, true])
+    func changingTheBufferPublishesRebuildState(comparing: Bool) async throws {
         let output = makeOutput(uid: "rebuilding-aggregate", name: "Rebuilding Aggregate")
-        let engine = FakeAudioEngine()
+        let (model, engine, _, observers) = makeRouteModel(output: output)
         engine.reflectPreferredAggregateBufferFrameSize = true
-        let observers = FakeDefaultOutputObserverFactory()
-        let model = makeModel(engine: engine, observers: observers, outputDelay: .zero)
-
         await startOnOutput(output, model: model, engine: engine, observers: observers)
-        #expect(model.settingsSnapshot().aggregateBuffer.isAvailable)
+        model.inProcessSettingsDidAppear()
+        let settings = try #require(model.fallbackEditor)
+        try #require(settings.snapshot.aggregateBuffer.isAvailable)
+        let saved = model.activeProfile
+        var draft = saved
+        draft.preampDB = -6
+        if comparing {
+            _ = try await model.performSettingsCommand(.startProgrammeComparison(draft))
+            _ = try await model.performSettingsCommand(.selectProgrammeComparison(.reference))
+            try #require(settings.snapshot.programmeComparison.isActive)
+        }
 
-        engine.startDelaySeconds = 0.1
-        try model.setAggregateBufferMode(.frames32)
-
-        #expect(!model.settingsSnapshot().aggregateBuffer.isAvailable)
+        engine.block(.start(outputUID: output.uid))
+        defer { engine.unblock(.start(outputUID: output.uid)) }
+        _ = try await model.performSettingsCommand(.setAggregateBufferMode(.frames32))
+        #expect(!settings.snapshot.aggregateBuffer.isAvailable)
+        #expect(!settings.snapshot.programmeComparison.isActive)
         #expect(throws: SettingsCommandFailure.self) {
             try model.setAggregateBufferMode(.frames64)
         }
+        engine.unblock(.start(outputUID: output.uid))
+        try #require(
+            await waitUntil {
+                settings.snapshot.aggregateBuffer.isAvailable && model.currentOutputBufferFrameSize == 32
+            })
+        #expect(engine.startCalls.last?.profile == saved)
 
-        await waitUntil {
-            engine.startCalls.count == 2
-                && model.settingsSnapshot().aggregateBuffer.isAvailable
-        }
-        #expect(model.settingsSnapshot().aggregateBuffer.isAvailable)
+        let auditions = engine.programmeComparisonCalls.count
+        _ = try await model.performSettingsCommand(.startProgrammeComparison(draft))
+        #expect(settings.snapshot.programmeComparison.isActive)
+        #expect(engine.programmeComparisonCalls.count == auditions + 1)
+        model.stop()
     }
 
     @Test
