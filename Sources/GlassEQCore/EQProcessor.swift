@@ -471,30 +471,56 @@ public struct EQProcessor: ~Copyable, Sendable {
         states: UnsafeMutableBufferPointer<BiquadState>,
         protectOutput: Bool
     ) -> UInt64 {
+        // Reuse each section's coefficients and state across four consecutive frames in sample order.
+        @inline(__always) func renderBlock(at start: Int, frames: Int) -> UInt64 {
+            var values = InlineArray<4, Float>(repeating: 0)
+            var nonFinite = InlineArray<4, Bool>(repeating: false)
+            for frame in 0..<frames {
+                let value = samples[start + frame * stride] * channel.gain
+                if !protectOutput, !value.isFinite {
+                    nonFinite[frame] = true
+                } else {
+                    values[frame] = value
+                }
+            }
+            for filter in channel.filterIndices {
+                let sectionCoefficients = coefficients[filter]
+                var state = states[filter]
+                for frame in 0..<frames {
+                    if protectOutput {
+                        values[frame] = state.process(values[frame], coefficients: sectionCoefficients)
+                    } else {
+                        let result = state.processWithDiagnostics(values[frame], coefficients: sectionCoefficients)
+                        values[frame] = result.sample
+                        nonFinite[frame] = nonFinite[frame] || result.encounteredNonFinite
+                    }
+                }
+                states[filter] = state
+            }
+            var count: UInt64 = 0
+            for frame in 0..<frames {
+                if protectOutput {
+                    let result = saturate(values[frame])
+                    values[frame] = result.sample
+                    if result.saturated { count += 1 }
+                } else if nonFinite[frame] {
+                    count += 1
+                }
+                samples[start + frame * stride] = values[frame]
+            }
+            return count
+        }
+
         var count: UInt64 = 0
         var index = offset
-        for _ in 0..<frameCount {
-            var value = samples[index] * channel.gain
-            if protectOutput {
-                for filter in channel.filterIndices {
-                    value = states[filter].process(value, coefficients: coefficients[filter])
-                }
-                let protected = Self.saturate(value)
-                value = protected.sample
-                if protected.saturated { count += 1 }
-            } else {
-                var nonFinite = !value.isFinite
-                if nonFinite { value = 0 }
-                for filter in channel.filterIndices {
-                    let result = states[filter].processWithDiagnostics(
-                        value, coefficients: coefficients[filter])
-                    value = result.sample
-                    nonFinite = nonFinite || result.encounteredNonFinite
-                }
-                if nonFinite { count += 1 }
-            }
-            samples[index] = value
-            index += stride
+        var remaining = frameCount
+        while remaining >= 4 {
+            count += renderBlock(at: index, frames: 4)
+            index += 4 * stride
+            remaining -= 4
+        }
+        if remaining > 0 {
+            count += renderBlock(at: index, frames: remaining)
         }
         return count
     }

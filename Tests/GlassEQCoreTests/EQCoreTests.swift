@@ -757,6 +757,51 @@ struct EQCoreTests {
         #expect(samples.allSatisfy { abs($0) <= 1 })
     }
 
+    @Test(arguments: [false, true])
+    func biquadChunksMatchSingleFramesDuringPlaybackAndEdits(editing: Bool) {
+        let profile = EQProfile(
+            name: "Stereo", mode: .parametric, channelMode: .stereo, filters: [],
+            leftFilters: [.init(kind: .peak, frequency: 800, gainDB: 4), .init(kind: .lowPass, frequency: 5_000)],
+            rightFilters: [.init(kind: .highPass, frequency: 300)])
+        let prepared = EQRenderConfiguration(profile: profile, sampleRate: 48_000, channelCount: 3)
+        var input = (0..<21).map { Float($0 - 8) / 4 }
+        input[5] = .infinity
+        input[12] = .nan
+        input += [0, 0, 0, 0, 0, 0, -7]
+
+        func render(_ chunks: [Int]) -> (samples: [Float], saturated: UInt64) {
+            var renderer = RealtimeEQTransition(
+                activeProcessor: EQProcessor(renderConfiguration: prepared), maximumFrameCount: 7,
+                channelCount: 3, sampleRate: 48_000)
+            if editing {
+                var incoming: EQProcessor? = EQProcessor(renderConfiguration: prepared)
+                let accepted = renderer.beginTransition(to: &incoming)
+                #expect(accepted)
+            }
+            var samples = input
+            var saturated: UInt64 = 0
+            samples.withUnsafeMutableBufferPointer { buffer in
+                var offset = 0
+                for frames in chunks {
+                    let remaining = UnsafeMutableBufferPointer(rebasing: buffer[offset...])
+                    saturated +=
+                        renderer.processInterleavedWithDiagnostics(
+                            remaining, frameCount: frames, channelCount: 3
+                        ).saturatedSamples
+                    offset += frames * 3
+                }
+            }
+            return (samples, saturated)
+        }
+
+        let batched = render([7, 2])
+        let single = render(Array(repeating: 1, count: 9))
+        #expect(batched.samples.map(\.bitPattern) == single.samples.map(\.bitPattern))
+        #expect(batched.saturated == single.saturated && batched.saturated > 0)
+        #expect(batched.samples[21..<27].contains { $0 != 0 })
+        #expect(batched.samples.last == -7)
+    }
+
     @Test
     func preparedRenderConfigurationMatchesConfigurationInitializer() {
         let profile = EQProfile(
