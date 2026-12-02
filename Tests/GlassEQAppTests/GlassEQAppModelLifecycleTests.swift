@@ -3623,28 +3623,43 @@ struct GlassEQAppModelLifecycleTests {
     }
 
     @Test
-    func onboardingAudioStateReportsObserverStartupFailure() async {
-        let observers = FakeDefaultOutputObserverFactory(
-            startError: TestAudioError.startFailed
-        )
-        let model = makeModel(observers: observers)
+    func retryRegistersTheOutputListenerBeforeStartingAudio() async throws {
+        let speakers = makeOutput(uid: "speakers", name: "Speakers")
+        let headphones = makeOutput(uid: "headphones", name: "Headphones", id: 401)
+        let engine = FakeAudioEngine()
+        let lookup = FakeDefaultOutputLookup(.success(speakers))
+        let observers = FakeDefaultOutputObserverFactory(startError: TestAudioError.startFailed)
+        let model = makeModel(engine: engine, lookup: lookup, observers: observers, outputDelay: .zero)
 
         #expect(model.onboardingAudioCaptureState == .idle)
         model.startAudioForOnboarding()
         #expect(model.onboardingAudioCaptureState == .pending)
 
-        await waitUntil {
-            if case .failed = model.onboardingAudioCaptureState {
-                return true
-            }
-            return false
-        }
-
+        try #require(await waitUntil { model.needsMenuRecovery })
         guard case .failed(let message) = model.onboardingAudioCaptureState else {
             Issue.record("Expected observer startup failure")
             return
         }
         #expect(message.contains("Default output observer failed"))
+        let observer = try #require(observers.observers.first)
+        _ = try await model.performSettingsCommand(.retryAudioEngine)
+        try #require(await waitUntil { observer.startCalls == [true, true] && model.needsMenuRecovery })
+        #expect(engine.startCalls.isEmpty)
+
+        observer.clearStartError()
+        model.startAudioForOnboarding()
+        try #require(await waitUntil { observer.startCalls == [true, true, true] })
+        #expect(engine.startCalls.isEmpty)
+        observer.emit(.success(speakers), reason: .initial)
+        try #require(await waitUntil { model.isRunning })
+        lookup.result = .success(headphones)
+        observer.emit(.success(headphones), reason: .defaultOutputDevice)
+        try #require(
+            await waitUntil { engine.startCalls.count == 2 && model.settingsSnapshot().aggregateBuffer.isAvailable })
+        #expect(model.currentOutputUID == headphones.uid)
+        #expect(observers.observers.count == 1)
+        #expect(engine.startCalls.map(\.output) == [speakers, headphones])
+        model.stop()
     }
 
     @Test
@@ -3712,25 +3727,30 @@ struct GlassEQAppModelLifecycleTests {
     }
 
     @Test
-    func onboardingAudioStateReportsBypassedProfile() async {
-        let profile = makeProfile(name: "Disabled")
+    func onboardingRetryFollowsTheOutputWhileTheEqualizerIsOff() async throws {
         let output = makeOutput()
-        let observers = FakeDefaultOutputObserverFactory()
+        let engine = FakeAudioEngine()
+        let lookup = FakeDefaultOutputLookup(.success(output))
+        let observers = FakeDefaultOutputObserverFactory(startError: TestAudioError.startFailed)
         let model = makeModel(
-            store: ProfileStore(profiles: [profile], fallbackProfileID: profile.id),
-            initiallyBypassed: true,
-            lookup: FakeDefaultOutputLookup(.success(output)),
-            observers: observers,
-            outputDelay: .zero
-        )
+            initiallyBypassed: true, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero)
 
         model.startAudioForOnboarding()
-        observers.observers[0].emit(.success(output))
-        await waitUntil {
-            model.onboardingAudioCaptureState == .bypassed
-        }
-
-        #expect(model.onboardingAudioCaptureState == .bypassed)
+        try #require(await waitUntil { model.onboardingAudioCaptureState.isFailure })
+        let observer = try #require(observers.observers.first)
+        observer.clearStartError()
+        model.startAudioForOnboarding()
+        #expect(model.onboardingAudioCaptureState == .pending)
+        try #require(await waitUntil { observer.startCalls == [true, true] })
+        observer.emit(.success(output), reason: .initial)
+        try #require(await waitUntil { model.onboardingAudioCaptureState == .bypassed })
+        let headphones = makeOutput(uid: "headphones", name: "Headphones", id: 401)
+        lookup.result = .success(headphones)
+        observer.emit(.success(headphones), reason: .defaultOutputDevice)
+        try #require(await waitUntil { model.currentOutputUID == headphones.uid })
+        #expect(model.isGloballyBypassed)
+        #expect(engine.startCalls.isEmpty)
+        model.stop()
     }
 
     @Test
@@ -5335,11 +5355,11 @@ private final class FakeDefaultOutputObserver: DefaultOutputObserving {
     private struct Storage {
         var startCalls: [Bool] = []
         var stopCallCount = 0
+        var startError: Error?
     }
 
     private let onChange: DefaultOutputObserverHandler
-    private let storage = Mutex(Storage())
-    private let startError: Error?
+    private let storage: Mutex<Storage>
     private let startGate: ObserverStartGate?
 
     var startCalls: [Bool] { storage.withLock { $0.startCalls } }
@@ -5351,11 +5371,18 @@ private final class FakeDefaultOutputObserver: DefaultOutputObserving {
     ) {
         self.startGate = startGate
         self.onChange = onChange
-        self.startError = startError
+        self.storage = Mutex(Storage(startError: startError))
+    }
+
+    func clearStartError() {
+        storage.withLock { $0.startError = nil }
     }
 
     func startAsync(sendInitialValue: Bool) async throws {
-        storage.withLock { $0.startCalls.append(sendInitialValue) }
+        let startError = storage.withLock {
+            $0.startCalls.append(sendInitialValue)
+            return $0.startError
+        }
         if let startGate { await startGate.wait() }
         if let startError { throw startError }
     }

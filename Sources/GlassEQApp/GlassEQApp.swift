@@ -1446,7 +1446,7 @@ final class GlassEQAppModel {
     // Onboarding's permission step. The first call starts audio for the first time, which is
     // what triggers the macOS capture prompt; later calls retry after a denial or failure.
     func startAudioForOnboarding() {
-        if hasStartedAudio {
+        if hasStartedAudio && !isGloballyBypassed {
             retryAudioEngine()
         } else {
             start()
@@ -3346,7 +3346,7 @@ final class GlassEQAppModel {
             blockProcessingForLicense()
             return
         }
-        if processingIntent.awaitsRetry || retryPlayback != nil {
+        if processingIntent.awaitsRetry || needsMenuRecovery {
             renderWatchdog.reset()
             start()
             return
