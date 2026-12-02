@@ -429,6 +429,30 @@ struct MultiChannelOutputMappingTests {
         #expect(result.saturated == 0)
     }
 
+    @Test(arguments: [12.0, 60.0, 120.0])
+    func systemSoundFadeReachesTheSettledGainOnBothChannels(decibels: Double) {
+        let high = Float(pow(10, decibels / 20))
+        let low = Float(pow(10, -decibels / 20))
+        let input: Float = 0.5 / high
+        let target = (left: low, right: high)
+        let settled = mixedInput(
+            input: [input, input], inputChannelLayout: [2], samples: [0, 0],
+            frameCount: 1, channelCount: 2, sourceChannelOffset: 0, preampGains: target
+        )
+        let crossing = mixedInput(
+            input: Array(repeating: input, count: 10), inputChannelLayout: [2],
+            samples: Array(repeating: 0, count: 10), frameCount: 5, channelCount: 2, sourceChannelOffset: 0,
+            preampGains: (left: high, right: low), incomingPreampGains: target,
+            transition: EQTransitionRenderResult(blendStartFrame: -1, blendFrameCount: 3)
+        )
+        #expect(Array(crossing.samples[..<4]) == [input * high, input * low, input * high, input * low])
+        let midpoint = Float((Double(high) + Double(low)) * 0.5) * input
+        #expect(abs(crossing.samples[4] - midpoint) <= midpoint.ulp)
+        #expect(abs(crossing.samples[5] - midpoint) <= midpoint.ulp)
+        #expect(Array(crossing.samples[6...]) == settled.samples + settled.samples)
+        #expect(crossing.saturated == 0)
+    }
+
     // MARK: - Helpers
 
     /// Builds an AudioBufferList with one garbage-prefilled buffer per channelLayout entry,

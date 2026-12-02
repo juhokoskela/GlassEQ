@@ -3369,13 +3369,14 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             }
             let gain = channel == 1 ? preampGains.right : preampGains.left
             let targetGain = channel == 1 ? targetPreampGains.right : targetPreampGains.left
-            let isBlending = incomingPreampGains != nil
-            let gainDelta = targetGain - gain
             for frame in 0..<min(frameCount, source.frameCount) {
-                let effectiveGain =
-                    isBlending
-                    ? gain + gainDelta * transition.incomingBlendWeight(frameOffset: frame)
-                    : gain
+                let effectiveGain: Float
+                if gain != targetGain {
+                    let weight = transition.incomingBlendWeight(frameOffset: frame)
+                    effectiveGain = (1 - weight) * gain + weight * targetGain
+                } else {
+                    effectiveGain = gain
+                }
                 let additionalSample = source.data[frame * source.stride] * effectiveGain
                 guard additionalSample != 0 else {
                     continue
