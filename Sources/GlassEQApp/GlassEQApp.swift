@@ -441,6 +441,7 @@ final class GlassEQAppModel {
     private var lastHandledDefaultOutput: AudioOutputDevice?
     private var wakeReconnectAttempts = 0
     private var observerCallbackGeneration = 0
+    @ObservationIgnored private(set) var defaultOutputListenerIsRegistered = false
     private var assignmentGeneration = 0
     private var outputChangeGeneration = 0
     private var engineStartGeneration = 0
@@ -1516,6 +1517,7 @@ final class GlassEQAppModel {
                 try await observer.startAsync(sendInitialValue: sendInitialValue)
             } catch {
                 guard self.observer === observer, self.observerCallbackGeneration == generation else { return }
+                defaultOutputListenerIsRegistered = false
                 statusMessage = localized("Default output observer failed: \(error.localizedDescription)")
                 if lifecycleState == .waking {
                     scheduleWakeReconnectRetry(status: statusMessage)
@@ -1523,8 +1525,13 @@ final class GlassEQAppModel {
                     lifecycleState = .stopped
                     onboardingAudioCaptureState = .failed(message: statusMessage)
                 }
+                notifyModelDidChange()
+                return
             }
-            if self.observer === observer, self.observerCallbackGeneration == generation { notifyModelDidChange() }
+            if self.observer === observer, self.observerCallbackGeneration == generation {
+                defaultOutputListenerIsRegistered = true
+                notifyModelDidChange()
+            }
         }
     }
 
@@ -1655,7 +1662,9 @@ final class GlassEQAppModel {
 
     func setBypass(_ bypass: Bool) {
         guard lifecycleState != .terminating, processingIsLicensed, licenseStopTask == nil else { return }
-        if !bypass && !processingWasStopped {
+        let needsInitialOutput = !hasStartedAudio || !defaultOutputListenerIsRegistered
+        let waitingForOutput = outputChangeTask != nil && confirmedDefaultOutput == nil
+        if !bypass && !needsInitialOutput && !waitingForOutput {
             do {
                 try ensureCompatibleWithCurrentOutput(activeProfile)
             } catch {
@@ -1681,8 +1690,10 @@ final class GlassEQAppModel {
                 disableActiveProfileProcessing(updateMetrics: true, onboardingState: .bypassed)
             }
             if wasWaking || observer == nil { startObserver(sendInitialValue: true) }
-        } else if processingWasStopped || !hasStartedAudio {
-            start()
+        } else if needsInitialOutput || waitingForOutput {
+            onboardingAudioCaptureState = .pending
+            statusMessage = localized("Reconnecting audio output...")
+            if needsInitialOutput { start() }
         } else {
             synchronizeActiveProfileProcessing()
         }
@@ -3585,6 +3596,7 @@ final class GlassEQAppModel {
 
     private func stopObserver() {
         observedDefaultOutput = nil
+        defaultOutputListenerIsRegistered = false
         observerCallbackGeneration += 1
         let observerToStop = observer
         observer = nil
