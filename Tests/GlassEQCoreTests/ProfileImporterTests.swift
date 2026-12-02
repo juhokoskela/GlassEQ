@@ -556,6 +556,38 @@ struct ProfileImporterTests {
         #expect(profile.filters[0].q == 0.7)
     }
 
+    @Test(arguments: [
+        ("LSQ", 12.0, 0.43, 48_000.0, 8.89923131, 2.06941448),
+        ("HSQ", -12.0, 1.35, 96_000.0, 2.00968882, -13.25074828),
+    ])
+    func importsREWAdjustableShelves(
+        kind: String, gain: Double, q: Double, sampleRate: Double, at500Hz: Double, at2700Hz: Double
+    ) throws {
+        let text = """
+            Filter Settings file
+            Equaliser: Generic
+            Filter  1: ON  \(kind)      Fc  1000 Hz  Gain  \(gain) dB Q  \(q)
+            """
+        let profile = try EQProfileTextImporter.importREW(text)
+        // Off-center gains come from REW V5.40 beta 154's filter impulse responses.
+        for (frequency, expected) in [(500.0, at500Hz), (1_000.0, gain / 2), (2_700.0, at2700Hz)] {
+            let actual = FrequencyResponse.magnitudeDB(
+                for: profile.filters, preampDB: 0, frequency: frequency, sampleRate: sampleRate)
+            #expect(abs(actual - expected) < 0.00001)
+        }
+    }
+
+    @Test(arguments: ["LSQ", "HSQ"])
+    func adjustableShelfRequiresREWAndExplicitQ(kind: String) {
+        let line = "Filter 1: ON \(kind) Fc 100 Hz Gain 6 dB"
+        #expect(throws: ProfileImportError.missingNumber(line: 1, field: "Q")) {
+            try EQProfileTextImporter.importREW(line)
+        }
+        #expect(throws: ProfileImportError.unsupportedEqualizerAPOFilter(line: 1, kind: kind)) {
+            try EQProfileTextImporter.importAutoEQ(line + " Q 0.8")
+        }
+    }
+
     @Test
     func importsREWMissingQAsDefaultInsteadOfLastNumericToken() throws {
         let profile = try EQProfileTextImporter.importREW("Filter 1: ON PK Fc 45.0 Hz Gain -4.5 dB")

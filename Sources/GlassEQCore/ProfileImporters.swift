@@ -369,7 +369,11 @@ public enum EQProfileTextImporter {
         try validate(gain, in: limits.gainRange, field: "gain", line: line)
         let q = try optionalValue(after: "Q", in: tokens, field: "Q", line: line)
         var filter = EQFilter(kind: kind, frequency: frequency, gainDB: gain)
-        if let q { filter.q = q }
+        if let q {
+            filter.q = q
+        } else if ["LSQ", "HSQ"].contains(kindToken.uppercased()) {
+            throw ProfileImportError.missingNumber(line: line, field: "Q")
+        }
         if format == .equalizerAPO, kind == .lowShelf || kind == .highShelf {
             normalizeEqualizerAPOShelf(&filter, token: kindToken, explicitQ: q)
         }
@@ -396,17 +400,16 @@ public enum EQProfileTextImporter {
     }
 
     private static func filterKind(_ token: String, format: FilterFormat) -> FilterKind? {
-        if format == .rew, token.caseInsensitiveCompare("Modal") == .orderedSame { return .peak }
-        switch token.uppercased() {
-        case "PK", "PEQ":
+        switch (token.uppercased(), format) {
+        case ("PK", _), ("PEQ", _), ("MODAL", .rew):
             return .peak
-        case "LS", "LSC":
+        case ("LS", _), ("LSC", _), ("LSQ", .rew):
             return .lowShelf
-        case "HS", "HSC":
+        case ("HS", _), ("HSC", _), ("HSQ", .rew):
             return .highShelf
-        case "HP", "HPQ":
+        case ("HP", _), ("HPQ", _):
             return .highPass
-        case "LP", "LPQ":
+        case ("LP", _), ("LPQ", _):
             return .lowPass
         default:
             return nil
