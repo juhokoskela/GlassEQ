@@ -24,8 +24,42 @@ package struct AutoEQCatalogueEntry: Hashable, Identifiable, Sendable {
         // Localized search can distinguish canonically equivalent spellings. NSString keeps them separate.
         let sources = Set(entries.lazy.map { $0.source as NSString })
         let matchingSources = sources.filter { $0.localizedStandardContains(query) }
-        return entries.filter {
-            matchingSources.contains($0.source as NSString) || $0.name.localizedStandardContains(query)
+        let matchesModelNumber = modelNumberMatcher(for: query)
+        var directMatches: [Self] = []
+        var alternateMatches: [Self] = []
+        for entry in entries {
+            if (!matchingSources.isEmpty && matchingSources.contains(entry.source as NSString))
+                || entry.name.localizedStandardContains(query)
+            {
+                directMatches.append(entry)
+            } else if matchesModelNumber?(entry.name) == true {
+                alternateMatches.append(entry)
+            }
+        }
+        return directMatches + alternateMatches
+    }
+
+    private static func modelNumberMatcher(for query: String) -> ((String) -> Bool)? {
+        guard query.utf8.count <= AutoEQCatalogueParser.maximumNameUTF8Bytes,
+            let digit = query.utf8.first(where: { (0x30...0x39).contains($0) }),
+            query.contains(where: \.isLetter)
+        else { return nil }
+        func foldingDiacritics(_ text: String) -> String {
+            guard text.utf8.contains(where: { $0 >= 0x80 }) else { return text }
+            return text.folding(options: .diacriticInsensitive, locale: .current)
+        }
+        let code = foldingDiacritics(query).unicodeScalars.filter {
+            !$0.properties.isDash && !$0.properties.isWhitespace
+        }
+        guard code.allSatisfy(CharacterSet.alphanumerics.contains) else { return nil }
+        // Start at a word boundary so "HD-600" finds "HD 600" without matching inside "AH-D600".
+        let expression = #"\b"# + code.map(String.init).joined(separator: #"[\p{Dash}\s]*"#)
+        guard let pattern = try? NSRegularExpression(pattern: expression, options: .caseInsensitive) else { return nil }
+        return { name in
+            guard name.utf8.contains(digit) else { return false }
+            let candidate = foldingDiacritics(name)
+            let range = NSRange(candidate.startIndex..., in: candidate)
+            return pattern.rangeOfFirstMatch(in: candidate, range: range).location != NSNotFound
         }
     }
 }
@@ -63,7 +97,7 @@ package enum AutoEQRepositoryError: Error, LocalizedError, Equatable {
 
 package enum AutoEQCatalogueParser {
     package static let maximumEntryCount = 10_000
-    private static let maximumNameUTF8Bytes = 512
+    fileprivate static let maximumNameUTF8Bytes = 512
     private static let maximumPathUTF8Bytes = 2_048
     private static let maximumPathComponentUTF8Bytes = 512
 
