@@ -306,11 +306,18 @@ struct GlassEQAppModelLifecycleTests {
     @Test
     func repeatedRenderStallKeepsOutputMutedAndRetryAvailable() async throws {
         let output = makeOutput(uid: "watchdog-stop", name: "Watchdog Stop")
+        let destination = makeOutput(uid: "after-stall", name: "Changed output")
+        let previousAssignment = makeProfile(name: "Saved destination profile")
+        let mapped = makeProfile(name: "Profile for waking output")
+        var store = makeMappedStore(
+            fallback: makeProfile(name: "Fallback"), assigning: previousAssignment, to: destination)
+        store.profiles.append(mapped)
         let engine = FakeAudioEngine()
         engine.playingOnStartNumber = 2
         let observers = FakeDefaultOutputObserverFactory()
         let lookup = FakeDefaultOutputLookup(.success(output))
         let model = makeModel(
+            store: store,
             engine: engine,
             lookup: lookup, observers: observers, outputDelay: .zero,
             renderWatchdogStallThreshold: .milliseconds(50),
@@ -339,7 +346,6 @@ struct GlassEQAppModelLifecycleTests {
         #expect(model.statusMessage.contains("stalled again"))
         #expect(engine.holdsProcessingMute)
         #expect(engine.handbackCount == 0)
-        let destination = makeOutput(uid: "after-stall", name: "Changed output")
         model.handleWillSleep()
         lookup.result = .success(destination)
         model.handleDidWake()
@@ -350,8 +356,10 @@ struct GlassEQAppModelLifecycleTests {
         #expect(engine.holdsProcessingMute)
         #expect(model.lifecycleState == .stopped)
         #expect(model.statusMessage.contains("stalled again"))
-        let mapped = makeProfile(name: "Profile for waking output")
-        try model.useForCurrentOutput(profile: mapped)
+        #expect(model.activeProfile == previousAssignment)
+        #expect(model.settingsSnapshot().currentProcessingSampleRate == destination.nominalSampleRate)
+        _ = try await model.performSettingsCommand(
+            .setOutputAssignment(outputUID: destination.uid, profileID: mapped.id))
         #expect(model.profileStore.profile(forOutputUID: destination.uid) == mapped)
         #expect(model.profileStore.profile(forOutputUID: output.uid) != mapped)
         #expect(engine.startCalls.count == 2)

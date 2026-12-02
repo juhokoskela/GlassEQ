@@ -2081,8 +2081,7 @@ final class GlassEQAppModel {
         }
         if processingIntent.awaitsRetry {
             if case .success(let output) = result {
-                refreshCurrentOutputMetadata(from: output)
-                diagnosticsObservedDeviceSampleRate = output.nominalSampleRate
+                followDefaultOutput(output)
                 notifyModelDidChange()
             }
             return
@@ -2216,6 +2215,17 @@ final class GlassEQAppModel {
         currentOutputBufferFrameSize = output.bufferFrameSize
     }
 
+    private func followDefaultOutput(_ output: AudioOutputDevice) {
+        if !processingIntent.awaitsRetry || lastHandledDefaultOutput?.matchesRenderRoute(output) != true {
+            activeProfile = profileStore.profile(forOutputUID: output.uid)
+            selectedProfileID = activeProfile.id
+            draftProfile = activeProfile
+        }
+        lastHandledDefaultOutput = output
+        diagnosticsObservedDeviceSampleRate = output.nominalSampleRate
+        refreshCurrentOutputMetadata(from: output)
+    }
+
     private func handleDefaultOutputChange(_ result: Result<AudioOutputDevice, Error>) {
         guard lifecycleState.acceptsAudioWork else { return }
 
@@ -2223,12 +2233,7 @@ final class GlassEQAppModel {
         let rollback = profileRollback()
         switch result {
         case .success(let output):
-            diagnosticsObservedDeviceSampleRate = output.nominalSampleRate
-            lastHandledDefaultOutput = output
-            refreshCurrentOutputMetadata(from: output)
-            activeProfile = profileStore.profile(forOutputUID: output.uid)
-            selectedProfileID = activeProfile.id
-            draftProfile = activeProfile
+            followDefaultOutput(output)
 
             if isGloballyBypassed {
                 disableActiveProfileProcessing(
