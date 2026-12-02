@@ -41,10 +41,34 @@ final class ImpulseResponseWAVImporterTests {
         #expect(sourceFileCount == 1)
     }
 
+    @Test(arguments: ["right.WAV", "right.wave", "right.BWF", "right"])
+    func fileLoaderUsesSelectedWAVTypeForSingleAndPairedImports(filename: String) throws {
+        let leftURL = try writeWAV(channels: [[1]])
+        let rightURL = directory.appendingPathComponent(filename)
+        try FileManager.default.moveItem(at: writeWAV(channels: [[-0.25, 0.5]]), to: rightURL)
+        if rightURL.pathExtension.isEmpty {
+            try FileManager.default.setAttributes([.hfsTypeCode: kAudioFileWAVEType], ofItemAtPath: rightURL.path)
+        }
+
+        let single = try SettingsFileImportLoader.load(from: rightURL)
+        let pair = try SettingsFileImportLoader.loadStereoPair(leftURL: leftURL, rightURL: rightURL)
+        guard case let .impulseResponse(mono, _, _) = single,
+            case let .impulseResponse(stereo, channels, _) = pair
+        else {
+            Issue.record("Expected WAV selections")
+            return
+        }
+        #expect(try requireImpulse(mono.convolution).samples == [-0.25, 0.5])
+        #expect(try requireImpulse(stereo.leftConvolution).samples == [1])
+        #expect(try requireImpulse(stereo.rightConvolution).samples == [-0.25, 0.5])
+        #expect(channels.map(\.filename) == [leftURL.lastPathComponent, filename])
+    }
+
     @Test
     func fileLoaderPackagesStereoTextSelection() throws {
         let leftURL = try writeText("Preamp: -2 dB")
-        let rightURL = try writeText("Preamp: -4 dB")
+        let rightURL = directory.appendingPathComponent("Right")
+        try FileManager.default.moveItem(at: writeText("Preamp: -4 dB"), to: rightURL)
 
         let selection = try SettingsFileImportLoader.loadStereoPair(
             leftURL: leftURL,
