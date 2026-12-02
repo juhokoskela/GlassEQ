@@ -367,9 +367,32 @@ public enum EQProfileTextImporter {
         case .equalizerAPO: gain = try optionalValue(after: "Gain", in: tokens, field: "gain", line: line) ?? 0
         }
         try validate(gain, in: limits.gainRange, field: "gain", line: line)
-        let q = try optionalValue(after: "Q", in: tokens, field: "Q", line: line) ?? 0.707_106_781_18
-        try validate(q, in: limits.qRange, field: "Q", line: line)
-        return EQFilter(kind: kind, frequency: frequency, gainDB: gain, q: q)
+        let q = try optionalValue(after: "Q", in: tokens, field: "Q", line: line)
+        var filter = EQFilter(kind: kind, frequency: frequency, gainDB: gain)
+        if let q { filter.q = q }
+        if format == .equalizerAPO, kind == .lowShelf || kind == .highShelf {
+            normalizeEqualizerAPOShelf(&filter, token: kindToken, explicitQ: q)
+        }
+        try validate(filter.q, in: limits.qRange, field: "Q", line: line)
+        if filter.frequency != frequency {
+            try validate(filter.frequency, in: limits.frequencyRange, field: "frequency", line: line)
+        }
+        return filter
+    }
+
+    private static func normalizeEqualizerAPOShelf(_ filter: inout EQFilter, token: String, explicitQ: Double?) {
+        let amplitude = pow(10, filter.gainDB / 40)
+        let shelfTerm = amplitude + 1 / amplitude
+        if let q = explicitQ {
+            // LS and HS with Q specify a corner. LSC and HSC already specify the center.
+            guard !token.uppercased().hasSuffix("C") else { return }
+            let inverseSlope = 1 + (1 / (q * q) - 2) / shelfTerm
+            let factor = pow(10, abs(filter.gainDB) / 80 * inverseSlope)
+            filter.frequency = filter.kind == .lowShelf ? filter.frequency * factor : filter.frequency / factor
+        } else {
+            // Without Q, all four spellings use the supplied center and RBJ shelf slope 0.9.
+            filter.q = 1 / sqrt(2 + shelfTerm * (1 / 0.9 - 1))
+        }
     }
 
     private static func filterKind(_ token: String, format: FilterFormat) -> FilterKind? {

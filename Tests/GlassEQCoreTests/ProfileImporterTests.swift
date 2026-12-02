@@ -21,6 +21,41 @@ struct ProfileImporterTests {
         #expect(profile.filters[1].kind == .lowShelf)
     }
 
+    // Responses from the Equalizer APO filter factory and biquad at 48 kHz.
+    @Test(arguments: [
+        ("LS Fc 100 Hz Gain 12 dB Q 0.70710678118", 100.0, 9.25553265),
+        ("HS Fc 3000 Hz Gain -12 dB Q 1", 3_000, -9.45201686),
+        ("LSC Fc 100 Hz Gain 12 dB Q 0.70710678118", 100, 6),
+        ("HSC Fc 3000 Hz Gain -12 dB Q 1", 3_000, -6),
+        ("LS Fc 300 Hz Gain 5 dB", 150, 4.57918141),
+        ("LSC Fc 300 Hz Gain 5 dB", 150, 4.57918141),
+        ("HS Fc 3000 Hz Gain -12 dB", 1_500, -1.17449376),
+        ("HSC Fc 3000 Hz Gain -12 dB", 1_500, -1.17449376),
+    ])
+    func importsEqualizerAPOShelfResponse(directive: String, frequency: Double, expectedDB: Double) throws {
+        let profile = try EQProfileTextImporter.importAutoEQ("Filter: ON \(directive)")
+        let filter = try #require(profile.filters.first)
+        let response = FrequencyResponse.magnitudeDB(
+            for: BiquadCoefficients.make(filter: filter, sampleRate: 48_000),
+            frequency: frequency, sampleRate: 48_000)
+        #expect(abs(response - expectedDB) < 0.00001)
+    }
+
+    @Test
+    func enforcesLimitsOnConvertedEqualizerAPOShelves() {
+        var limits = ProfileImportLimits.default
+        limits.qRange = 0.7...2
+        #expect(throws: ProfileImportError.self) {
+            try EQProfileTextImporter.importAutoEQ("Filter: ON LSC Fc 100 Hz Gain 12 dB", limits: limits)
+        }
+        #expect(throws: ProfileImportError.self) {
+            try EQProfileTextImporter.importAutoEQ("Filter: ON LS Fc 20000 Hz Gain 24 dB Q 0.7")
+        }
+        #expect(throws: ProfileImportError.self) {
+            try EQProfileTextImporter.importAutoEQ("Filter: ON HS Fc 1 Hz Gain 24 dB Q 0.7")
+        }
+    }
+
     @Test
     func importsEqualizerAPOGraphicEQAsMagnitudeCurve() throws {
         let text = """
