@@ -116,6 +116,37 @@ final class ImpulseResponseWAVImporterTests {
         #expect(source.samples == [1, 0.25, -0.125])
     }
 
+    @Test(arguments: [1, 4])
+    func rejectsAnIncompleteWAVOnItsOwnOrInAStereoPair(missingBytes: Int) throws {
+        let leftURL = try writeWAV(channels: [[1, -0.5, 0.25]])
+        let rightURL = try writeWAV(channels: [[-1, 0.5, -0.25]])
+        let completeFile = try Data(contentsOf: rightURL)
+        try completeFile.dropLast(missingBytes).write(to: rightURL)
+
+        let expected = ImpulseResponseWAVImportError.incompleteFile(rightURL.lastPathComponent)
+        #expect(throws: expected) {
+            try SettingsFileImportLoader.load(from: rightURL)
+        }
+        #expect(throws: expected) {
+            try SettingsFileImportLoader.loadStereoPair(leftURL: leftURL, rightURL: rightURL)
+        }
+    }
+
+    @Test
+    func importsStreamedWAVWithUnspecifiedChunkLengths() throws {
+        let url = try writeWAV(channels: [[1, -0.5, 0.25]])
+        var contents = try Data(contentsOf: url)
+        let dataChunk = try #require(contents.range(of: Data("data".utf8)))
+        let unspecifiedSize = [UInt8](repeating: 0xff, count: 4)
+        contents.replaceSubrange(4..<8, with: unspecifiedSize)
+        contents.replaceSubrange(dataChunk.upperBound..<(dataChunk.upperBound + 4), with: unspecifiedSize)
+        try contents.write(to: url)
+
+        let imported = try ImpulseResponseWAVImporter.load(from: url)
+
+        #expect(try requireImpulse(imported.profile.convolution).samples == [1, -0.5, 0.25])
+    }
+
     @Test
     func importsStereoWAVWithoutCombiningChannels() throws {
         let url = try writeWAV(channels: [

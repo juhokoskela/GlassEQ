@@ -5,6 +5,7 @@ import GlassEQSettingsIPC
 
 package enum ImpulseResponseWAVImportError: Error, Equatable, LocalizedError {
     case empty
+    case incompleteFile(String)
     case unsupportedChannelCount(Int)
     case tooManyFrames(count: Int, maximum: Int)
     case invalidSampleRate(Double)
@@ -17,6 +18,8 @@ package enum ImpulseResponseWAVImportError: Error, Equatable, LocalizedError {
         switch self {
         case .empty:
             "The WAV file does not contain an impulse response."
+        case .incompleteFile(let filename):
+            "“\(filename)” is incomplete. Copy or export the WAV file again."
         case .unsupportedChannelCount(let count):
             "The WAV file has \(count) channels. GlassEQ currently supports mono and stereo impulse responses."
         case let .tooManyFrames(count, maximum):
@@ -69,6 +72,7 @@ package enum ImpulseResponseWAVImporter {
             }
         }
 
+        try checkRIFFLength(at: url)
         let file = try AVAudioFile(
             forReading: url,
             commonFormat: .pcmFormatFloat32,
@@ -107,10 +111,10 @@ package enum ImpulseResponseWAVImporter {
             throw ImpulseResponseWAVImportError.unreadableSamples
         }
         try file.read(into: buffer, frameCount: capacity)
-        let frameCount = Int(buffer.frameLength)
-        guard frameCount > 0 else {
-            throw ImpulseResponseWAVImportError.empty
+        guard buffer.frameLength == capacity else {
+            throw ImpulseResponseWAVImportError.incompleteFile(url.lastPathComponent)
         }
+        let frameCount = Int(buffer.frameLength)
         guard let channelData = buffer.floatChannelData else {
             throw ImpulseResponseWAVImportError.unreadableSamples
         }
@@ -146,6 +150,22 @@ package enum ImpulseResponseWAVImporter {
             throw ImpulseResponseWAVImportError.unsupportedChannelCount(channelCount)
         }
         return imported
+    }
+
+    private static func checkRIFFLength(at url: URL) throws {
+        // AVAudioFile reports only the available frames when a copy ends partway through its samples.
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard let header = try handle.read(upToCount: 12), header.count == 12,
+            header.starts(with: "RIFF".utf8), header.suffix(4).elementsEqual("WAVE".utf8)
+        else { return }
+
+        let size = header.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)) }
+        // Streamed WAV files can leave the RIFF size unspecified.
+        guard size != .max else { return }
+        guard try handle.seekToEnd() >= UInt64(size) + 8 else {
+            throw ImpulseResponseWAVImportError.incompleteFile(url.lastPathComponent)
+        }
     }
 
     package static func loadStereoPair(
