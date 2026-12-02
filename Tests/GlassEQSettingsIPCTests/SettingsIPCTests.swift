@@ -1639,6 +1639,44 @@ struct SettingsIPCTests {
         #expect(model.commandErrorMessage == nil)
     }
 
+    @Test(arguments: [false, true])
+    @MainActor
+    func overlappingCommandCompletionPreservesAssignmentError(cancelled: Bool) async {
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: .disconnected)
+        let profile = model.snapshot.draftProfile
+        let assign = Task { await model.perform(.useProfileForCurrentOutput(profile, outputUID: "speakers")) }
+        let assignmentReply = await client.waitForNextCommand()
+        let apply = Task { await model.perform(.applyProfile(profile)) }
+        let applyReply = await client.waitForNextCommand()
+
+        let failure = SettingsCommandFailure(message: "The output changed.")
+        assignmentReply.resume(throwing: failure)
+        #expect(await assign.value == nil)
+        if cancelled {
+            applyReply.resume(throwing: CancellationError())
+        } else {
+            applyReply.resume()
+        }
+        #expect((await apply.value == nil) == cancelled)
+        #expect(model.commandErrorMessage == failure.message)
+
+        client.onPerform = {}
+        #expect(await model.perform(.applyProfile(profile)) != nil)
+        #expect(model.commandErrorMessage == nil)
+    }
+
+    @Test(arguments: [SettingsCommand.startMetricsPolling, .stopMetricsPolling, .cancelLibraryImport])
+    @MainActor
+    func backgroundCommandPreservesDisplayedError(_ command: SettingsCommand) async {
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: .disconnected)
+        model.commandErrorMessage = "The output changed."
+
+        #expect(await model.perform(command) != nil)
+        #expect(model.commandErrorMessage == "The output changed.")
+    }
+
     @Test
     func settingsHostValidationChecksProcessParentAndBundleID() throws {
         let launch = try #require(SettingsLaunchInfo(commandLineArguments: launchArguments()))

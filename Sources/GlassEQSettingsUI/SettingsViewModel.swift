@@ -73,7 +73,7 @@ public final class GlassEQSettingsViewModel {
             return nil
         }
         guard command.presentsFilePanel else {
-            return await complete { try await client.perform(command) }
+            return await complete(command) { try await client.perform(command) }
         }
         // A panel stays open in the main app until dismissal. Track its task so shutdown can cancel it.
         guard fileImportTask == nil else {
@@ -86,7 +86,7 @@ public final class GlassEQSettingsViewModel {
         defer {
             fileImportTask = nil
         }
-        return await complete {
+        return await complete(command) {
             try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: {
@@ -100,14 +100,19 @@ public final class GlassEQSettingsViewModel {
     }
 
     private func complete(
+        _ command: SettingsCommand,
         _ operation: () async throws -> SettingsCommandResponse
     ) async -> SettingsCommandResponse? {
+        // A retry clears an earlier error. Another command may report a new failure while this one is running.
+        switch command {
+        case .startMetricsPolling, .stopMetricsPolling, .cancelLibraryImport:
+            break
+        default:
+            commandErrorMessage = nil
+        }
         do {
-            let response = try await operation()
-            commandErrorMessage = nil
-            return response
+            return try await operation()
         } catch is CancellationError {
-            commandErrorMessage = nil
             return nil
         } catch {
             commandErrorMessage = error.localizedDescription
