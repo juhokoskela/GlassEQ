@@ -1283,6 +1283,55 @@ struct EQCoreTests {
         #expect(abs(matcher.gains.reference - 1) < 0.000_001)
     }
 
+    @Test(arguments: [-12.0, 12.0, 0.2])
+    func programmeComparisonReadinessTracksTheAppliedGains(differenceDB: Double) {
+        let rate = 16_000.0
+        let tone = (0..<1_600).map { Float(0.1 * sin(2 * Double.pi * 1_000 * Double($0) / rate)) }
+        let silence = [Float](repeating: 0, count: tone.count)
+        let level = Float(pow(10, differenceDB / 20))
+        let shaped = tone.map { $0 * level }
+        var matcher = RealtimeProgrammeLoudnessMatcher(sampleRate: rate, channelCount: 1)
+
+        func observe(_ wet: [Float], _ dry: [Float]) {
+            wet.withUnsafeBufferPointer { equalized in
+                dry.withUnsafeBufferPointer { reference in
+                    for frame in tone.indices {
+                        _ = matcher.observeFrame(
+                            equalized: equalized, reference: reference, sampleOffset: frame, channelCount: 1)
+                    }
+                }
+            }
+        }
+
+        for _ in 0..<5 { observe(shaped, tone) }
+        #expect(!matcher.isReady)
+        for _ in 0..<2 { observe(shaped, tone) }
+        #expect(matcher.isReady == (abs(differenceDB) <= 0.5))
+        var largestMatchedDifference = 0.0
+        for _ in 0..<40 {
+            observe(shaped, tone)
+            if matcher.isReady {
+                let gainRatio = Double(matcher.gains.equalized) / Double(matcher.gains.reference)
+                largestMatchedDifference = max(largestMatchedDifference, abs(differenceDB + 20 * log10(gainRatio)))
+            }
+        }
+        #expect(matcher.isReady)
+        #expect(largestMatchedDifference <= 0.5)
+
+        if abs(differenceDB) > 0.5 {
+            var neededRematch = false
+            for _ in 0..<10 {
+                observe(tone, shaped)
+                if !matcher.isReady { neededRematch = true }
+            }
+            #expect(neededRematch)
+            for _ in 0..<40 { observe(tone, shaped) }
+            #expect(matcher.isReady)
+        }
+        for _ in 0..<40 { observe(silence, silence) }
+        #expect(!matcher.isReady)
+    }
+
     @Test
     func kWeightingCoefficientsMatchBS1770At48KHz() {
         let shelf = KWeightingCoefficients.kWeightingShelf(sampleRate: 48_000)
@@ -1369,10 +1418,9 @@ struct EQCoreTests {
                 samples += chunk
             }
             #expect(transition.programmeComparisonSnapshot.selection == .reference)
-            // Seven 100 ms segments give the matcher its first four complete, overlapping gated blocks.
-            let firstMatch = warmup + fade + 7 * 1_600
-            while frame < firstMatch {
-                var chunk = input(min(191, firstMatch - frame))
+            let maximumMatchFrames = Int(4 * rate)
+            while !transition.programmeComparisonSnapshot.isReady && frame < maximumMatchFrames {
+                var chunk = input(min(191, maximumMatchFrames - frame))
                 _ = transition.render(&chunk, channels: 1)
             }
             #expect(transition.programmeComparisonSnapshot.isReady)
