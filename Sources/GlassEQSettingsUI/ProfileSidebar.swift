@@ -17,6 +17,7 @@ struct ProfileSidebar: View {
 
     private func sidebar(_ reader: ScrollViewProxy) -> some View {
         let isReadOnly = controller.isEditingLocked
+        let isComparing = controller.isComparisonInProgress
         let selectedProfileID = controller.selectedProfileID
         let profiles = controller.snapshot.profiles
         let matches = searchText.isEmpty ? profiles : profiles.filter { $0.name.localizedStandardContains(searchText) }
@@ -36,6 +37,7 @@ struct ProfileSidebar: View {
                         isRunning: controller.snapshot.isRunning
                     )
                     .tag(profile.id)
+                    .selectionDisabled(isComparing)
                     .contextMenu {
                         Button(localized("Duplicate Saved Profile")) {
                             controller.perform(.duplicateProfile(profile.id))
@@ -71,7 +73,7 @@ struct ProfileSidebar: View {
         .onChange(of: selectedProfileID) {
             if !selectionIsVisible { searchText = "" }
         }
-        .disabled(controller.isComparisonInProgress)
+        .disabled(isComparing)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 4) {
                 Button(localized("New Profile"), systemImage: "plus") {
