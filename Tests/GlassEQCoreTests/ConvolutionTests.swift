@@ -181,6 +181,20 @@ struct ConvolutionTests {
         }
     }
 
+    @Test
+    func packedRealPeakIncludesDCAndNyquist() throws {
+        let samples: [Float] = (0..<257).map { $0.isMultiple(of: 7) ? -0.5 : 1 }
+        let shifted = samples.enumerated().map { $0.offset.isMultiple(of: 2) ? $0.element : -$0.element }
+        let dc = try MinimumPhaseFIRCompiler.certifiedPeakMagnitudeDB(impulseResponse: samples, cancellationCheck: {})
+        let nyquist = try MinimumPhaseFIRCompiler.certifiedPeakMagnitudeDB(
+            impulseResponse: shifted, cancellationCheck: {})
+
+        let endpointGain = 20 * log10(Double(samples.reduce(0, +)))
+        #expect(dc >= endpointGain)
+        #expect(dc < endpointGain + 0.2)
+        #expect(abs(dc - nyquist) < 1e-10)
+    }
+
     private func expectCancelled(
         after limit: Int,
         sourceLocation: SourceLocation = #_sourceLocation,
