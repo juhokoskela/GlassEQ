@@ -59,7 +59,7 @@ final class SettingsController {
     private(set) var hasUnsavedDraft = false
     @ObservationIgnored private var editorRevision = 0
     @ObservationIgnored private var lastLocalEdit: Int?
-    @ObservationIgnored private var pendingDraftSaves: [Int: EQProfile] = [:]
+    private var pendingDraftSaves: [Int: EQProfile] = [:]
     private var pendingNewProfileImportRoute: ProfileImportRoute?
 
     let analysisCache = EQAnalysisCache()
@@ -90,7 +90,7 @@ final class SettingsController {
     }
 
     var canApplyDraft: Bool {
-        !isProfileStoreProtected && !isStartingProgrammeComparison
+        !isProfileStoreProtected && !isStartingProgrammeComparison && pendingDraftSaves[editorRevision] == nil
             && (hasUnsavedDraft || draftProfile.id != snapshot.activeProfileID || !snapshot.activeProfileMatchesLibrary)
             && draftImpulseRateMismatch == nil
     }
@@ -391,10 +391,14 @@ final class SettingsController {
             adoptSnapshotSelection()
             return
         }
-        // A user can edit back to the old stored value while their save is in flight.
-        // Its library event must update the stored copy without overwriting that newer edit.
+        // A successful activation clears legacy per-profile bypass. Only that saved version can acknowledge a draft.
+        var savedSubmission = submitted
+        savedSubmission?.isBypassed = false
+        // The app may publish a library edit and then roll it back before the renderer replies.
+        // Keep the submitted draft and any newer edit until the save finishes.
         if draftProfile != latestStored,
-            draftProfile == submitted || (!hasUnsavedDraft && !hasEditAfterPendingSave)
+            (draftProfile == submitted && latestStored == savedSubmission)
+                || (!hasUnsavedDraft && !shouldPreserveDraftDuringSave)
         {
             loadDraft(latestStored)
         } else {
@@ -403,7 +407,8 @@ final class SettingsController {
         storedProfile = latestStored
     }
 
-    private var hasEditAfterPendingSave: Bool {
+    private var shouldPreserveDraftDuringSave: Bool {
+        if pendingDraftSaves[editorRevision] != nil { return true }
         guard let lastLocalEdit else { return false }
         return pendingDraftSaves.contains { revision, submitted in
             revision < lastLocalEdit && submitted.id == selectedProfileID
@@ -452,10 +457,8 @@ final class SettingsController {
         let dispatchedDraft = draftProfile
         let response = await model.perform(command)
         if let saveRevision {
-            if response != nil {
-                let submitted = saveRevision == editorRevision ? pendingDraftSaves[saveRevision] : nil
-                reconcileWithSnapshot(accepting: submitted)
-            }
+            let submitted = response != nil && saveRevision == editorRevision ? pendingDraftSaves[saveRevision] : nil
+            reconcileWithSnapshot(accepting: submitted)
             pendingDraftSaves[saveRevision] = nil
             return response
         }

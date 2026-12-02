@@ -812,6 +812,57 @@ struct SettingsIPCTests {
         #expect(controller.hasUnsavedDraft)
     }
 
+    @Test(arguments: [false, true], [false, true])
+    @MainActor
+    func rendererRejectionPreservesTheDraftForRetry(editAgain: Bool, reconcileBeforeReply: Bool) async {
+        let original = EQProfile.flatParametric
+        let initial = profileSnapshot([original], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        client.onPerform = {
+            model.accept(snapshot: profileSnapshot([submitted], selected: submitted))
+            controller.reconcileWithSnapshot()
+            #expect(!controller.canApplyDraft)
+            if editAgain { controller.draftProfile.preampDB = -10 }
+            model.accept(snapshot: initial)
+            if reconcileBeforeReply { controller.reconcileWithSnapshot() }
+            throw SettingsCommandFailure(message: "The renderer kept the previous profile.")
+        }
+        #expect(await controller.dispatch(.applyProfile(submitted)) == nil)
+        #expect(model.commandErrorMessage != nil)
+        #expect(controller.draftProfile.preampDB == (editAgain ? -10 : -7.5))
+        #expect(controller.hasUnsavedDraft)
+        #expect(controller.canApplyDraft)
+        controller.revertDraft()
+        #expect(controller.draftProfile == original)
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func aSaveReplyOnlyAcceptsTheSubmittedProfile(saved: Bool) async {
+        var original = EQProfile.flatParametric
+        original.isBypassed = true
+        let initial = profileSnapshot([original], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        var activated = submitted
+        activated.isBypassed = false
+        client.onPerform = {
+            model.accept(snapshot: profileSnapshot([activated], selected: activated))
+            controller.reconcileWithSnapshot()
+            if !saved { model.accept(snapshot: initial) }
+        }
+        #expect(await controller.dispatch(.applyProfile(submitted)) != nil)
+        #expect(controller.draftProfile == (saved ? activated : submitted))
+        #expect(controller.hasUnsavedDraft == !saved)
+    }
+
     @Test
     @MainActor
     func failedCommandPreservesUnsavedDraft() async {

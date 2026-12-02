@@ -887,9 +887,8 @@ extension GlassEQAppModel {
             throw CancellationError()
         }
         try beginSettingsCommand()
-        defer {
-            finishSettingsCommand()
-        }
+        var pendingActivation: PendingProfileActivation?
+        defer { if pendingActivation == nil { finishSettingsCommand() } }
 
         switch command {
         case .createProfile(let kind):
@@ -903,12 +902,13 @@ extension GlassEQAppModel {
 
         case .applyProfile(let profile):
             try apply(profile: profile)
+            pendingActivation = pendingProfileActivation
 
         case let .useProfileForCurrentOutput(profile, outputUID):
-            try await assignEditedProfile(profile, to: outputUID)
+            pendingActivation = try await assignEditedProfile(profile, to: outputUID)
 
         case let .setOutputAssignment(outputUID, profileID):
-            try await setOutputAssignment(outputUID: outputUID, profileID: profileID)
+            pendingActivation = try await setOutputAssignment(outputUID: outputUID, profileID: profileID)
 
         case .setFallbackProfile(let id):
             try setFallbackProfile(id)
@@ -990,6 +990,11 @@ extension GlassEQAppModel {
 
         case .showSetupGuide:
             requestOnboardingPresentation()
+        }
+        if let pendingActivation {
+            // Quit waits for library mutations. Renderer work has its own shutdown path.
+            finishSettingsCommand()
+            try await confirmProfileActivation(pendingActivation)
         }
         return SettingsCommandResponse()
     }
