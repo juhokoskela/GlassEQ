@@ -164,8 +164,10 @@ struct EditorTab: View {
 
                 switch draftProfile.mode {
                 case .parametric:
+                    let context = controller.editorContextID
                     ParametricFilterEditor(
-                        filters: $controller.draftProfile[channel: channel].filters, selectedFilterID: $selectedFilterID
+                        filters: editorBinding($controller.draftProfile[channel: channel].filters, in: context),
+                        selectedFilterID: editorBinding($selectedFilterID, in: context)
                     )
                 case .graphic10, .graphic31:
                     GraphicFilterEditor(filters: $controller.draftProfile[channel: channel].filters)
@@ -192,6 +194,17 @@ struct EditorTab: View {
                     ? localized("Both channels will use the left channel’s settings.")
                     : localized("Both channels will use the right channel’s settings."))
         }
+    }
+
+    // A native control can send its last action after the user switches channels.
+    func editorBinding<Value>(_ binding: Binding<Value>, in context: EditorContextID) -> Binding<Value> {
+        Binding(
+            get: { binding.wrappedValue },
+            set: { value in
+                guard controller.editorContextID == context else { return }
+                binding.wrappedValue = value
+            }
+        )
     }
 
     @ViewBuilder

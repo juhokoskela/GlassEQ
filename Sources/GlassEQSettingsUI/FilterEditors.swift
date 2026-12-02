@@ -186,8 +186,11 @@ struct ParametricFilterEditor: View {
                 .frame(minWidth: 260, idealWidth: 320, maxWidth: 420)
 
                 if let index = selectedFilterIndex {
+                    let displayed = filters[index]
                     ParametricFilterInspector(
                         filter: $filters[index],
+                        isEnabled: enabledBinding(for: displayed),
+                        kind: kindBinding(for: displayed),
                         onDelete: deleteSelectedFilter
                     )
                     .frame(minWidth: 260, maxWidth: .infinity, alignment: .topLeading)
@@ -223,10 +226,32 @@ struct ParametricFilterEditor: View {
         selectedFilterID = filter.id
     }
 
-    private func deleteSelectedFilter() {
+    func deleteSelectedFilter() {
         guard let index = selectedFilterIndex else { return }
         filters.remove(at: index)
         selectedFilterID = filters.isEmpty ? nil : filters[min(index, filters.count - 1)].id
+    }
+
+    func enabledBinding(for displayed: EQFilter) -> Binding<Bool> {
+        Binding(
+            get: { selectedFilterIndex.map { filters[$0].isEnabled } ?? displayed.isEnabled },
+            set: { enabled in
+                guard let index = selectedFilterIndex else { return }
+                let current = filters[index]
+                // NSSwitch sends the inverse of its last rendered state, even after the table selection changes.
+                filters[index].isEnabled = current.id == displayed.id ? enabled : !current.isEnabled
+            }
+        )
+    }
+
+    func kindBinding(for displayed: EQFilter) -> Binding<FilterKind> {
+        Binding(
+            get: { selectedFilterIndex.map { filters[$0].kind } ?? displayed.kind },
+            set: { kind in
+                guard let index = selectedFilterIndex else { return }
+                filters[index].kind = kind
+            }
+        )
     }
 
     private var effectiveSelectedFilterID: UUID? {
@@ -240,6 +265,8 @@ struct ParametricFilterEditor: View {
 
 struct ParametricFilterInspector: View {
     @Binding var filter: EQFilter
+    @Binding var isEnabled: Bool
+    @Binding var kind: FilterKind
     var onDelete: () -> Void
 
     var body: some View {
@@ -251,11 +278,11 @@ struct ParametricFilterInspector: View {
                 Text(localized("Enabled"))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Toggle(localized("Enabled"), isOn: $filter.isEnabled)
+                Toggle(localized("Enabled"), isOn: $isEnabled)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .accessibilityLabel(Text(localized("Filter enabled")))
-                    .accessibilityValue(Text(filter.isEnabled ? localized("On") : localized("Off")))
+                    .accessibilityValue(Text(isEnabled ? localized("On") : localized("Off")))
                     .accessibilityHint(Text(localized("Includes or bypasses this filter")))
                 Button(role: .destructive) {
                     onDelete()
@@ -269,14 +296,14 @@ struct ParametricFilterInspector: View {
             .frame(height: 28)
 
             LabeledContent(localized("Type")) {
-                Picker(localized("Type"), selection: $filter.kind) {
+                Picker(localized("Type"), selection: $kind) {
                     ForEach(FilterKind.allCases, id: \.self) { kind in
                         Text(kind.title).tag(kind)
                     }
                 }
                 .labelsHidden()
                 .accessibilityLabel(Text(localized("Filter type")))
-                .accessibilityValue(Text(filter.kind.title))
+                .accessibilityValue(Text(kind.title))
                 .accessibilityHint(Text(localized("Changes the selected filter type")))
             }
 
@@ -299,7 +326,7 @@ struct ParametricFilterInspector: View {
                 suffix: "dB",
                 valueID: filter.id
             )
-            .disabled(!filter.kind.usesGain)
+            .disabled(!kind.usesGain)
             SliderRow(
                 title: localized("Q"),
                 value: $filter.q,
