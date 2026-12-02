@@ -1003,14 +1003,14 @@ struct EQCoreTests {
     }
 
     @Test(arguments: [1, 4], [false, true])
-    func bypassTransitionKeepsAudioAndSystemSoundWeightsAlignedAcrossWarmup(
+    func bypassTransitionKeepsAudioAndSystemSoundWeightsAlignedAcrossBothBoundaries(
         blendFrames: Int, startsDry: Bool
     ) {
         let rate = 48_000.0
         let wet = doubleGainProfile
         var dry = wet
         dry.isBypassed = true
-        let input: [Float] = [1, -1, 1, .nan, .infinity, 0.25, 0.25, -0.25, 1, -1, 1, -1]
+        let input: [Float] = [1, -1, 1, .nan, .infinity, 0.25, 0.25, -0.25, 1.25, -1.5, .nan, -.infinity]
 
         func render(_ chunks: [Int]) -> (samples: [Float], weights: [Float], saturated: UInt64) {
             var transition = monoTransition(
@@ -1024,34 +1024,41 @@ struct EQCoreTests {
             var saturated: UInt64 = 0
             var start = 0
             for frames in chunks {
+                let wasTransitioning = transition.isTransitioning
                 samples.withUnsafeMutableBufferPointer { storage in
                     let result = transition.processInterleavedWithDiagnostics(
                         UnsafeMutableBufferPointer(rebasing: storage[start..<(start + frames)]),
                         frameCount: frames, channelCount: 1)
                     for frame in 0..<frames {
-                        weights.append(result.incomingBlendWeight(frameOffset: frame))
+                        weights.append(wasTransitioning ? result.incomingBlendWeight(frameOffset: frame) : 1)
                     }
                     saturated += result.saturatedSamples
-                    #expect(result.completedTransition == (start + frames == input.count))
+                    let endsFade = wasTransitioning && start + frames >= 4 + blendFrames
+                    let returnedOwner = result.retiredProcessor != nil
+                    #expect(result.completedTransition == endsFade)
+                    #expect(returnedOwner == endsFade)
                 }
                 start += frames
             }
             return (samples, weights, saturated)
         }
 
-        let aligned = render([4, 8])
+        let aligned = render([4, blendFrames, 8 - blendFrames])
         let expectedWeights: [Float] =
             blendFrames == 1
             ? [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1]
             : [0, 0, 0, 0, 0, 7.0 / 27, 20.0 / 27, 1, 1, 1, 1, 1]
-        let chunks = blendFrames == 1 ? [[2, 10]] : [[2, 10], [2, 3, 7]]
+        let chunks = [[12], [2, 10], [2, 3, 7]]
         for layout in chunks {
             let crossing = render(layout)
             #expect(zip(crossing.weights, expectedWeights).allSatisfy { abs($0 - $1) < 0.000_001 })
             #expect(crossing.weights == aligned.weights)
-            #expect(crossing.samples == aligned.samples)
+            #expect(crossing.samples.map(\.bitPattern) == aligned.samples.map(\.bitPattern))
             #expect(crossing.samples[3] == 0 && crossing.samples[4] == 0)
             #expect(crossing.saturated == aligned.saturated)
+            if !startsDry {
+                #expect(crossing.samples[8...].map(\.bitPattern) == input[8...].map(\.bitPattern))
+            }
         }
     }
 
@@ -1298,7 +1305,7 @@ struct EQCoreTests {
         let active = EQProfile.flatParametric
         let equalized = doubleGainProfile
         var transition = monoTransition(
-            active, sampleRate: 48_000, maximumFrames: 8,
+            active, sampleRate: 48_000, maximumFrames: 12,
             warmupSeconds: 3.0 / 48_000, blendSeconds: 4.0 / 48_000)
 
         var equalizedCandidate: EQProcessor? = monoProcessor(equalized, sampleRate: 48_000)
@@ -1323,16 +1330,78 @@ struct EQCoreTests {
         var candidate: EQProcessor? = monoProcessor(active, sampleRate: 48_000)
         let didBeginExit = transition.beginTransition(to: &candidate)
         #expect(didBeginExit)
-        var exitSelection = [Float](repeating: 0.25, count: 4)
-        _ = transition.render(&exitSelection, channels: 1)
-        var exitProfile = [Float](repeating: 0.25, count: 8)
+        var exitProfile = [Float](repeating: 0.25, count: 12)
         let exitResult = transition.render(&exitProfile, channels: 1)
         #expect(exitResult.completedTransition == true)
         let exitResultRetiredProcessorReturned = exitResult.retiredProcessor != nil
         #expect(exitResultRetiredProcessorReturned)
         #expect(!exitResult.programmeComparison.isActive)
-        #expect(exitProfile[...3].allSatisfy { abs($0 - 0.5) < 0.000_001 })
-        #expect(exitProfile[6...].allSatisfy { abs($0 - 0.25) < 0.000_001 })
+        #expect(exitProfile[...7].allSatisfy { abs($0 - 0.5) < 0.000_001 })
+        #expect(exitProfile[10...].allSatisfy { abs($0 - 0.25) < 0.000_001 })
+    }
+
+    @Test
+    func comparisonSelectionAndGainRestorationFollowSampleTime() {
+        let rate = 16_000.0
+        let warmup = 30
+        let fade = 29
+        let wet = EQProfile(
+            name: "Peak", mode: .parametric,
+            filters: [EQFilter(kind: .peak, frequency: 1_000, gainDB: 8, q: 1)])
+        func run(entry: [Int], exit: [Int]) -> (samples: [Float], weights: [Float]) {
+            var transition = monoTransition(
+                .flatParametric, sampleRate: rate, maximumFrames: 191,
+                warmupSeconds: Double(warmup) / rate, blendSeconds: Double(fade) / rate)
+            var draft: EQProcessor? = monoProcessor(wet, sampleRate: rate)
+            let began = transition.beginProgrammeComparison(equalizedProcessor: &draft)
+            #expect(began)
+            var frame = 0
+            let tone = (0..<16).map { Float(0.13 * sin(2 * .pi * Double($0 + 1) / 16)) }
+            func input(_ count: Int) -> [Float] {
+                defer { frame += count }
+                return (0..<count).map { tone[(frame + $0) % tone.count] }
+            }
+            transition.setProgrammeComparisonSelection(.reference)
+            var samples: [Float] = []
+            for count in entry {
+                var chunk = input(count)
+                _ = transition.render(&chunk, channels: 1)
+                samples += chunk
+            }
+            #expect(transition.programmeComparisonSnapshot.selection == .reference)
+            // Seven 100 ms segments give the matcher its first four complete, overlapping gated blocks.
+            let firstMatch = warmup + fade + 7 * 1_600
+            while frame < firstMatch {
+                var chunk = input(min(191, firstMatch - frame))
+                _ = transition.render(&chunk, channels: 1)
+            }
+            #expect(transition.programmeComparisonSnapshot.isReady)
+            var saved: EQProcessor? = monoProcessor(.flatParametric, sampleRate: rate)
+            let ending = transition.beginTransition(to: &saved)
+            #expect(ending)
+            var weights: [Float] = []
+            var retired = 0
+            for count in exit {
+                let pending = transition.isTransitioning
+                var chunk = input(count)
+                let result = transition.render(&chunk, channels: 1)
+                if result.retiredProcessor != nil { retired += 1 }
+                samples += chunk
+                weights += (0..<count).map { pending ? result.incomingBlendWeight(frameOffset: $0) : 1 }
+            }
+            #expect(retired == 1)
+            #expect(!transition.isTransitioning && !transition.isProgrammeComparisonActive)
+            return (samples, weights)
+        }
+
+        let aligned = run(entry: [warmup + fade, 132], exit: [fade, fade, warmup + fade, 74])
+        let crossing = run(entry: [191], exit: [191])
+        #expect(crossing.samples == aligned.samples)
+        #expect(crossing.weights == aligned.weights)
+        let blendStart = 2 * fade + warmup
+        #expect(crossing.weights[...blendStart].allSatisfy { $0 == 0 })
+        #expect(crossing.weights[blendStart + 1] > 0)
+        #expect(crossing.weights[(blendStart + fade - 1)...].allSatisfy { $0 == 1 })
     }
 
     @Test

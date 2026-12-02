@@ -138,6 +138,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             return false
         }
         comparisonPhase = .entering
+        resetComparisonFades()
         return true
     }
 
@@ -175,17 +176,74 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             return EQTransitionRenderResult(programmeComparison: programmeComparisonSnapshot)
         }
         if channels == self.channelCount, availableFrames * channels <= alternateSamples.count {
+            if incomingProcessor != nil {
+                return processPendingTransition(samples, frameCount: availableFrames, channelCount: channels)
+            }
             if comparisonPhase == .active {
                 return processProgrammeComparison(samples, frameCount: availableFrames, channelCount: channels)
             }
-            if incomingProcessor != nil {
-                return processStandardTransition(samples, frameCount: availableFrames, channelCount: channels)
-            }
         }
-        let rendered = activeProcessor.renderProtected(samples, frameCount: availableFrames, channelCount: channels)
+        return renderActive(samples, frameCount: availableFrames, channelCount: channels)
+    }
+
+    private mutating func renderActive(
+        _ samples: UnsafeMutableBufferPointer<Float>, frameCount: Int, channelCount: Int
+    ) -> EQTransitionRenderResult {
+        let rendered = activeProcessor.renderProtected(samples, frameCount: frameCount, channelCount: channelCount)
         return EQTransitionRenderResult(
             saturatedSamples: rendered.saturatedSamples, programmeComparison: programmeComparisonSnapshot,
             workTiming: rendered.workTiming)
+    }
+
+    private mutating func processPendingTransition(
+        _ samples: UnsafeMutableBufferPointer<Float>, frameCount: Int, channelCount: Int
+    ) -> EQTransitionRenderResult {
+        beginComparisonExitIfReady()
+        var frames = frameCount
+        var result = renderPhase(samples, frames: &frames, channelCount: channelCount)
+        var offset = frames
+        // At most one bank is pending. A callback can finish selection, restore gain, crossfade banks and render the suffix.
+        while offset < frameCount {
+            frames = frameCount - offset
+            let suffix = UnsafeMutableBufferPointer(
+                rebasing: samples[(offset * channelCount)..<(frameCount * channelCount)])
+            var part = renderPhase(suffix, frames: &frames, channelCount: channelCount)
+            result.saturatedSamples &+= part.saturatedSamples
+            result.workTiming.merge(part.workTiming)
+            result.programmeComparison = part.programmeComparison
+            if let blendStart = part.blendStartFrame {
+                result.blendStartFrame = blendStart - offset
+                result.blendFrameCount = part.blendFrameCount
+            }
+            if part.completedTransition {
+                result.completedTransition = true
+                result.retiredProcessor = part.retiredProcessor.take()
+            }
+            offset += frames
+        }
+        return result
+    }
+
+    private mutating func renderPhase(
+        _ samples: UnsafeMutableBufferPointer<Float>, frames: inout Int, channelCount: Int
+    ) -> EQTransitionRenderResult {
+        if let gain = comparisonExitGainStart {
+            frames = min(frames, blendFrameCount - comparisonExitGainBlendedFrames)
+            return processComparisonGainRestore(
+                samples, frameCount: frames, channelCount: channelCount, gainStart: gain)
+        }
+        if comparisonPhase == .active {
+            if incomingProcessor != nil, comparisonSelection == .equalized {
+                frames = min(frames, blendFrameCount - comparisonSelectionBlendedFrames)
+            }
+            return processProgrammeComparison(samples, frameCount: frames, channelCount: channelCount)
+        }
+        if incomingProcessor != nil {
+            let warmup = min(warmupFramesRemaining, frames)
+            frames = warmup + min(frames - warmup, blendFrameCount - blendedFrames)
+            return processStandardTransition(samples, frameCount: frames, channelCount: channelCount)
+        }
+        return renderActive(samples, frameCount: frames, channelCount: channelCount)
     }
 
     private mutating func processStandardTransition(
@@ -278,7 +336,6 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
         }
         if result.completedTransition, comparisonPhase == .entering {
             comparisonPhase = .active
-            resetComparisonFades()
             programmeLoudnessMatcher.reset()
         }
         result.programmeComparison = programmeComparisonSnapshot
@@ -290,17 +347,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
         frameCount: Int,
         channelCount: Int
     ) -> EQTransitionRenderResult {
-        if let gainStart = comparisonExitGainStart {
-            return processComparisonGainRestore(
-                samples,
-                frameCount: frameCount,
-                channelCount: channelCount,
-                gainStart: gainStart
-            )
-        }
-
         let sampleCount = frameCount * channelCount
-        var shouldFinishComparison = false
         var result = EQTransitionRenderResult()
         alternateSamples.withUnsafeMutableBufferPointer { alternateStorage in
             let alternate = UnsafeMutableBufferPointer(
@@ -346,18 +393,6 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
                 sampleIndex += channelCount
             }
 
-            if incomingProcessor != nil,
-                comparisonSelection == .equalized,
-                comparisonSelectionBlendedFrames >= blendFrameCount
-            {
-                let gain = programmeLoudnessMatcher.gains.equalized
-                if abs(gain - 1) < 0.000_001 {
-                    shouldFinishComparison = true
-                } else {
-                    comparisonExitGainStart = gain
-                    comparisonExitGainBlendedFrames = 0
-                }
-            }
             result = EQTransitionRenderResult(
                 saturatedSamples: equalizedDiagnostics.nonFiniteSamples
                     &+ referenceNonFinite
@@ -366,9 +401,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
                 workTiming: equalizedDiagnostics.workTiming
             )
         }
-        if shouldFinishComparison {
-            finishProgrammeComparison()
-        }
+        beginComparisonExitIfReady()
         result.programmeComparison = programmeComparisonSnapshot
         return result
     }
@@ -405,6 +438,19 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             programmeComparison: programmeComparisonSnapshot,
             workTiming: diagnostics.workTiming
         )
+    }
+
+    private mutating func beginComparisonExitIfReady() {
+        guard incomingProcessor != nil, comparisonPhase == .active, comparisonSelection == .equalized,
+            comparisonSelectionBlendedFrames >= blendFrameCount, comparisonExitGainStart == nil
+        else { return }
+        let gain = programmeLoudnessMatcher.gains.equalized
+        if abs(gain - 1) < 0.000_001 {
+            finishProgrammeComparison()
+        } else {
+            comparisonExitGainStart = gain
+            comparisonExitGainBlendedFrames = 0
+        }
     }
 
     private mutating func finishProgrammeComparison() {
