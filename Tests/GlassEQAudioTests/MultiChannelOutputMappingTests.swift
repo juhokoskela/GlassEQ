@@ -453,6 +453,64 @@ struct MultiChannelOutputMappingTests {
         #expect(crossing.saturated == 0)
     }
 
+    @Test(arguments: [nil, 0, 1] as [Int?])
+    func comparisonRendersTheLatestDraftAndBranch(framesIntoSavedReturn: Int?) throws {
+        let rate = 16_000.0
+        let saved = try EQRenderConfiguration.prepare(profile: .flatParametric, sampleRate: rate, channelCount: 2)
+        let runtime = SystemTapAudioEngine.AudioRuntime(
+            renderConfiguration: saved, inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
+            expectedCallbackFrames: 1_024, maxCallbackFrames: 1_024)
+        runtime.setOutputMuted(false)
+
+        func comparison(_ gain: Double) throws -> EQRenderConfiguration {
+            try .prepare(
+                profile: EQProfile(
+                    name: "Filters off", mode: .parametric, preampDB: gain,
+                    filters: [.init(kind: .highPass, frequency: 1_000)]), sampleRate: rate, channelCount: 2)
+        }
+        func render(_ frames: Int) -> [Float] {
+            var lastFrame: [Float] = []
+            _ = withMappedBuffers(channelLayout: [2, 2], frames: frames, prefill: 0.25) { input in
+                let output = withMappedBuffers(channelLayout: [2], frames: frames) { buffers in
+                    runtime.render(
+                        inputData: UnsafePointer(input.unsafeMutablePointer), inputTime: AudioTimeStamp(),
+                        outputData: buffers.unsafeMutablePointer, outputTime: AudioTimeStamp())
+                }
+                lastFrame = Array(output[0].suffix(2))
+            }
+            return lastFrame
+        }
+
+        var adoptedReturn: DSPTransitionProgress.Target?
+        if let framesIntoSavedReturn {
+            let first = runtime.publishPendingDSPConfig(try comparison(-12), startsComparison: true)
+            _ = render(1_024)
+            #expect(runtime.dspTransitionProgress().hasCompleted(first))
+            runtime.setProgrammeComparisonSelection(.reference)
+            _ = render(160)
+            runtime.setProgrammeComparisonSelection(.equalized)
+            let savedTarget = runtime.publishPendingDSPConfig(saved)
+            if framesIntoSavedReturn > 0 {
+                _ = render(framesIntoSavedReturn)
+                adoptedReturn = savedTarget
+            }
+        }
+
+        let newest = runtime.publishPendingDSPConfig(try comparison(-6), startsComparison: true)
+        runtime.setProgrammeComparisonSelection(.reference)
+        var settled = render(1_024)
+        if let adoptedReturn {
+            let progress = runtime.dspTransitionProgress()
+            #expect(progress.hasCompleted(adoptedReturn))
+            #expect(!progress.hasCompleted(newest))
+            settled = render(1_024)
+        }
+        #expect(runtime.dspTransitionProgress().hasCompleted(newest))
+        #expect(runtime.snapshotProgrammeComparison().isActive)
+        let referenceAndAlert = Float(pow(10, -6.0 / 20)) * 0.5
+        #expect(settled == [referenceAndAlert, referenceAndAlert])
+    }
+
     // MARK: - Helpers
 
     /// Builds an AudioBufferList with one garbage-prefilled buffer per channelLayout entry,

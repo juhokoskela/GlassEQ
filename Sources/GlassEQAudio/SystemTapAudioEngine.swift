@@ -1051,7 +1051,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 outputTime: outputTime
             )
             prepareDSPAndOutputFade()
-            if programmeComparisonActive.load(ordering: .relaxed) {
+            if dspTransition.isProgrammeComparisonActive {
                 dspTransition.setProgrammeComparisonSelection(
                     selectedProgrammeComparisonBranch()
                 )

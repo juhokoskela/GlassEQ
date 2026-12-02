@@ -51,11 +51,9 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
 
     private var activeProcessor: EQProcessor
     private var incomingProcessor: EQProcessor?
-    private enum ComparisonPhase {
-        case inactive, entering, active
-    }
-
-    private var comparisonPhase = ComparisonPhase.inactive
+    // The incoming bank can start a new comparison while the active bank is leaving its comparison.
+    private var comparesActiveProcessor = false
+    private var incomingComparisonSelection: EQProgrammeComparisonSelection?
     private var alternateSamples: [Float]
     private let channelCount: Int
     private let warmupFrameCount: Int
@@ -106,7 +104,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
     }
 
     public var isProgrammeComparisonActive: Bool {
-        comparisonPhase != .inactive
+        comparesActiveProcessor || incomingComparisonSelection != nil
     }
 
     /// Takes the prepared processor only on success. A rejected candidate remains with the
@@ -120,8 +118,8 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             return false
         }
         swap(&incomingProcessor, &processor)
-        if comparisonPhase == .active {
-            setProgrammeComparisonSelection(.equalized)
+        if comparesActiveProcessor {
+            selectActiveComparisonBranch(.equalized)
         } else {
             beginStandardTransition()
         }
@@ -131,20 +129,26 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
     /// Compares the draft with filters off at the same per-channel preamp.
     @discardableResult
     public mutating func beginProgrammeComparison(equalizedProcessor: inout EQProcessor?) -> Bool {
-        guard comparisonPhase == .inactive,
-            equalizedProcessor?.configuration.isBypassed == false,
+        guard equalizedProcessor?.configuration.isBypassed == false,
             beginTransition(to: &equalizedProcessor)
         else {
             return false
         }
-        comparisonPhase = .entering
-        resetComparisonFades()
+        incomingComparisonSelection = .equalized
         return true
     }
 
     public mutating func setProgrammeComparisonSelection(
         _ selection: EQProgrammeComparisonSelection
     ) {
+        if incomingComparisonSelection != nil {
+            incomingComparisonSelection = selection
+        } else if comparesActiveProcessor, incomingProcessor == nil {
+            selectActiveComparisonBranch(selection)
+        }
+    }
+
+    private mutating func selectActiveComparisonBranch(_ selection: EQProgrammeComparisonSelection) {
         guard selection != comparisonSelection else {
             return
         }
@@ -158,10 +162,9 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             return EQProgrammeComparisonSnapshot()
         }
         return EQProgrammeComparisonSnapshot(
-            isActive: isProgrammeComparisonActive,
-            isReady: comparisonPhase == .active
-                && programmeLoudnessMatcher.isReady,
-            selection: comparisonSelection
+            isActive: true,
+            isReady: incomingComparisonSelection == nil && programmeLoudnessMatcher.isReady,
+            selection: incomingComparisonSelection ?? comparisonSelection
         )
     }
 
@@ -179,7 +182,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             if incomingProcessor != nil {
                 return processPendingTransition(samples, frameCount: availableFrames, channelCount: channels)
             }
-            if comparisonPhase == .active {
+            if comparesActiveProcessor {
                 return processProgrammeComparison(samples, frameCount: availableFrames, channelCount: channels)
             }
         }
@@ -232,7 +235,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             return processComparisonGainRestore(
                 samples, frameCount: frames, channelCount: channelCount, gainStart: gain)
         }
-        if comparisonPhase == .active {
+        if comparesActiveProcessor {
             if incomingProcessor != nil, comparisonSelection == .equalized {
                 frames = min(frames, blendFrameCount - comparisonSelectionBlendedFrames)
             }
@@ -334,8 +337,11 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             result.completedTransition = true
             result.retiredProcessor = consume retiredProcessor
         }
-        if result.completedTransition, comparisonPhase == .entering {
-            comparisonPhase = .active
+        if result.completedTransition, let selection = incomingComparisonSelection {
+            incomingComparisonSelection = nil
+            comparesActiveProcessor = true
+            resetComparisonFades()
+            selectActiveComparisonBranch(selection)
             programmeLoudnessMatcher.reset()
         }
         result.programmeComparison = programmeComparisonSnapshot
@@ -447,7 +453,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
     }
 
     private mutating func beginComparisonExitIfReady() {
-        guard incomingProcessor != nil, comparisonPhase == .active, comparisonSelection == .equalized,
+        guard incomingProcessor != nil, comparesActiveProcessor, comparisonSelection == .equalized,
             comparisonSelectionBlendedFrames >= blendFrameCount, comparisonExitGainStart == nil
         else { return }
         let gain = programmeLoudnessMatcher.gains.equalized
@@ -460,7 +466,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
     }
 
     private mutating func finishProgrammeComparison() {
-        comparisonPhase = .inactive
+        comparesActiveProcessor = false
         resetComparisonFades()
         beginStandardTransition()
     }
