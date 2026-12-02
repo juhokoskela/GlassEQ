@@ -1464,6 +1464,30 @@ final class GlassEQAppModel {
         }
     }
 
+    var onboardingCompletionMessage: String {
+        guard processingIsLicensed else { return licenseBlockedStatusMessage() }
+        let state = (isGloballyBypassed || processingWasStopped) ? .bypassed : onboardingAudioCaptureState
+        switch state {
+        case .idle where !hasStartedAudio:
+            return localized(
+                "When you finish setup, GlassEQ will try to start the equalizer. macOS may ask you to allow system audio capture."
+            )
+        case .idle:
+            return localized("Open GlassEQ in the menu bar to check the status of the equalizer.")
+        case .pending:
+            return localized("GlassEQ is waiting to start audio processing. You can check its status in the menu bar.")
+        case .running(let outputName):
+            return localized(
+                "GlassEQ is processing \(outputName) with \(activeProfileName). It lives in the menu bar from here on.")
+        case .permissionDenied:
+            return localized("Allow GlassEQ under System Audio Recording in Privacy & Security.")
+        case .failed(let message):
+            return message
+        case .bypassed:
+            return localized("The equalizer is off. You can turn it on from the menu bar or Settings.")
+        }
+    }
+
     // Called when the onboarding window closes, finished or not. Audio must never stay parked
     // because someone dismissed the guide early.
     func finishOnboarding() {

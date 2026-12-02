@@ -103,7 +103,7 @@ enum OnboardingStep: Int, CaseIterable {
         case .preferences:
             localized("A couple of choices")
         case .done:
-            localized("You're set")
+            localized("Finish setup")
         }
     }
 
@@ -152,6 +152,11 @@ struct OnboardingView: View {
         OnboardingStep.sequence(includingLicense: model.onboardingLicenseState != nil)
     }
 
+    private var audioCaptureState: OnboardingAudioCaptureState {
+        let state = model.onboardingAudioCaptureState
+        return model.isGloballyBypassed && state == .idle ? .bypassed : state
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
@@ -198,7 +203,7 @@ struct OnboardingView: View {
     private var canSkipStep: Bool {
         switch step {
         case .license: model.onboardingLicenseState?.isSettled == false
-        case .audioCapture: model.onboardingAudioCaptureState == .idle
+        case .audioCapture: audioCaptureState == .idle || audioCaptureState.isFailure
         default: false
         }
     }
@@ -225,7 +230,7 @@ struct OnboardingView: View {
             }
         case .audioCapture:
             OnboardingAudioCaptureStep(
-                state: model.onboardingAudioCaptureState,
+                state: audioCaptureState,
                 requestAudio: { model.startAudioForOnboarding() },
                 openPrivacySettings: { model.openPrivacySettingsForOnboarding() }
             )
@@ -236,11 +241,7 @@ struct OnboardingView: View {
                 openSettings: { model.openSettings() }
             )
         case .done:
-            OnboardingDoneStep(
-                isRunning: model.isRunning,
-                outputName: model.currentOutputName,
-                profileName: model.activeProfileName
-            )
+            OnboardingDoneStep(model: model)
         }
     }
 }

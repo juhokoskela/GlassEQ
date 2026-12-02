@@ -3980,6 +3980,7 @@ struct GlassEQAppModelLifecycleTests {
             return
         }
         #expect(message.contains("Default output unavailable"))
+        #expect(model.onboardingCompletionMessage == message)
         #expect(model.needsMenuRecovery)
     }
 
@@ -3997,7 +3998,9 @@ struct GlassEQAppModelLifecycleTests {
             outputDelay: .zero
         )
 
+        #expect(model.onboardingCompletionMessage.contains("When you finish setup"))
         model.startAudioForOnboarding()
+        #expect(model.onboardingCompletionMessage.contains("waiting to start"))
         observers.observers[0].emit(.success(output))
         await waitUntil {
             if case .permissionDenied = model.onboardingAudioCaptureState {
@@ -4007,6 +4010,8 @@ struct GlassEQAppModelLifecycleTests {
         }
 
         #expect(model.onboardingAudioCaptureState == .permissionDenied(settingsError: nil))
+        #expect(model.onboardingCompletionMessage.contains("System Audio Recording"))
+        #expect(model.needsMenuRecovery)
         #expect(model.statusMessage.contains("System Settings"))
 
         engine.startError = nil
@@ -4018,6 +4023,10 @@ struct GlassEQAppModelLifecycleTests {
         }
 
         #expect(model.onboardingAudioCaptureState == .running(outputName: output.name))
+        #expect(model.onboardingCompletionMessage.contains(output.name))
+        #expect(model.onboardingCompletionMessage.contains(model.activeProfileName))
+        model.stop()
+        #expect(model.onboardingCompletionMessage.contains("equalizer is off"))
     }
 
     @Test
@@ -4029,15 +4038,19 @@ struct GlassEQAppModelLifecycleTests {
         let model = makeModel(
             initiallyBypassed: true, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero)
 
+        let offMessage = model.onboardingCompletionMessage
+        #expect(offMessage.contains("equalizer is off"))
         model.startAudioForOnboarding()
         try #require(await waitUntil { model.onboardingAudioCaptureState.isFailure })
         let observer = try #require(observers.observers.first)
         observer.clearStartError()
         model.startAudioForOnboarding()
         #expect(model.onboardingAudioCaptureState == .pending)
+        #expect(model.onboardingCompletionMessage == offMessage)
         try #require(await waitUntil { observer.startCalls == [true, true] })
         observer.emit(.success(output), reason: .initial)
         try #require(await waitUntil { model.onboardingAudioCaptureState == .bypassed })
+        #expect(model.onboardingCompletionMessage == offMessage)
         let headphones = makeOutput(uid: "headphones", name: "Headphones", id: 401)
         lookup.result = .success(headphones)
         observer.emit(.success(headphones), reason: .defaultOutputDevice)
@@ -7200,6 +7213,7 @@ struct LicenseActivationOnboardingTests {
         // Nothing was requested yet, so the capture step must not claim a failure.
         #expect(model.onboardingAudioCaptureState == .idle)
         #expect(model.statusMessage == localized("Activate a license to start processing"))
+        #expect(model.onboardingCompletionMessage == model.statusMessage)
 
         model.activateLicense(key: "GEQ1-FRESH")
         await waitUntil { model.onboardingLicenseState?.isSettled == true }

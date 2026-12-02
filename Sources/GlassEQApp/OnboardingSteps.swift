@@ -284,6 +284,7 @@ struct OnboardingAudioCaptureStep: View {
                     Button(localized("Open Privacy Settings"), action: openPrivacySettings)
                     Button(localized("Try Again"), action: requestAudio)
                         .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
                 }
                 .controlSize(.large)
             }
@@ -292,6 +293,7 @@ struct OnboardingAudioCaptureStep: View {
                 onboardingNote(message, style: Color.macOSSystemOrange)
                 Button(localized("Try Again"), action: requestAudio)
                     .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
             }
         case .bypassed:
             VStack(spacing: 10) {
@@ -390,26 +392,25 @@ private struct LaunchAtLoginRow: View {
 }
 
 struct OnboardingDoneStep: View {
-    let isRunning: Bool
-    let outputName: String
-    let profileName: String
+    let model: GlassEQAppModel
 
     var body: some View {
         VStack(spacing: 20) {
-            Image(systemName: "checkmark.circle.fill")
+            Image(systemName: model.isRunning ? "checkmark.circle.fill" : "menubar.rectangle")
                 .font(.system(size: 64))
-                .foregroundStyle(Color.macOSSystemGreen)
+                .foregroundStyle(model.isRunning ? Color.macOSSystemGreen : .secondary)
                 .accessibilityHidden(true)
             OnboardingStep.done.heading(font: .largeTitle)
-            onboardingNote(
-                isRunning
-                    ? localized(
-                        "GlassEQ is processing \(outputName) with \(profileName). It lives in the menu bar from here on."
-                    )
-                    : localized(
-                        "GlassEQ is in the menu bar. It will start processing as soon as it can capture system audio."),
-                font: .title3
-            )
+            onboardingNote(model.onboardingCompletionMessage, font: .title3)
+            if model.needsMenuRecovery {
+                onboardingNote(
+                    model.retryPlayback == .muted
+                        ? localized(
+                            "Playback is muted. Open GlassEQ in the menu bar and choose Retry Audio Engine or Play Without EQ."
+                        )
+                        : localized("Open GlassEQ in the menu bar and choose Retry Audio Engine.")
+                )
+            }
             onboardingNote(localized("You can reopen this guide from the Output tab in Settings."), style: .tertiary)
         }
         .frame(maxWidth: .infinity)
