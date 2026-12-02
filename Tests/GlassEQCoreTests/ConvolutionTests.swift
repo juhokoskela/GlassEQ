@@ -53,6 +53,22 @@ struct ConvolutionTests {
         }
     }
 
+    @Test(arguments: [46.875, 750.0, 18_000.0])
+    func curveCompilerInterpolatesDistinctNearbyFrequencies(_ frequency: Double) throws {
+        let points = [
+            EQMagnitudePoint(frequency: 1, gainDB: 0),
+            EQMagnitudePoint(frequency: frequency, gainDB: -6),
+            EQMagnitudePoint(frequency: frequency.nextUp.nextUp, gainDB: 6),
+            EQMagnitudePoint(frequency: 24_000, gainDB: 0),
+        ]
+        let midpointGain = MinimumPhaseFIRCompiler.interpolatedGainDB(frequency: frequency.nextUp, points: points)
+        #expect(abs(midpointGain) < 1e-10)
+
+        let impulse = try MinimumPhaseFIRCompiler.compile(points: points, sampleRate: 48_000)
+        let measuredGain = impulseMagnitudeDB(samples: impulse, frequency: frequency, sampleRate: 48_000)
+        #expect(abs(measuredGain + 6) < 0.001)
+    }
+
     @Test
     func curveCompilerUsesIdentityAboveRouteCeilingRegardlessOfPointOrder() throws {
         let sortedPoints = [

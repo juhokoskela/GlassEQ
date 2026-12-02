@@ -235,9 +235,17 @@ public enum MinimumPhaseFIRCompiler {
 
         let lower = points[lowerIndex]
         let upper = points[upperIndex]
-        let lowerLog = log(lower.frequency)
-        let upperLog = log(upper.frequency)
-        let fraction = (log(frequency) - lowerLog) / (upperLog - lowerLog)
+        let width = upper.frequency - lower.frequency
+        let fraction: Double
+        if width <= lower.frequency * Double.ulpOfOne.squareRoot() {
+            // Subtracting rounded logarithms can erase the spacing between nearby frequencies.
+            fraction =
+                log1p((frequency - lower.frequency) / lower.frequency)
+                / log1p(width / lower.frequency)
+        } else {
+            let lowerLog = log(lower.frequency)
+            fraction = (log(frequency) - lowerLog) / (log(upper.frequency) - lowerLog)
+        }
         return lower.gainDB + (upper.gainDB - lower.gainDB) * fraction
     }
 
