@@ -1,3 +1,4 @@
+import GlassEQProfileImport
 import GlassEQSettingsIPC
 import SwiftUI
 
@@ -25,23 +26,28 @@ struct SettingsFileImportChoice {
 
 struct ProfileImportSheet: View {
     @Bindable var controller: SettingsController
-    @State private var model = ProfileImportModel()
+    var catalogueClient = AutoEQRepositoryClient()
+    @State private var fileImport = ProfileImportModel()
+    @State private var catalogueImport = ProfileImportModel()
 
     var body: some View {
+        let isCommitting = fileImport.isCommitInFlight || catalogueImport.isCommitInFlight
         SidebarSheet(title: localized("Import Profile")) {
             List(ProfileImportRoute.allCases, id: \.self, selection: $controller.importRoute) { route in
-                route.label.selectionDisabled(model.isCommitInFlight)
+                route.label.selectionDisabled(isCommitting)
             }
-            .disabled(model.isCommitInFlight)
+            .disabled(isCommitting)
         } detail: {
-            switch controller.importRoute {
-            case .autoEQ:
-                AutoEQImportPane(controller: controller, model: model)
-            case .text:
-                TextProfileImportPane(controller: controller, model: model)
+            TabView(selection: $controller.importRoute) {
+                Tab(value: ProfileImportRoute.autoEQ) {
+                    AutoEQImportPane(controller: controller, model: catalogueImport, client: catalogueClient)
+                }
+                Tab(value: ProfileImportRoute.text) {
+                    TextProfileImportPane(controller: controller, model: fileImport)
+                }
             }
         }
-        .interactiveDismissDisabled(model.isCommitInFlight)
+        .interactiveDismissDisabled(isCommitting)
     }
 }
 

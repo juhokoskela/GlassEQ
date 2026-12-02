@@ -4,6 +4,7 @@ import SwiftUI
 struct AutoEQImportPane: View {
     var controller: SettingsController
     var model: ProfileImportModel
+    let client: AutoEQRepositoryClient
 
     @Environment(\.dismiss) private var dismiss
     @State private var entries: [AutoEQCatalogueEntry] = []
@@ -13,8 +14,6 @@ struct AutoEQImportPane: View {
     @State private var profileKind = AutoEQProfileKind.responseCurve
     @State private var isLoading = true
     @State private var reloadToken = 0
-
-    private let client = AutoEQRepositoryClient()
 
     var body: some View {
         ProfileImportPane(
@@ -70,7 +69,7 @@ struct AutoEQImportPane: View {
             }
         }
         .task(id: reloadToken) {
-            await loadCatalogue()
+            if entries.isEmpty { await loadCatalogue() }
         }
     }
 

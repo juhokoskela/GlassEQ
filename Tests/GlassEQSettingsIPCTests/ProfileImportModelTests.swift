@@ -1,3 +1,4 @@
+import GlassEQProfileImport
 import SwiftUI
 import Testing
 @testable import GlassEQSettingsUI
@@ -5,6 +6,38 @@ import Testing
 @MainActor
 @Suite
 struct ProfileImportModelTests {
+    @Test
+    func fileImportKeepsPastedSettingsWhenVisitingTheCatalogue() throws {
+        _ = NSApplication.shared
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfflineCatalogue.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let controller = SettingsController(model: GlassEQSettingsViewModel())
+        let sheet = ProfileImportSheet(
+            controller: controller, catalogueClient: AutoEQRepositoryClient(session: session))
+        let host = NSHostingView(rootView: sheet)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 820, height: 580),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        func textArea(in view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView, !text.isFieldEditor { return text }
+            return view.subviews.lazy.compactMap { textArea(in: $0) }.first
+        }
+
+        host.layoutSubtreeIfNeeded()
+        let editor = try #require(textArea(in: host))
+        let settings = "Preamp: -6 dB\nFilter 1: ON PK Fc 80 Hz Gain 4 dB Q 1.4"
+        editor.insertText(settings, replacementRange: editor.selectedRange())
+        controller.importRoute = .autoEQ
+        host.layoutSubtreeIfNeeded()
+        #expect(textArea(in: host) == nil)
+        controller.importRoute = .text
+        host.layoutSubtreeIfNeeded()
+        #expect(textArea(in: host)?.string == settings)
+    }
+
     @Test
     func changingSelectionCancelsPreparationAndPreservesTheNewCommit() async {
         let model = ProfileImportModel()
@@ -54,4 +87,11 @@ struct ProfileImportModelTests {
         #expect(added == ["Second"])
         #expect(model.phase == .idle)
     }
+}
+
+private final class OfflineCatalogue: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
+    override func stopLoading() {}
 }
