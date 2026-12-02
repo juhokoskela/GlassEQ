@@ -629,12 +629,14 @@ private struct BiquadMagnitudeSquared {
         }
     }
 
-    private var numerator: Terms
-    private var denominator: Terms
+    private let numerator: Terms
+    private let denominator: Terms
+    private let stationaryPoints: [Double]
 
     init(_ coefficients: RenderBiquadCoefficients) {
         numerator = Terms(Double(coefficients.b0), Double(coefficients.b1), Double(coefficients.b2))
         denominator = Terms(1, Double(coefficients.a1), Double(coefficients.a2))
+        stationaryPoints = Self.stationaryPoints(numerator: numerator, denominator: denominator)
     }
 
     func ratio(at position: Double) -> Double {
@@ -646,17 +648,14 @@ private struct BiquadMagnitudeSquared {
     }
 
     func maximumRatio(lower: Double, upper: Double) -> Double {
-        let candidates =
-            [lower, upper]
-            + stationaryPoints().filter {
-                $0 > lower && $0 < upper
-            }
-        return candidates.reduce(0.0) { maximum, position in
-            max(maximum, ratio(at: position))
-        }.nextUp
+        var maximum = max(ratio(at: lower), ratio(at: upper))
+        for position in stationaryPoints where position > lower && position < upper {
+            maximum = max(maximum, ratio(at: position))
+        }
+        return maximum.nextUp
     }
 
-    private func stationaryPoints() -> [Double] {
+    private static func stationaryPoints(numerator: Terms, denominator: Terms) -> [Double] {
         let n = numerator.polynomial
         let d = denominator.polynomial
         let quadratic = n.quadratic * d.linear - n.linear * d.quadratic
