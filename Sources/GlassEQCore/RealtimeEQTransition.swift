@@ -383,12 +383,18 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
                 if comparisonSelectionBlendedFrames >= blendFrameCount {
                     comparisonSelectionWeight = selectionTarget
                 }
-                for channel in 0..<channelCount {
-                    let equalizedSample = samples[sampleIndex + channel] * match.equalized
-                    let referenceSample = alternate[sampleIndex + channel] * match.reference
-                    samples[sampleIndex + channel] =
-                        equalizedSample
-                        + (referenceSample - equalizedSample) * comparisonSelectionWeight
+                for index in sampleIndex..<(sampleIndex + channelCount) {
+                    switch comparisonSelectionWeight {
+                    case 0:
+                        samples[index] *= match.equalized
+                    case 1:
+                        samples[index] = alternate[index] * match.reference
+                    default:
+                        let equalized = samples[index] * match.equalized
+                        let reference = alternate[index] * match.reference
+                        samples[index] =
+                            equalized * (1 - comparisonSelectionWeight) + reference * comparisonSelectionWeight
+                    }
                 }
                 sampleIndex += channelCount
             }

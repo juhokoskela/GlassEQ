@@ -1405,6 +1405,31 @@ struct EQCoreTests {
     }
 
     @Test
+    func filtersOffKeepsTheReferenceWhenTheEqualizedBranchIsLouder() throws {
+        let rate = 48_000.0
+        let draft = EQProfile(
+            name: "Treble", mode: .parametric,
+            filters: (0..<3).map { _ in EQFilter(kind: .highShelf, frequency: 1_000, gainDB: 60) })
+        try ProfilePersistence.validate(ProfileStore(profiles: [draft]))
+        let config = try EQRenderConfiguration.prepare(profile: draft, sampleRate: rate, channelCount: 1)
+        var transition = monoTransition(
+            .flatParametric, sampleRate: rate, maximumFrames: 128,
+            warmupSeconds: 0, blendSeconds: 4 / rate)
+        var candidate: EQProcessor? = EQProcessor(renderConfiguration: config)
+        let began = transition.beginProgrammeComparison(equalizedProcessor: &candidate)
+        #expect(began)
+        transition.setProgrammeComparisonSelection(.reference)
+
+        let cycle: [Float] = [0.25, 0.375, 0.25, 0, -0.25, -0.375, -0.25, -0.0]
+        let input = (0..<128).map { cycle[$0 % cycle.count] }
+        var output = input
+        let result = transition.render(&output, channels: 1)
+        #expect(result.programmeComparison.selection == .reference)
+        #expect(!result.programmeComparison.isReady)
+        #expect(output[8...].map(\.bitPattern) == input[8...].map(\.bitPattern))
+    }
+
+    @Test
     func filtersOffPassesThroughChannelsBeyondThePreparedBank() {
         let rate = 48_000.0
         var profile = EQProfile.flatParametric
@@ -1461,7 +1486,12 @@ struct EQCoreTests {
         }
         _ = render(4)
         transition.setProgrammeComparisonSelection(.reference)
-        _ = render(4)
+        let ramp = render(4, input: 0.25)
+        let weights: [Float] = [0, 7.0 / 27, 20.0 / 27, 1]
+        for (frame, weight) in weights.enumerated() {
+            #expect(abs(ramp[2 * frame] - (1 + weight) * 0.0625) < 0.000_001)
+            #expect(abs(ramp[2 * frame + 1] - (1 + weight) * 0.03125) < 0.000_001)
+        }
         #expect(render(1, input: 0.25) == [0.125, 0.0625])
         _ = render(251)
         transition.setProgrammeComparisonSelection(.equalized)
