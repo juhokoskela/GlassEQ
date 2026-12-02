@@ -63,8 +63,9 @@ struct SettingsIPCTests {
             errorMessage: nil
         )
 
-        #expect(failure.shouldClearExistingSelection)
-        #expect(!cancellation.shouldClearExistingSelection)
+        #expect(failure.shouldClearExistingSelection(hasFilePreview: true))
+        #expect(!failure.shouldClearExistingSelection(hasFilePreview: false))
+        #expect(!cancellation.shouldClearExistingSelection(hasFilePreview: true))
     }
 
     @Test(arguments: [

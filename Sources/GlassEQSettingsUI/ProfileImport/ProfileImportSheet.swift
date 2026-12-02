@@ -18,8 +18,8 @@ struct SettingsFileImportChoice {
     var selection: SettingsFileImportSelectionDTO?
     var errorMessage: String?
 
-    var shouldClearExistingSelection: Bool {
-        errorMessage != nil
+    func shouldClearExistingSelection(hasFilePreview: Bool) -> Bool {
+        hasFilePreview && errorMessage != nil
     }
 }
 
