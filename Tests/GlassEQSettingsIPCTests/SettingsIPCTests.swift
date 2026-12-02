@@ -630,9 +630,9 @@ struct SettingsIPCTests {
         #expect(!controller.hasUnsavedDraft)
     }
 
-    @Test
+    @Test(arguments: [false, true])
     @MainActor
-    func commandSnapshotPreservesEditsMadeWhileCommandWasPending() async {
+    func applyingPreservesSelectionChangedAfterTheClick(beforeDispatch: Bool) async {
         let first = EQProfile(name: "First", mode: .parametric, filters: [])
         let second = EQProfile(name: "Second", mode: .parametric, filters: [])
         let dispatched = profileSnapshot([first, second], selected: first)
@@ -641,8 +641,10 @@ struct SettingsIPCTests {
         let client = ScriptedSettingsCommandClient(publishing: latest)
         let model = client.makeModel(snapshot: dispatched)
         let controller = SettingsController(model: model)
-        client.onPerform = {
+        if beforeDispatch {
             controller.selectProfile(second.id)
+        } else {
+            client.onPerform = { controller.selectProfile(second.id) }
         }
 
         await controller.dispatch(.applyProfile(first))
@@ -650,6 +652,127 @@ struct SettingsIPCTests {
         #expect(controller.selectedProfileID == second.id)
         #expect(controller.draftProfile == second)
         #expect(controller.snapshot.statusMessage == "Command completed")
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor
+    func revertingWhileSavingPreservesTheNewerDraft(assignToOutput: Bool, reconcileBeforeReply: Bool) async {
+        let original = EQProfile.flatParametric
+        let initial = profileSnapshot([original], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -4
+        let submitted = controller.draftProfile
+        let committed = profileSnapshot([submitted], selected: submitted)
+        client.onPerform = {
+            controller.revertDraft()
+            model.accept(snapshot: committed)
+            if reconcileBeforeReply { controller.reconcileWithSnapshot() }
+        }
+
+        await controller.dispatch(
+            assignToOutput ? .useProfileForCurrentOutput(submitted, outputUID: "speakers") : .applyProfile(submitted))
+        controller.reconcileWithSnapshot()
+
+        #expect(controller.draftProfile == original)
+        #expect(controller.hasUnsavedDraft)
+        controller.revertDraft()
+        #expect(controller.draftProfile == submitted)
+        #expect(!controller.hasUnsavedDraft)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor
+    func reselectingAPendingSaveFollowsTheLibraryUntilEdited(editAfterReselect: Bool, reconcileBeforeReply: Bool) async
+    {
+        let original = EQProfile.flatParametric
+        let other = EQProfile.flatGraphic10
+        let initial = profileSnapshot([original, other], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -4
+        let submitted = controller.draftProfile
+        client.onPerform = {
+            controller.requestSelection(other.id)
+            #expect(controller.pendingSelection == other.id)
+            controller.selectProfile(other.id)
+            controller.isDiscardSelectionPresented = false
+            controller.requestSelection(original.id)
+            if editAfterReselect {
+                controller.draftProfile.preampDB = -7
+                controller.draftProfile.preampDB = original.preampDB
+            }
+            model.accept(snapshot: profileSnapshot([original, other, .flatGraphic31], selected: original))
+            controller.reconcileWithSnapshot()
+            model.accept(snapshot: profileSnapshot([submitted, other, .flatGraphic31], selected: submitted))
+            if reconcileBeforeReply { controller.reconcileWithSnapshot() }
+        }
+
+        await controller.dispatch(.applyProfile(submitted))
+        controller.reconcileWithSnapshot()
+
+        #expect(controller.draftProfile == (editAfterReselect ? original : submitted))
+        #expect(controller.hasUnsavedDraft == editAfterReselect)
+    }
+
+    @Test
+    @MainActor
+    func supersededAssignmentLeavesAnIdenticalPendingSaveTracked() async {
+        let original = EQProfile.flatParametric
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: profileSnapshot([original], selected: original))
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -4
+        let submitted = controller.draftProfile
+        let command = SettingsCommand.useProfileForCurrentOutput(submitted, outputUID: "speakers")
+        let first = Task { await controller.dispatch(command) }
+        let firstReply = await client.waitForNextCommand()
+        let second = Task { await controller.dispatch(command) }
+        let secondReply = await client.waitForNextCommand()
+
+        controller.revertDraft()
+        firstReply.resume(throwing: SettingsCommandFailure(message: "Superseded"))
+        #expect(await first.value == nil)
+        #expect(!controller.hasUnsavedDraft)
+        model.accept(snapshot: profileSnapshot([submitted], selected: submitted))
+        controller.reconcileWithSnapshot()
+        secondReply.resume()
+        #expect(await second.value != nil)
+
+        #expect(controller.draftProfile == original)
+        #expect(controller.hasUnsavedDraft)
+    }
+
+    @Test
+    @MainActor
+    func coalescedRepliesPreserveAnEditBackToAnEarlierSubmittedValue() async {
+        let original = EQProfile.flatParametric
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: profileSnapshot([original], selected: original))
+        let controller = SettingsController(model: model)
+
+        controller.draftProfile.preampDB = -4
+        let first = controller.draftProfile
+        let firstSave = Task { await controller.dispatch(.applyProfile(first)) }
+        let firstReply = await client.waitForNextCommand()
+        controller.draftProfile.preampDB = -7
+        let second = controller.draftProfile
+        let secondSave = Task { await controller.dispatch(.applyProfile(second)) }
+        let secondReply = await client.waitForNextCommand()
+        controller.draftProfile.preampDB = -4
+
+        model.accept(snapshot: profileSnapshot([first], selected: first))
+        firstReply.resume()
+        model.accept(snapshot: profileSnapshot([second], selected: second))
+        secondReply.resume()
+        controller.reconcileWithSnapshot()
+        #expect(await firstSave.value != nil)
+        #expect(await secondSave.value != nil)
+
+        #expect(controller.draftProfile == first)
+        #expect(controller.hasUnsavedDraft)
     }
 
     @Test
@@ -1677,6 +1800,14 @@ private final class ScriptedSettingsCommandClient: SettingsCommanding {
         let model = GlassEQSettingsViewModel(snapshot: snapshot, client: self)
         self.model = model
         return model
+    }
+
+    func waitForNextCommand() async -> CheckedContinuation<Void, any Error> {
+        await withCheckedContinuation { entered in
+            onPerform = {
+                try await withCheckedThrowingContinuation { reply in entered.resume(returning: reply) }
+            }
+        }
     }
 
     func perform(_ command: SettingsCommand) async throws -> SettingsCommandResponse {
