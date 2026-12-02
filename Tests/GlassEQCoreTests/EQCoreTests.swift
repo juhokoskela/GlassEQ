@@ -593,6 +593,61 @@ struct EQCoreTests {
     }
 
     @Test
+    func neutralBandsPreserveTheInputFlushAndLeavePassFiltersActive() throws {
+        let neutral = [FilterKind.peak, .lowShelf, .highShelf].map {
+            EQFilter(kind: $0, frequency: 1, gainDB: 0, q: 100)
+        }
+        let profile = EQProfile(name: "Neutral", mode: .parametric, filters: neutral)
+        let prepared = try EQRenderConfiguration.prepare(profile: profile, sampleRate: 48_000, channelCount: 1)
+        #expect(prepared.configuration.coefficients == Array(repeating: .identity, count: neutral.count))
+        for kind in [FilterKind.lowPass, .highPass] {
+            #expect(
+                BiquadCoefficients.make(filter: EQFilter(kind: kind, frequency: 1_000), sampleRate: 48_000) != .identity
+            )
+        }
+
+        let threshold: Float = 1e-20
+        let input: [Float] = [
+            0, threshold.nextDown, -threshold.nextDown, threshold, -threshold, 0.25,
+            .greatestFiniteMagnitude, -.greatestFiniteMagnitude, .infinity, -.infinity, .nan,
+        ]
+        var processor = EQProcessor(renderConfiguration: prepared)
+        var samples = input
+        let diagnostics = samples.withUnsafeMutableBufferPointer {
+            processor.processInterleavedLinearlyWithDiagnostics($0, frameCount: $0.count, channelCount: 1)
+        }
+        #expect(
+            samples == [
+                0, 0, 0, threshold, -threshold, 0.25, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, 0, 0, 0,
+            ])
+        #expect(diagnostics.nonFiniteSamples == 3)
+    }
+
+    @Test
+    func enablingAndDisablingANeutralBandKeepsOtherFilterHistory() throws {
+        let lowPass = EQFilter(kind: .lowPass, frequency: 1_000)
+        let band = EQFilter(kind: .peak, frequency: 3_000, gainDB: 6)
+        var profile = EQProfile(name: "Edited", mode: .parametric, filters: [lowPass, band])
+        profile.filters[1].gainDB = 0
+        var processor = monoProcessor(profile, sampleRate: 48_000)
+        var reference = monoProcessor(
+            EQProfile(name: "Low pass", mode: .parametric, filters: [lowPass]), sampleRate: 48_000)
+        var newBand = monoProcessor(EQProfile(name: "Band", mode: .parametric, filters: [band]), sampleRate: 48_000)
+
+        #expect(processor.processSample(0.5, channel: 0) == reference.processSample(0.5, channel: 0))
+        for gain in [band.gainDB, 0] {
+            profile.filters[1].gainDB = gain
+            processor.applyPreparedConfiguration(
+                try EQRenderConfiguration.prepare(profile: profile, sampleRate: 48_000, channelCount: 1))
+            for _ in 0..<8 {
+                let tail = reference.processSample(0, channel: 0)
+                let expected = gain == 0 ? tail : newBand.processSample(tail, channel: 0)
+                #expect(processor.processSample(0, channel: 0) == expected)
+            }
+        }
+    }
+
+    @Test
     func graphicProfilesHaveExpectedBandCounts() {
         #expect(EQProfile.flatGraphic10.filters.count == 10)
         #expect(EQProfile.flatGraphic31.filters.count == 31)

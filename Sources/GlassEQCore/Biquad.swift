@@ -67,6 +67,13 @@ public struct BiquadCoefficients: Equatable, Sendable {
             return .identity
         }
 
+        if filter.gainDB == 0, filter.q.isFinite {
+            switch filter.kind {
+            case .peak, .lowShelf, .highShelf: return .identity
+            case .highPass, .lowPass: break
+            }
+        }
+
         let frequency = max(filter.frequency, 1)
         let q = max(filter.q, 0.000_1)
         let omega = 2 * Double.pi * frequency / sampleRate
@@ -192,10 +199,8 @@ public struct BiquadState: Sendable {
     }
 
     private static func flushDenormal(_ value: Float) -> Float {
-        guard value.isFinite, abs(value) >= denormalFlushThreshold else {
-            return 0
-        }
-        return value
+        let magnitude = abs(value)
+        return magnitude >= denormalFlushThreshold && magnitude <= .greatestFiniteMagnitude ? value : 0
     }
 }
 

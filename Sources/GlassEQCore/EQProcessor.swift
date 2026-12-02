@@ -69,7 +69,7 @@ public struct EQConfiguration: Equatable, Sendable {
 
 private struct RenderChannel: Sendable {
     let gain: Float
-    let filters: Range<Int>
+    let filterIndices: [Int]
 }
 
 public struct EQRenderConfiguration: Sendable {
@@ -124,7 +124,12 @@ public struct EQRenderConfiguration: Sendable {
         self.channels = configuration.channelConfigurations.map { channel in
             let start = coefficients.count
             coefficients.append(contentsOf: channel.coefficients.map(RenderBiquadCoefficients.init))
-            return RenderChannel(gain: channel.preampLinearGain, filters: start..<coefficients.count)
+            // The first section also flushes tiny and nonfinite input. Later identity sections
+            // receive an already flushed sample. State slots stay aligned across profile edits.
+            let indices = channel.coefficients.indices.compactMap { index in
+                index == 0 || channel.coefficients[index] != .identity ? start + index : nil
+            }
+            return RenderChannel(gain: channel.preampLinearGain, filterIndices: indices)
         }
         self.coefficients = coefficients
     }
@@ -270,7 +275,9 @@ public struct EQProcessor: ~Copyable, Sendable {
     public mutating func applyPreparedConfiguration(_ renderConfiguration: EQRenderConfiguration) {
         if configuration.channelCount != renderConfiguration.configuration.channelCount
             || configuration.sampleRate != renderConfiguration.configuration.sampleRate
-            || !prepared.channels.elementsEqual(renderConfiguration.channels, by: { $0.filters == $1.filters })
+            || !configuration.channelConfigurations.elementsEqual(
+                renderConfiguration.configuration.channelConfigurations,
+                by: { $0.coefficients.count == $1.coefficients.count })
         {
             states = Array(repeating: BiquadState(), count: renderConfiguration.coefficients.count)
         } else {
@@ -469,7 +476,7 @@ public struct EQProcessor: ~Copyable, Sendable {
         for _ in 0..<frameCount {
             var value = samples[index] * channel.gain
             if protectOutput {
-                for filter in channel.filters {
+                for filter in channel.filterIndices {
                     value = states[filter].process(value, coefficients: coefficients[filter])
                 }
                 let protected = Self.saturate(value)
@@ -478,7 +485,7 @@ public struct EQProcessor: ~Copyable, Sendable {
             } else {
                 var nonFinite = !value.isFinite
                 if nonFinite { value = 0 }
-                for filter in channel.filters {
+                for filter in channel.filterIndices {
                     let result = states[filter].processWithDiagnostics(
                         value, coefficients: coefficients[filter])
                     value = result.sample
