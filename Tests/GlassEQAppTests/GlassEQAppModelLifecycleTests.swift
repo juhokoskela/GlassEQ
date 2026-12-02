@@ -371,7 +371,7 @@ struct GlassEQAppModelLifecycleTests {
         #expect(diagnostics.recovery.runtimeRebuilds == 0)
         #expect(diagnostics.observation.runtimeStartedAt != nil)
 
-        try model.setAggregateBufferMode(.frames32, for: #require(model.settingsSnapshot().aggregateBuffer.route))
+        try await model.setAggregateBufferMode(.frames32, for: #require(model.settingsSnapshot().aggregateBuffer.route))
         await waitUntil {
             engine.startCalls.count == 2 && model.currentOutputBufferFrameSize == 32
         }
@@ -546,16 +546,16 @@ struct GlassEQAppModelLifecycleTests {
         #expect(notifier.bluetoothNoticeCount == (OnboardingState.isComplete ? 1 : 0))
 
         let route = try #require(model.settingsSnapshot().aggregateBuffer.route)
-        try model.setAggregateBufferMode(.frames16, for: route)
+        try await model.setAggregateBufferMode(.frames16, for: route)
         await waitUntil { model.settingsSnapshot().aggregateBuffer.isAvailable && engine.startCalls.count == 2 }
         #expect(engine.startCalls.last?.aggregateBufferFrameSize == 16)
         #expect(model.settingsSnapshot().aggregateBuffer.mode == .frames16)
 
-        try model.setAggregateBufferMode(.frames128, for: route)
+        try await model.setAggregateBufferMode(.frames128, for: route)
         await waitUntil { model.settingsSnapshot().aggregateBuffer.isAvailable && engine.startCalls.count == 3 }
         #expect(engine.startCalls.last?.aggregateBufferFrameSize == 128)
 
-        try model.setAggregateBufferMode(.automatic, for: route)
+        try await model.setAggregateBufferMode(.automatic, for: route)
         await waitUntil { model.settingsSnapshot().aggregateBuffer.isAvailable && engine.startCalls.count == 4 }
         #expect(engine.startCalls.last?.aggregateBufferFrameSize == 64)
         #expect(model.settingsSnapshot().aggregateBuffer.mode == .automatic)
@@ -628,7 +628,7 @@ struct GlassEQAppModelLifecycleTests {
         )
 
         await startOnOutput(output, model: model, engine: engine, observers: observers)
-        try model.setAggregateBufferMode(.frames16, for: #require(model.settingsSnapshot().aggregateBuffer.route))
+        try await model.setAggregateBufferMode(.frames16, for: #require(model.settingsSnapshot().aggregateBuffer.route))
         await waitUntil {
             engine.startCalls.count == 2
                 && engine.startCalls[1].aggregateBufferFrameSize == 16
@@ -678,7 +678,7 @@ struct GlassEQAppModelLifecycleTests {
         )
 
         await startOnOutput(output, model: model, engine: engine, observers: observers)
-        try model.setAggregateBufferMode(.frames16, for: #require(model.settingsSnapshot().aggregateBuffer.route))
+        try await model.setAggregateBufferMode(.frames16, for: #require(model.settingsSnapshot().aggregateBuffer.route))
         await waitUntil {
             engine.startCalls.count == 2
                 && engine.startCalls[1].aggregateBufferFrameSize == 16
@@ -730,7 +730,7 @@ struct GlassEQAppModelLifecycleTests {
         )
 
         await startOnOutput(output, model: model, engine: engine, observers: observers)
-        try model.setAggregateBufferMode(.frames16, for: #require(model.settingsSnapshot().aggregateBuffer.route))
+        try await model.setAggregateBufferMode(.frames16, for: #require(model.settingsSnapshot().aggregateBuffer.route))
         await waitUntil {
             engine.startCalls.count == 2
                 && engine.startCalls[1].aggregateBufferFrameSize == 16
@@ -882,7 +882,8 @@ struct GlassEQAppModelLifecycleTests {
             await waitUntil {
                 engine.snapshotMetricsCallCount >= snapshotCount + 2
             }
-            try model.setAggregateBufferMode(.automatic, for: #require(model.settingsSnapshot().aggregateBuffer.route))
+            try await model.setAggregateBufferMode(
+                .automatic, for: #require(model.settingsSnapshot().aggregateBuffer.route))
             await waitUntil {
                 engine.startCalls.count == expectedStartCount
             }
@@ -982,9 +983,15 @@ struct GlassEQAppModelLifecycleTests {
             .setAggregateBufferMode(.frames128, route: displayed), .retryAutomaticAggregateBuffer(route: displayed),
         ]
 
-        settlement.hold()
         lookup.result = .success(next)
         engine.nativeOutputStreamIndex = nextRoute.nativeOutputStreamIndex
+        for command in commands {
+            await #expect(throws: SettingsCommandFailure.self) { _ = try await model.performSettingsCommand(command) }
+        }
+        try #require(await waitUntil { model.settingsSnapshot().aggregateBuffer.isAvailable })
+        #expect(engine.startCalls.count == 1)
+
+        settlement.hold()
         observer.emit(.success(next), reason: reason)
         try #require(await waitUntil { settlement.waitCount == 1 })
         #expect(!model.settingsSnapshot().aggregateBuffer.isAvailable)
@@ -1002,6 +1009,38 @@ struct GlassEQAppModelLifecycleTests {
         #expect(model.settingsSnapshot().aggregateBuffer.mode == .frames64)
         #expect(await model.flushStoreBeforeQuit())
         #expect(ProfilePersistence.load(from: url).store.fixedBuffers == store.fixedBuffers)
+    }
+
+    @Test
+    func bufferChangeDoesNotOutliveTheRendererWhileCheckingTheDefaultOutput() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let output = makeOutput()
+        let engine = FakeAudioEngine()
+        engine.reflectPreferredAggregateBufferFrameSize = true
+        let observers = FakeDefaultOutputObserverFactory()
+        let lookup = FakeDefaultOutputLookup(.success(output))
+        let model = makeModel(
+            bypassDefaults: InMemoryBypassDefaults(bypassed: false), storeURL: url, engine: engine, lookup: lookup,
+            observers: observers, outputDelay: .zero)
+        defer { model.stop() }
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        let route = try #require(model.settingsSnapshot().aggregateBuffer.route)
+        let gate = OutputSettlementGate()
+        gate.hold()
+        lookup.blockNextLookup(gate)
+        let pending = Task { try await model.performSettingsCommand(.setAggregateBufferMode(.frames128, route: route)) }
+        defer { gate.release(); pending.cancel() }
+        try #require(await waitUntil { gate.waitCount == 1 })
+        model.menuProcessingEnabled = false
+        try #require(await waitUntil { !engine.holdsProcessingMute })
+        model.menuProcessingEnabled = true
+        try #require(await waitUntil { model.settingsSnapshot().aggregateBuffer.route == route })
+        gate.release()
+
+        await #expect(throws: SettingsCommandFailure.self) { _ = try await pending.value }
+        #expect(engine.startCalls.map(\.aggregateBufferFrameSize) == [16, 16])
+        #expect((model.profileStore.fixedBuffers ?? []).isEmpty)
     }
 
     @Test(arguments: [false, true])
@@ -1028,8 +1067,8 @@ struct GlassEQAppModelLifecycleTests {
         _ = try await model.performSettingsCommand(.setAggregateBufferMode(.frames32, route: route))
         #expect(!settings.snapshot.aggregateBuffer.isAvailable)
         #expect(!settings.snapshot.programmeComparison.isActive)
-        #expect(throws: SettingsCommandFailure.self) {
-            try model.setAggregateBufferMode(.frames64, for: route)
+        await #expect(throws: SettingsCommandFailure.self) {
+            try await model.setAggregateBufferMode(.frames64, for: route)
         }
         engine.unblock(.start(outputUID: output.uid))
         try #require(

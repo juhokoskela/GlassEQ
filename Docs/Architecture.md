@@ -25,7 +25,7 @@ Nominal-rate and stream-format notifications bypass ordinary coalescing. The app
 
 The Equalizer switch controls every output. Turning it off releases capture and restores direct system playback. The app keeps following the macOS output while bypassed, so profiles and assignments can change before processing resumes. The menu and Settings share this switch. Its value is stored in local preferences and excluded from portable profile libraries. Importing a library never changes the switch.
 
-Settings enables output assignment when the latest device observation matches the route the app has handled. Buffer changes and retries carry the displayed output UID, native stream index and sample rate. The app accepts them only while that route is confirmed and running. If the device disappears, the menu labels it **Last Output** and support reports retain its UID and saved mapping.
+Settings enables output assignment when the latest device observation matches the route the app has handled. Buffer changes and retries carry the displayed output UID, native stream index and sample rate. Before saving a buffer choice or rebuilding, the app reads the current default output and native stream again and checks that the same renderer is still running. If the device disappears, the menu labels it **Last Output** and support reports retain its UID and saved mapping.
 
 After qualification, the engine publishes the aggregate, IOProc, runtime, device-scoped taps, output, and profile together. A rebuild detaches that state and reuses the taps only when the output UID, stream index, and nominal rate still match. The global mute has its own lifetime.
 

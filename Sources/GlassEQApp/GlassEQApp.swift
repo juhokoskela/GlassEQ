@@ -3462,13 +3462,28 @@ final class GlassEQAppModel {
         restartEngineWithActiveProfile()
     }
 
+    @concurrent
+    private static func defaultOutputMatchesBufferRoute(
+        _ route: AggregateAudioRouteFingerprint, output: AudioOutputDevice,
+        lookup: any DefaultOutputLookingUp, engine: any AudioEngineControlling
+    ) async -> Bool {
+        guard let current = await lookup.readDefaultOutput(), current.matchesRenderRoute(output) else { return false }
+        return (try? engine.aggregateRouteFingerprint(for: current)) == route
+    }
+
     func setAggregateBufferMode(
         _ mode: SettingsAggregateBufferMode, for route: AggregateAudioRouteFingerprint, retryAutomatic: Bool = false
-    ) throws {
-        guard let (currentRoute, output) = editableBufferOutput else {
-            throw SettingsCommandFailure(message: localized("Buffer settings are unavailable for this output."))
+    ) async throws {
+        guard let (displayedRoute, output) = editableBufferOutput, displayedRoute == route else {
+            throw SettingsCommandFailure(message: localized("Buffer settings are unavailable for the selected output."))
         }
-        guard route == currentRoute else {
+        let generation = engineStartGeneration
+        let isCurrent = await Self.defaultOutputMatchesBufferRoute(
+            route, output: output, lookup: defaultOutputLookup, engine: engine)
+        try Task.checkCancellation()
+        guard acceptsSettingsCommands, isCurrent, generation == engineStartGeneration,
+            editableBufferOutput?.route == route
+        else {
             throw SettingsCommandFailure(
                 message: localized("The output changed. Choose a buffer size for the current output."))
         }

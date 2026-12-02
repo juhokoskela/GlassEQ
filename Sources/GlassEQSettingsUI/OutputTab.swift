@@ -81,6 +81,8 @@ struct OutputTab: View {
                             Text(localized("64 frames")).tag(SettingsAggregateBufferMode.frames64)
                             Text(localized("128 frames")).tag(SettingsAggregateBufferMode.frames128)
                         }
+                        // A native popup can stay open while Settings receives a new route.
+                        .id(buffer.route)
                         .labelsHidden()
 
                         if let route = buffer.route, buffer.mode == .automatic,
