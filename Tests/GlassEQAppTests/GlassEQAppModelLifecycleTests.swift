@@ -13,6 +13,71 @@ import Testing
 @Suite
 struct GlassEQAppModelLifecycleTests {
     @Test
+    func addingAnotherInstallationsFactoryLibraryKeepsLocalChoicesAndFitsTheLimit() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let local = makeProfile(name: "Keep my speakers")
+        var current = ProfileStore()
+        current.profiles.append(local)
+        current.fallbackProfileID = local.id
+        current.outputMappings = [.init(outputDeviceUID: "speakers", profileID: local.id)]
+        current.fixedBuffers = []
+        let model = makeModel(store: current, storeURL: url)
+
+        // Recreate the identifiers carried on disk by a separate installation.
+        // Using the shared static presets for both libraries would hide per-process UUIDs.
+        var incoming = ProfileStore()
+        let tags = ["1F", "0A", "00"]
+        for (index, tag) in tags.enumerated() {
+            let prefix = "E584587F-AC62-8724-A29C-BB5A2E31" + tag
+            var profile = incoming.profiles[index]
+            profile.id = try #require(UUID(uuidString: prefix + "00"))
+            for band in profile.filters.indices {
+                let suffix = String(format: "%02X", band + 1)
+                profile.filters[band].id = try #require(UUID(uuidString: prefix + suffix))
+            }
+            profile.leftFilters = profile.filters
+            profile.rightFilters = profile.filters
+            incoming.profiles[index] = profile
+        }
+        incoming.profiles += (1...58).map { makeProfile(name: "Saved correction \($0)") }
+        incoming.fallbackProfileID = incoming.profiles[2].id
+        incoming.outputMappings = ["speakers", "headphones"].map {
+            .init(outputDeviceUID: $0, profileID: incoming.profiles[1].id)
+        }
+        incoming.fixedBuffers = []
+        let backup = ProfileLibraryBackup(createdAt: Date(), appVersion: nil, profileStore: incoming)
+        let file = url.deletingLastPathComponent().appending(path: "Studio.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try await LibraryBackupIO.saveBackup(backup, to: file)
+        let imported = try await LibraryBackupIO.read(from: file)
+        let preview = try await model.stageLibraryImport(imported, filename: file.lastPathComponent)
+
+        let summary = try #require(preview.merge)
+        #expect(summary.unchangedProfiles == 3 && summary.addedProfiles == 58 && summary.copiedProfiles == 0)
+        _ = try await model.performSettingsCommand(.applyLibraryImport(.merge))
+        let added = ProfilePersistence.load(from: url).store
+        #expect(added.profiles.count == 62 && added.fallbackProfileID == local.id)
+        #expect(added.profile(forOutputUID: "speakers") == local)
+        #expect(added.profile(forOutputUID: "headphones") == current.profiles[1])
+
+        // A legacy archive carries its original opaque IDs, including the fallback and assignments.
+        var legacy = imported
+        let legacyID = UUID()
+        legacy.profileStore.profiles[1].id = legacyID
+        legacy.profileStore.fallbackProfileID = legacyID
+        legacy.profileStore.outputMappings = [.init(outputDeviceUID: "headphones", profileID: legacyID)]
+        let legacyPreview = try await model.stageLibraryImport(legacy, filename: file.lastPathComponent)
+        #expect(legacyPreview.merge?.addedProfiles == 1)
+        _ = try await model.performSettingsCommand(.applyLibraryImport(.replace))
+        #expect(ProfilePersistence.load(from: url).store == legacy.profileStore)
+        let directory = LibraryBackupFile.automaticBackupsDirectory(besideStoreAt: url)
+        let outgoing = try #require(
+            try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        #expect(try ProfileLibraryBackupCodec.read(from: outgoing).profileStore == added)
+    }
+
+    @Test
     func replaceBacksUpTheOutgoingLibraryAndPreservesStop() async throws {
         let url = temporaryAppStoreURL()
         defer { removeTemporaryStoreDirectory(for: url) }
