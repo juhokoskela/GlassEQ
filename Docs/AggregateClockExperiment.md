@@ -1032,3 +1032,21 @@ All full-length coefficients still contribute. The full-length cases took about 
 A direct double-precision convolution reference covered 27 kernels and 180,276 frames. The largest absolute sample error was 8.40 × 10⁻⁸. All 515 observed tail jobs met their frame deadline. Single-frame and irregular strided renders agreed bit for bit. A calibrated allocator probe counted zero render-thread allocation events for 1, 511, 512, 513, 769 and 16,384 taps, including the first call after prewarm.
 
 One-frame callbacks still exceeded their 20.83 µs period in offline stress tests. An initial run of repeated 513-tap edits gave a worse wall-clock 99.99th percentile. Nine paired runs of one million such callbacks then measured 1.22 versus 1.13 µs at the 99.99th percentile of thread user CPU time. In the revised counter-instrumented runs, kernel time dominated all 1,040 wall-clock overruns, and 962 of them occurred in frames with no tail work. These counters do not identify the kernel activity or establish physical-device callback deadlines.
+
+### Narrow bass filters at high sample rates, 2 December 2026
+
+Rounding biquad coefficients to Float moved narrow resonances on high-rate outputs. A 20 Hz, Q 10 cut became a boost at 192 and 384 kHz. The renderer now uses Double coefficients and feedback and passes a Float sample between sections.
+
+An offline driver played four seconds of a sine at 0.02 peak amplitude in irregular chunks and measured the fundamental over the last second. Each pair below gives the measured gain for a requested +9 dB boost and −9 dB cut.
+
+| Output rate | 32 Hz, Q 5 before | 20 Hz, Q 10 before | Both filters after |
+|---|---:|---:|---:|
+| 44.1 kHz | +9.00 / −9.00 dB | +8.96 / −8.96 dB | +9.00 / −9.00 dB |
+| 48 kHz | +9.00 / −9.00 dB | +8.87 / −8.92 dB | +9.00 / −9.00 dB |
+| 96 kHz | +9.01 / −8.99 dB | +8.29 / −7.45 dB | +9.00 / −9.00 dB |
+| 192 kHz | +8.72 / −8.87 dB | +2.46 / +0.24 dB | +9.00 / −9.00 dB |
+| 384 kHz | +2.86 / −7.37 dB | −5.43 / +10.59 dB | +9.00 / −9.00 dB |
+
+An independent double-precision direct-form I reference covered all five filter types, asymmetric stereo impulses and noise, irregular chunks, and filters at the route ceiling. The largest absolute difference across 15,728,640 samples at 12 rates from 8 to 768 kHz was 2.98 × 10⁻⁸.
+
+Two batches compared the `4526fff` and revised arm64 core objects, built with Swift 6.4.2 whole-module optimization on an Apple M5 Pro running macOS 27.2.1. Each batch alternated order across ten pairs, warmed up each case for 1,000 calls and timed 20,000. With 128 sections per channel and repeated edits at 192 kHz/16 frames, the 99.99th percentile of thread CPU time fell from 72.92 to 53.96 µs in the first batch and from 62.40 to 53.23 µs in the second. Elapsed times at that percentile were 86.98 and 68.33 µs in the first batch and 98.15 and 99.08 µs in the second. For ten sections at 48 kHz/128 frames, edits cost an additional 0.63 to 0.98 µs at the median. No edit in that case exceeded its 2.67 ms period. These measurements cover an offline thread. Physical callback scheduling and audible output remain unmeasured.
