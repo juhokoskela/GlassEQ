@@ -2312,7 +2312,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
 
         return control.withLock { state in
             guard state.active?.runtime === runtime, state.active?.profile == activeProfile else { return nil }
-            runtime.setProgrammeComparisonSelection(.equalized)
+            if startsComparison { runtime.setProgrammeComparisonSelection(.equalized) }
             runtime.drainDSPConfigBoxes()
             let target = runtime.publishPendingDSPConfig(config, startsComparison: startsComparison)
             if !startsComparison { state.active?.profile = profile }

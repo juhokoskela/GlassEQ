@@ -1406,12 +1406,103 @@ struct EQCoreTests {
         let exitResultRetiredProcessorReturned = exitResult.retiredProcessor != nil
         #expect(exitResultRetiredProcessorReturned)
         #expect(!exitResult.programmeComparison.isActive)
-        #expect(exitProfile[...7].allSatisfy { abs($0 - 0.5) < 0.000_001 })
-        #expect(exitProfile[10...].allSatisfy { abs($0 - 0.25) < 0.000_001 })
+        #expect(exitProfile[...3].allSatisfy { abs($0 - 0.5) < 0.000_001 })
+        #expect(exitProfile[6...].allSatisfy { abs($0 - 0.25) < 0.000_001 })
+    }
+
+    @Test(arguments: [-12.0, 12.0])
+    func endingAMatchedComparisonKeepsItsLevelWhileTheDestinationWarmsUp(draftGainDB: Double) throws {
+        let rate = 16_000.0
+        let draft = EQProfile(
+            name: "Peak", mode: .parametric, filters: [.init(kind: .peak, frequency: 1_000, gainDB: draftGainDB, q: 1)])
+        let flatIR = EQProfile(
+            name: "Flat impulse", mode: .convolution, filters: [],
+            convolution: .impulseResponse(.init(sampleRate: rate, samples: [1])))
+        let cycle = (0..<16).map { Float(0.1 * sin(2 * Double.pi * Double($0) / 16)) }
+        let chunks = [17, 255, 1, 257, 480]
+        for selected in [EQProgrammeComparisonSelection.reference, .equalized] {
+            for destination in [EQProfile.flatParametric, flatIR, draft] {
+                var transition = RealtimeEQTransition(
+                    activeProcessor: monoProcessor(.flatParametric, sampleRate: rate), maximumFrameCount: 480,
+                    channelCount: 1, sampleRate: rate)
+                var candidate: EQProcessor? = monoProcessor(draft, sampleRate: rate)
+                let comparing = transition.beginProgrammeComparison(equalizedProcessor: &candidate)
+                try #require(comparing)
+                transition.setProgrammeComparisonSelection(selected)
+                var frame = 0
+                func input(_ count: Int) -> [Float] {
+                    defer { frame += count }
+                    return (0..<count).map { cycle[(frame + $0) % cycle.count] }
+                }
+                for block in 0..<400 {
+                    var samples = input(chunks[block % chunks.count])
+                    _ = transition.render(&samples, channels: 1)
+                }
+                try #require(transition.programmeComparisonSnapshot.isReady)
+                var incoming: EQProcessor? = EQProcessor(
+                    renderConfiguration: try .prepare(profile: destination, sampleRate: rate, channelCount: 1))
+                let warmup = destination.mode == .convolution ? PreparedConvolutionKernel.tapCount - 1 : 320
+                let returning = transition.beginTransition(to: &incoming)
+                try #require(returning)
+                let draftGain = Float(pow(10, draftGainDB / 20))
+                let matchedGain = min(1, draftGain)
+                let appliedGain: Float = destination == draft ? draftGain : 1
+                var largestError: Float = 0
+                var offset = 0
+                var block = 0
+                while offset < warmup + 320 {
+                    var samples = input(chunks[block % chunks.count])
+                    let original = samples
+                    _ = transition.render(&samples, channels: 1)
+                    for i in samples.indices {
+                        let weight = EQTransitionRenderResult.blendWeight(frame: offset + i - warmup, count: 160)
+                        let expected = original[i] * (matchedGain + (appliedGain - matchedGain) * weight)
+                        largestError = max(largestError, abs(samples[i] - expected))
+                    }
+                    offset += samples.count
+                    block += 1
+                }
+                #expect(largestError < 0.0002)
+                #expect(!transition.isProgrammeComparisonActive && !transition.isTransitioning)
+            }
+        }
+    }
+
+    @Test(arguments: [EQProgrammeComparisonSelection.reference, .equalized])
+    func leavingDuringASelectionFadeKeepsTheLastAudibleMix(selected: EQProgrammeComparisonSelection) throws {
+        let rate = 16_000.0
+        let fade = 16
+        let warmup = 48
+        var transition = monoTransition(
+            .flatParametric, sampleRate: rate, maximumFrames: 128,
+            warmupSeconds: Double(warmup) / rate, blendSeconds: Double(fade) / rate)
+        let draft = EQProfile(
+            name: "High pass", mode: .parametric, filters: [.init(kind: .highPass, frequency: 1_000)])
+        var candidate: EQProcessor? = monoProcessor(draft, sampleRate: rate)
+        let comparing = transition.beginProgrammeComparison(equalizedProcessor: &candidate)
+        try #require(comparing)
+        func render(_ count: Int) -> [Float] {
+            var samples = Array(repeating: Float(0.25), count: count)
+            _ = transition.render(&samples, channels: 1)
+            return samples
+        }
+        transition.setProgrammeComparisonSelection(selected == .reference ? .equalized : .reference)
+        _ = render(128)
+        transition.setProgrammeComparisonSelection(selected)
+        let last = try #require(render(fade / 2).last)
+        #expect(last > 0.05 && last < 0.20)
+        var saved: EQProcessor? = monoProcessor(.flatParametric, sampleRate: rate)
+        let returning = transition.beginTransition(to: &saved)
+        try #require(returning)
+        let samples = render(128)
+        for i in samples.indices {
+            let weight = EQTransitionRenderResult.blendWeight(frame: i - warmup, count: fade)
+            #expect(abs(samples[i] - (last + (0.25 - last) * weight)) < 0.000_001)
+        }
     }
 
     @Test
-    func comparisonSelectionAndGainRestorationFollowSampleTime() {
+    func comparisonReturnFollowsSampleTimeAcrossCallbackBoundaries() {
         let rate = 16_000.0
         let warmup = 30
         let fade = 29
@@ -1463,11 +1554,11 @@ struct EQCoreTests {
             return (samples, weights)
         }
 
-        let aligned = run(entry: [warmup + fade, 132], exit: [fade, fade, warmup + fade, 74])
+        let aligned = run(entry: [warmup + fade, 132], exit: [warmup, fade, 132])
         let crossing = run(entry: [191], exit: [191])
         #expect(crossing.samples == aligned.samples)
         #expect(crossing.weights == aligned.weights)
-        let blendStart = 2 * fade + warmup
+        let blendStart = warmup
         #expect(crossing.weights[...blendStart].allSatisfy { $0 == 0 })
         #expect(crossing.weights[blendStart + 1] > 0)
         #expect(crossing.weights[(blendStart + fade - 1)...].allSatisfy { $0 == 1 })

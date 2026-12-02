@@ -1052,3 +1052,16 @@ An independent double-precision direct-form I reference covered all five filter 
 Two batches compared the `4526fff` and revised arm64 core objects, built with Swift 6.4.2 whole-module optimization on an Apple M5 Pro running macOS 27.2.1. Each batch alternated order across ten pairs, warmed up each case for 1,000 calls and timed 20,000. With 128 sections per channel and repeated edits at 192 kHz/16 frames, the 99.99th percentile of thread CPU time fell from 72.92 to 53.96 µs in the first batch and from 62.40 to 53.23 µs in the second. Elapsed times at that percentile were 86.98 and 68.33 µs in the first batch and 98.15 and 99.08 µs in the second. For ten sections at 48 kHz/128 frames, edits cost an additional 0.63 to 0.98 µs at the median. No edit in that case exceeded its 2.67 ms period. These measurements cover an offline thread. Physical callback scheduling and audible output remain unmeasured.
 
 The arm64 objects linked into the two release packages gave more variable results in the dense edit case. In ten pairs of 20,000 renders, elapsed time exceeded the 83.33 µs period 15 times before and 96 times after. One run accounted for 71 of the latter. We repeated the test in 200 matched pairs of 5,000 calls with balanced, randomized order. Median elapsed time changed from 14.33 to 14.13 µs and the 99.99th percentile from 80.92 to 83.96 µs. The two versions missed 88 and 107 deadlines in one million renders each. A paired bootstrap resampling two consecutive pairs at a time gave a 95% interval from 31 fewer to 72 more misses per million.
+
+### Returning from a volume-matched comparison, 2 December 2026
+
+A stereo 1 kHz sine with a 0.1 peak played through a flat saved profile. The audition added a +12 dB peak filter at 1 kHz, Q 1. After five seconds both comparison branches were within 0.006 dB of flat. On `97c789b`, ending the comparison removed the matching attenuation before the saved bank finished warming up. Playback reached 0.398 peak before returning to 0.1.
+
+The offline driver called the arm64 release-optimized audio runtime with silent system alerts at 48 kHz. It measured consecutive 1 ms RMS windows with 16-, 32-, 64- and 128-frame callbacks, then repeated the test with 17, 255, 1, 257 and 480 frames. The results agreed across callback sizes and both branch selections.
+
+| Saved profile | Old peak level above flat | Old time above +6 dB | Revised peak level above flat | Revised time above +6 dB |
+|---|---:|---:|---:|---:|
+| Flat parametric | 12.000 dB | 32 ms | <0.006 dB | 0 ms |
+| One-tap identity WAV | 12.000 dB | 353 ms | <0.006 dB | 0 ms |
+
+The renderer now holds the audible A/B mix through warm-up and fades directly to the destination bank. An Apply test with a +12 dB draft reached its full gain during that fade. These measurements cover rendered samples in memory. A physical listening trial remains open.

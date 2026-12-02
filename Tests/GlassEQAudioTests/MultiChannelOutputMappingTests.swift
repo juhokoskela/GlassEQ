@@ -488,7 +488,6 @@ struct MultiChannelOutputMappingTests {
             #expect(runtime.dspTransitionProgress().hasCompleted(first))
             runtime.setProgrammeComparisonSelection(.reference)
             _ = render(160)
-            runtime.setProgrammeComparisonSelection(.equalized)
             let savedTarget = runtime.publishPendingDSPConfig(saved)
             if framesIntoSavedReturn > 0 {
                 _ = render(framesIntoSavedReturn)

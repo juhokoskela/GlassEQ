@@ -364,11 +364,38 @@ public struct EQProcessor: ~Copyable, Sendable {
         return EQLinearRenderDiagnostics(nonFiniteSamples: nonFinite)
     }
 
-    func writeFiltersOffReference(
-        from samples: UnsafeBufferPointer<Float>,
-        into reference: UnsafeMutableBufferPointer<Float>,
-        frameCount: Int,
-        channelCount: Int
+    mutating func renderComparisonMix(
+        _ samples: UnsafeMutableBufferPointer<Float>, original: UnsafeBufferPointer<Float>,
+        frameCount: Int, channelCount: Int, referenceWeight: Float, gains: ProgrammeLoudnessGains
+    ) -> EQLinearRenderDiagnostics {
+        if referenceWeight == 1 {
+            let nonFinite = forEachFiltersOffSample(in: original, frameCount: frameCount, channelCount: channelCount) {
+                index, value in samples[index] = value * gains.reference
+            }
+            return EQLinearRenderDiagnostics(nonFiniteSamples: nonFinite)
+        }
+
+        var diagnostics = processInterleavedLinearlyWithDiagnostics(
+            samples, frameCount: frameCount, channelCount: channelCount)
+        if referenceWeight == 0 {
+            if gains.equalized != 1 {
+                for index in 0..<(frameCount * channelCount) { samples[index] *= gains.equalized }
+            }
+        } else {
+            let equalizedGain = gains.equalized * (1 - referenceWeight)
+            let referenceGain = gains.reference * referenceWeight
+            diagnostics.nonFiniteSamples &+= forEachFiltersOffSample(
+                in: original, frameCount: frameCount, channelCount: channelCount
+            ) { index, value in
+                samples[index] = samples[index] * equalizedGain + value * referenceGain
+            }
+        }
+        return diagnostics
+    }
+
+    func forEachFiltersOffSample(
+        in samples: UnsafeBufferPointer<Float>, frameCount: Int, channelCount: Int,
+        _ write: (Int, Float) -> Void
     ) -> UInt64 {
         var nonFiniteSamples: UInt64 = 0
         for channel in 0..<channelCount {
@@ -377,9 +404,9 @@ public struct EQProcessor: ~Copyable, Sendable {
             for _ in 0..<frameCount {
                 let value = samples[index] * gain
                 if value.isFinite {
-                    reference[index] = value
+                    write(index, value)
                 } else {
-                    reference[index] = 0
+                    write(index, 0)
                     nonFiniteSamples += 1
                 }
                 index += channelCount
