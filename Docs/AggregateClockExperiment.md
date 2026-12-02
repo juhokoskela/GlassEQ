@@ -1065,3 +1065,7 @@ The offline driver called the arm64 release-optimized audio runtime with silent 
 | One-tap identity WAV | 12.000 dB | 353 ms | <0.006 dB | 0 ms |
 
 The renderer now holds the audible A/B mix through warm-up and fades directly to the destination bank. An Apply test with a +12 dB draft reached its full gain during that fade. These measurements cover rendered samples in memory. A physical listening trial remains open.
+
+Two timing tests covered actions before an audition finished fading in. The first sent the return command used by Settings 2,560 frames into the warm-up of a +12 dB impulse response. The cancelled audition used to reach full level. After the fix, the saved profile continued playing at its original level across all five callback schedules above.
+
+For the second test, the programme was a 400 Hz tone with a 0.20 peak. A new comparison had a 4 kHz high-pass filter, and the listener selected Filters off while it warmed up. On `97c789b`, replacing an existing comparison took the signal 41.88 dB below its original level in a 2.5 ms RMS window. It spent 39.625 ms below −6 dB. Fading directly to Filters off reproduced the input samples exactly for both a fresh and a replacement comparison. Separate stereo tests included system alerts and a delayed FIR tap at frame 16,383.
