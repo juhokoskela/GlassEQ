@@ -109,11 +109,12 @@ package enum AutoEQCatalogueParser {
         for raw in path.split(separator: "/", omittingEmptySubsequences: false) {
             directoryName = raw.removingPercentEncoding
             let component = directoryName ?? String(raw)
-            let hasForbiddenCharacter =
-                raw.contains("?") || raw.contains("#")
-                || component.contains("/") || component.contains("\\")
-                || component.contains("?") || component.contains("#")
-                || component.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+            let hasForbiddenCharacter = component.unicodeScalars.contains { scalar in
+                switch scalar {
+                case "/", "\\", "?", "#": true
+                default: scalar.value < 0x20 || scalar.value == 0x7F
+                }
+            }
             guard !component.isEmpty, component.utf8.count <= maximumPathComponentUTF8Bytes,
                 component != ".", component != "..", !hasForbiddenCharacter
             else { return nil }
