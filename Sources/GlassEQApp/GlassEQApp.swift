@@ -1996,20 +1996,12 @@ final class GlassEQAppModel {
     }
 
     private func impulseResponseCompatibilityFailureMessage(_ profile: EQProfile) -> String? {
-        guard profile.mode == .convolution else {
-            return nil
-        }
-
-        let sources =
-            profile.channelMode == .linked
-            ? [profile.convolution] : [profile.leftConvolution, profile.rightConvolution, profile.convolution]
-        let impulseResponses = sources.prefix(max(currentOutputChannelCount, 1)).compactMap {
-            source -> ImpulseResponseSource? in
-            guard case .impulseResponse(let impulse) = source else { return nil }
-            return impulse
-        }
-        guard !impulseResponses.isEmpty else { return nil }
         let processingSampleRate = processingSampleRateForSettings()
+        guard
+            let mismatch = profile.incompatibleImpulseResponse(
+                at: processingSampleRate, outputChannelCount: currentOutputChannelCount
+            )
+        else { return nil }
         guard processingSampleRate.isFinite,
             processingSampleRate > 0
         else {
@@ -2018,14 +2010,7 @@ final class GlassEQAppModel {
             )
         }
 
-        guard
-            let mismatch = impulseResponses.first(where: {
-                abs($0.sampleRate - processingSampleRate) >= 0.5
-            })
-        else {
-            return nil
-        }
-        let sourceRate = ImpulseResponseSource.sampleRateLabel(mismatch.sampleRate)
+        let sourceRate = ImpulseResponseSource.sampleRateLabel(mismatch.sourceRate)
         let outputRate = ImpulseResponseSource.sampleRateLabel(processingSampleRate)
         return localized(
             "\(profile.name) uses a \(sourceRate) impulse response, but the current DSP runs at \(outputRate). Choose a matching output or import an impulse response at this sample rate."

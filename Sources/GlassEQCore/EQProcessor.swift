@@ -174,7 +174,7 @@ public struct EQRenderConfiguration: Sendable {
                         )
                     )
                 case .impulseResponse(let impulse):
-                    guard abs(impulse.sampleRate - configuration.sampleRate) < 0.5 else {
+                    guard impulse.matches(sampleRate: configuration.sampleRate) else {
                         throw HybridConvolverError.sampleRateMismatch(
                             source: impulse.sampleRate,
                             destination: configuration.sampleRate

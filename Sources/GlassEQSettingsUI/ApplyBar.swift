@@ -8,7 +8,16 @@ struct ApplyBar: View {
         let hasUnsavedDraft = controller.hasUnsavedDraft
         let isReadOnly = controller.isProfileStoreProtected
         let programmeComparison = controller.snapshot.programmeComparison
+        let rateMismatch = controller.draftImpulseRateMismatch
         VStack(alignment: .leading, spacing: 8) {
+            if let rateMismatch {
+                Label(
+                    rateWarning(channel: rateMismatch.channel, sourceRate: rateMismatch.sourceRate),
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            }
             if programmeComparison.isActive {
                 Text(programmeComparison.isReady ? localized("Volume matched") : localized("Matching volume…"))
                     .foregroundStyle(.secondary)
@@ -40,7 +49,7 @@ struct ApplyBar: View {
                     Button(localized("Compare")) {
                         controller.startProgrammeComparison()
                     }
-                    .disabled(isReadOnly || !controller.snapshot.isRunning)
+                    .disabled(isReadOnly || !controller.snapshot.isRunning || rateMismatch != nil)
                     .help(localized("Compare the current filters with filters off at a matched volume."))
 
                     if hasUnsavedDraft {
@@ -53,7 +62,7 @@ struct ApplyBar: View {
                         ) {
                             controller.useDraftForCurrentOutput()
                         }
-                        .disabled(isReadOnly)
+                        .disabled(isReadOnly || rateMismatch != nil)
                         .help(localized("Maps the selected profile to the current output device"))
                     }
                 }
@@ -77,6 +86,21 @@ struct ApplyBar: View {
         .background(.bar)
         .overlay(alignment: .top) {
             Divider()
+        }
+    }
+
+    private func rateWarning(channel: EQProfileChannel, sourceRate: Double) -> String {
+        let source = ImpulseResponseSource.sampleRateLabel(sourceRate)
+        let processingRate = ImpulseResponseSource.sampleRateLabel(controller.snapshot.currentProcessingSampleRate)
+        switch channel {
+        case .linked:
+            return localized("This impulse response requires \(source). GlassEQ is processing at \(processingRate).")
+        case .left:
+            return localized(
+                "The left impulse response requires \(source). GlassEQ is processing at \(processingRate).")
+        case .right:
+            return localized(
+                "The right impulse response requires \(source). GlassEQ is processing at \(processingRate).")
         }
     }
 }

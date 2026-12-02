@@ -92,6 +92,14 @@ final class SettingsController {
     var canApplyDraft: Bool {
         !isProfileStoreProtected && !isStartingProgrammeComparison
             && (hasUnsavedDraft || draftProfile.id != snapshot.activeProfileID || !snapshot.activeProfileMatchesLibrary)
+            && draftImpulseRateMismatch == nil
+    }
+
+    var draftImpulseRateMismatch: (channel: EQProfileChannel, sourceRate: Double)? {
+        let rate = snapshot.currentProcessingSampleRate
+        guard snapshot.isRunning, snapshot.equalizer != .off, rate.isFinite, rate > 0 else { return nil }
+        return draftProfile.incompatibleImpulseResponse(
+            at: rate, outputChannelCount: snapshot.currentOutputChannelCount)
     }
 
     var isProfileStoreProtected: Bool {
@@ -231,6 +239,7 @@ final class SettingsController {
     }
 
     func useDraftForCurrentOutput() {
+        guard draftImpulseRateMismatch == nil else { return }
         if hasUnsavedDraft {
             perform(.useProfileForCurrentOutput(draftProfile, outputUID: snapshot.currentOutputUID))
         } else {
@@ -244,7 +253,7 @@ final class SettingsController {
     }
 
     func startProgrammeComparison() {
-        guard !isEditingLocked else { return }
+        guard !isEditingLocked, draftImpulseRateMismatch == nil else { return }
         let draft = draftProfile
         comparisonStartTask = Task { @MainActor in
             defer { comparisonStartTask = nil }

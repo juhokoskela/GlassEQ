@@ -85,6 +85,10 @@ public struct ImpulseResponseSource: Codable, Equatable, Sendable {
         self.samples = samples
     }
 
+    func matches(sampleRate: Double) -> Bool {
+        abs(self.sampleRate - sampleRate) < 0.5
+    }
+
     package static func sampleRateLabel(_ rate: Double) -> String {
         let kilohertz = rate >= 1_000
         let digits = kilohertz ? 1...4 : 0...1
@@ -189,6 +193,22 @@ public struct EQProfile: Codable, Equatable, Identifiable, Sendable {
         self.leftConvolution = leftConvolution ?? convolution
         self.rightConvolution = rightConvolution ?? convolution
         self.isBypassed = isBypassed
+    }
+
+    package func incompatibleImpulseResponse(
+        at sampleRate: Double, outputChannelCount: Int
+    ) -> (channel: EQProfileChannel, sourceRate: Double)? {
+        guard mode == .convolution else { return nil }
+        // Stereo uses the linked source for output channels beyond left and right.
+        let channels: [EQProfileChannel] = channelMode == .linked ? [.linked] : [.left, .right, .linked]
+        for channel in channels.prefix(max(outputChannelCount, 1)) {
+            if case .impulseResponse(let source) = self[channel: channel].convolution,
+                !source.matches(sampleRate: sampleRate)
+            {
+                return (channel, source.sampleRate)
+            }
+        }
+        return nil
     }
 
     enum CodingKeys: String, CodingKey {
