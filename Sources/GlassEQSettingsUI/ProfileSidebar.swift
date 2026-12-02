@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ProfileSidebar: View {
     @Bindable var controller: SettingsController
+    let searchFocused: FocusState<Bool>.Binding
     @State private var searchText = ""
 
     var body: some View {
@@ -70,6 +71,7 @@ struct ProfileSidebar: View {
         }
         .listStyle(.sidebar)
         .searchable(text: $searchText, placement: .sidebar, prompt: Text(localized("Search profiles")))
+        .searchFocused(searchFocused)
         .onChange(of: selectedProfileID) {
             if !selectionIsVisible { searchText = "" }
         }
