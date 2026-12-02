@@ -82,7 +82,16 @@ final class SettingsController {
     }
 
     private func updateDirtyState() {
-        let dirty = draftProfile != storedProfile
+        let dirty: Bool
+        if draftProfile.channelMode == .linked, storedProfile.channelMode == .linked {
+            // Switching back from separate channels can leave different, inactive left and right copies.
+            dirty =
+                draftProfile.id != storedProfile.id || draftProfile.name != storedProfile.name
+                || draftProfile.mode != storedProfile.mode || draftProfile.isBypassed != storedProfile.isBypassed
+                || draftProfile[channel: .linked] != storedProfile[channel: .linked]
+        } else {
+            dirty = draftProfile != storedProfile
+        }
         if hasUnsavedDraft != dirty { hasUnsavedDraft = dirty }
     }
 
