@@ -69,6 +69,26 @@ struct ProfileLibraryBackupCodecTests {
     }
 
     @Test
+    func encodesOnlyChannelFiltersThatDifferFromTheLinkedFilters() throws {
+        let filter = EQFilter(kind: .peak, frequency: 1_000, gainDB: 3, q: 1)
+        let linked = EQProfile(name: "Linked", mode: .parametric, filters: [filter])
+        var inactiveEdit = EQProfile(name: "Linked with saved left edit", mode: .parametric, filters: [filter])
+        inactiveEdit.leftFilters[0].id = UUID()
+        let stereo = EQProfile(
+            name: "Stereo", mode: .parametric, channelMode: .stereo, filters: [filter], rightFilters: [])
+        let backup = ProfileLibraryBackup(
+            createdAt: createdAt, appVersion: nil, profileStore: ProfileStore(profiles: [linked, inactiveEdit, stereo]))
+
+        let data = try ProfileLibraryBackupCodec.encode(backup)
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let store = try #require(json["profileStore"] as? [String: Any])
+        let profiles = try #require(store["profiles"] as? [[String: Any]])
+        #expect(profiles.map { $0["leftFilters"] != nil } == [false, true, false])
+        #expect(profiles.map { $0["rightFilters"] != nil } == [false, false, true])
+        #expect(try ProfileLibraryBackupCodec.decode(data) == backup)
+    }
+
+    @Test
     func readsFromAFileAndRejectsOversizedFiles() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("GlassEQCoreTests-\(UUID().uuidString)", isDirectory: true)

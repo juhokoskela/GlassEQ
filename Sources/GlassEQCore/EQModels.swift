@@ -226,9 +226,13 @@ public struct EQProfile: Codable, Equatable, Identifiable, Sendable {
         try container.encode(preampDB, forKey: .preampDB)
         try container.encode(filters, forKey: .filters)
         try container.encode(leftPreampDB, forKey: .leftPreampDB)
-        try container.encode(leftFilters, forKey: .leftFilters)
+        if leftFilters != filters {
+            try container.encode(leftFilters, forKey: .leftFilters)
+        }
         try container.encode(rightPreampDB, forKey: .rightPreampDB)
-        try container.encode(rightFilters, forKey: .rightFilters)
+        if rightFilters != filters {
+            try container.encode(rightFilters, forKey: .rightFilters)
+        }
         try container.encodeIfPresent(convolution, forKey: .convolution)
         if leftConvolution != convolution {
             try container.encodeIfPresent(leftConvolution, forKey: .leftConvolution)
