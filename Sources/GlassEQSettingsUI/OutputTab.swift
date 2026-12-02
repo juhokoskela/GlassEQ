@@ -318,7 +318,7 @@ func outputBufferExplanation(
     currentFrameSize: UInt32
 ) -> String {
     guard aggregateBuffer.isAvailable else {
-        return localized("This route uses GlassEQ's compatibility audio path.")
+        return localized("Buffer settings are available when the current output is ready.")
     }
     if aggregateBuffer.mode == .automatic {
         return localized(
@@ -326,7 +326,7 @@ func outputBufferExplanation(
         )
     }
     if let fixedFrameSize = aggregateBuffer.mode.fixedFrameSize,
-        currentFrameSize > fixedFrameSize
+        currentFrameSize > 0, currentFrameSize != fixedFrameSize
     {
         return localized(
             "The active buffer is \(currentFrameSize) frames. Your \(fixedFrameSize)-frame preference is saved."
@@ -341,16 +341,14 @@ func outputBufferSummary(
     aggregateBuffer: SettingsAggregateBufferDTO,
     currentFrameSize: UInt32
 ) -> String {
-    guard aggregateBuffer.isAvailable else {
-        guard currentFrameSize > 0 else {
-            return localized("Unavailable")
-        }
-        return localized("\(currentFrameSize) frames, compatibility path")
-    }
+    guard currentFrameSize > 0 else { return localized("Unavailable") }
+    guard aggregateBuffer.isAvailable else { return localized("\(currentFrameSize) frames last reported") }
     guard let selected = aggregateBuffer.mode.fixedFrameSize else {
-        return localized(
-            "Automatic, \(aggregateBuffer.automaticFrameSize) frames active"
-        )
+        if currentFrameSize != aggregateBuffer.automaticFrameSize {
+            return localized(
+                "Automatic, \(aggregateBuffer.automaticFrameSize) requested, \(currentFrameSize) frames active")
+        }
+        return localized("Automatic, \(currentFrameSize) frames active")
     }
     if currentFrameSize != selected {
         return localized(

@@ -1255,7 +1255,11 @@ struct SettingsIPCTests {
         (SettingsAggregateBufferMode.frames16, 16, true, 16, "16 frames"),
         (.frames16, 16, true, 32, "16 selected, 32 frames active"),
         (.automatic, 64, true, 64, "Automatic, 64 frames active"),
-        (.automatic, 16, false, 480, "480 frames, compatibility path"),
+        (.automatic, 64, true, 256, "Automatic, 64 requested, 256 frames active"),
+        (.automatic, 32, true, 16, "Automatic, 32 requested, 16 frames active"),
+        (.automatic, 16, false, 480, "480 frames last reported"),
+        (.automatic, 16, false, 0, "Unavailable"),
+        (.frames32, 16, true, 0, "Unavailable"),
     ])
     func outputBufferSummaryInterpolatesFixedAndAutomaticFrameSizes(
         mode: SettingsAggregateBufferMode, automaticFrames: UInt32, available: Bool, activeFrames: UInt32,

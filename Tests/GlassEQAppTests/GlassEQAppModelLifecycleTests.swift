@@ -555,7 +555,7 @@ struct GlassEQAppModelLifecycleTests {
         await waitUntil { model.settingsSnapshot().aggregateBuffer.isAvailable && engine.startCalls.count == 3 }
         #expect(engine.startCalls.last?.aggregateBufferFrameSize == 128)
 
-        try model.setAggregateBufferMode(.automatic, for: route, retryAutomatic: true)
+        try model.setAggregateBufferMode(.automatic, for: route)
         await waitUntil { model.settingsSnapshot().aggregateBuffer.isAvailable && engine.startCalls.count == 4 }
         #expect(engine.startCalls.last?.aggregateBufferFrameSize == 64)
         #expect(model.settingsSnapshot().aggregateBuffer.mode == .automatic)
@@ -653,6 +653,7 @@ struct GlassEQAppModelLifecycleTests {
         let temporarySnapshot = model.settingsSnapshot()
         #expect(temporarySnapshot.aggregateBuffer.mode == .frames16)
         #expect(temporarySnapshot.currentOutputBufferFrameSize == 32)
+        #expect(temporarySnapshot.metrics.diagnostics.status.isUsingSaferBuffer)
 
         model.retryAudioEngine()
         await waitUntil {
@@ -907,6 +908,47 @@ struct GlassEQAppModelLifecycleTests {
             ))
         #expect(selection.automaticFrameSize == 16)
         #expect(model.settingsSnapshot().currentOutputBufferFrameSize == appliedFrameSize)
+    }
+
+    @Test(arguments: [UInt32(16), 256])
+    func automaticBufferRetryUsesTheLearnedRequestWhenTheOutputClampsFrames(applied: UInt32) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let output = makeOutput(uid: "clamped", name: "USB DAC")
+        let engine = FakeAudioEngine()
+        engine.forcedAppliedAggregateBufferFrameSize = applied
+        let route = try #require(try engine.aggregateRouteFingerprint(for: output))
+        let policy = AggregateBufferPolicyStore(
+            url: url.deletingPathExtension().appendingPathExtension("aggregate-buffer-policy.json"))
+        try #require(try policy.recordAutomaticFailure(for: route, occurrences: 2) == 32)
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(
+            storeURL: url, engine: engine, lookup: FakeDefaultOutputLookup(.success(output)), observers: observers,
+            outputDelay: .zero)
+        defer { model.stop() }
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        let before = model.settingsSnapshot()
+        #expect(before.currentOutputBufferFrameSize == applied)
+        #expect(before.aggregateBuffer.automaticFrameSize == 32)
+        #expect(before.metrics.diagnostics.status.isUsingSaferBuffer == (applied > 16))
+
+        _ = try await model.performSettingsCommand(.retryAutomaticAggregateBuffer(route: route))
+        try #require(
+            await waitUntil { model.settingsSnapshot().aggregateBuffer.isAvailable && engine.startCalls.count == 2 })
+        let retried = model.settingsSnapshot()
+        #expect(retried.aggregateBuffer.automaticFrameSize == 16)
+        #expect(retried.currentOutputBufferFrameSize == applied)
+        #expect(!retried.metrics.diagnostics.status.isUsingSaferBuffer)
+        _ = try await model.performSettingsCommand(.retryAutomaticAggregateBuffer(route: route))
+        #expect(engine.startCalls.map(\.aggregateBufferFrameSize) == [32, 16])
+
+        _ = try await model.performSettingsCommand(.setAggregateBufferMode(.frames32, route: route))
+        try #require(await waitUntil { model.settingsSnapshot().aggregateBuffer.isAvailable })
+        await #expect(throws: SettingsCommandFailure.self) {
+            _ = try await model.performSettingsCommand(.retryAutomaticAggregateBuffer(route: route))
+        }
+        #expect(model.settingsSnapshot().aggregateBuffer.mode == .frames32)
+        #expect(!model.settingsSnapshot().metrics.diagnostics.status.isUsingSaferBuffer)
     }
 
     @Test(arguments: [

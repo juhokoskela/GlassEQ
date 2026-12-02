@@ -925,15 +925,9 @@ final class GlassEQAppModel {
             return SettingsAggregateBufferDTO()
         }
         let selection = aggregateBufferSelection(for: activeAggregateRoute)
-        let activeAutomaticFrameSize =
-            selection.mode == .automatic
-                && lifecycleState == .running
-                && currentOutputBufferFrameSize > 0
-            ? currentOutputBufferFrameSize
-            : selection.automaticFrameSize
         return SettingsAggregateBufferDTO(
             mode: selection.mode,
-            automaticFrameSize: activeAutomaticFrameSize,
+            automaticFrameSize: selection.automaticFrameSize,
             defaultFrameSize: AggregateBufferPolicyStore.defaultFrameSize(isBluetooth: currentOutputIsBluetooth),
             route: editableBufferOutput?.route
         )
@@ -948,10 +942,12 @@ final class GlassEQAppModel {
 
     private func settingsAudioDiagnosticsSnapshot() -> SettingsAudioDiagnosticsDTO {
         let buffer = aggregateBufferSnapshot()
-        let selectedBufferIsSafer =
-            buffer.mode.fixedFrameSize.map { currentOutputBufferFrameSize > $0 }
-            ?? (buffer.automaticFrameSize > buffer.defaultFrameSize)
-        let isUsingSaferBuffer = buffer.isAvailable && selectedBufferIsSafer
+        let preferredFrameSize = buffer.mode.fixedFrameSize ?? buffer.defaultFrameSize
+        let isUsingSaferBuffer =
+            buffer.route.map { route in
+                currentOutputBufferFrameSize > preferredFrameSize
+                    && aggregateBufferFrameSize(for: route, isBluetooth: currentOutputIsBluetooth) > preferredFrameSize
+            } ?? false
         let health: SettingsAudioHealth
         if engineStartTask != nil || lifecycleState == .waking {
             health = .recovering
@@ -3478,10 +3474,21 @@ final class GlassEQAppModel {
             throw SettingsCommandFailure(
                 message: localized("The output changed. Choose a buffer size for the current output."))
         }
+        let selection = aggregateBufferSelection(for: route)
+        if retryAutomatic {
+            guard selection.mode == .automatic else {
+                throw SettingsCommandFailure(
+                    message: localized("The buffer setting changed. Check the current setting and try again."))
+            }
+            guard
+                selection.automaticFrameSize
+                    > AggregateBufferPolicyStore.defaultFrameSize(isBluetooth: output.isBluetoothTransport)
+            else { return }
+        }
         if profileStoreIsProtected && profileStore.fixedBuffers != nil { try ensureProfileStoreWritable() }
         var store = profileStore
         var prepared: ProfilePersistence.PreparedSave?
-        if !profileStoreIsProtected && aggregateBufferSelection(for: route).mode != mode {
+        if !profileStoreIsProtected && selection.mode != mode {
             var choices = aggregateBufferPolicyStore.fixedChoices.filter { $0.route != route }
             if mode != .automatic { choices.append(OutputBufferPreference(route: route, mode: mode)) }
             store.fixedBuffers = choices
