@@ -1892,12 +1892,14 @@ final class GlassEQAppModel {
     #endif
 
     @discardableResult
-    private func addProfile(_ profile: EQProfile, name: String, status: String? = nil) throws -> EQProfile {
+    private func addProfile(
+        _ profile: EQProfile, name: String, isCopy: Bool = false, status: String? = nil
+    ) throws -> EQProfile {
         try ensureProfileStoreWritable()
         var profile = profile
         profile.id = UUID()
         profile.isBypassed = false
-        profile.name = uniqueProfileName(name)
+        profile.name = uniqueProfileName(name, isCopy: isCopy)
         var store = profileStore
         store.profiles.append(profile)
         try commitProfileStore(store)
@@ -1937,7 +1939,7 @@ final class GlassEQAppModel {
             throw SettingsCommandFailure(
                 message: localized("The selected profile no longer exists. Refresh settings and try again."))
         }
-        try addProfile(source, name: localized("\(source.name) Copy"), status: localized("Duplicated \(source.name)"))
+        try addProfile(source, name: source.name, isCopy: true, status: localized("Duplicated \(source.name)"))
     }
 
     func deleteProfile(id: UUID) throws {
@@ -1972,17 +1974,20 @@ final class GlassEQAppModel {
         notifyModelDidChange()
     }
 
-    private func uniqueProfileName(_ name: String) -> String {
+    private func uniqueProfileName(_ name: String, isCopy: Bool) -> String {
+        // Preserve the supplied spelling for validation even if a shorter, canonically equivalent name exists.
+        guard name.utf8.count <= ProfilePersistence.maxProfileNameUTF8Bytes else { return name }
         let existing = Set(profileStore.profiles.map(\.name))
-        guard existing.contains(name) else {
-            return name
-        }
-
-        var index = 2
-        while existing.contains(localized("\(name) \(index)")) {
+        var index = 1
+        while true {
+            let candidate = ProfilePersistence.boundedProfileName(name) { base in
+                let label = isCopy ? localized("\(base) Copy") : base
+                let numbered = index == 1 ? label : localized("\(label) \(index)")
+                return base.isEmpty ? numbered.trimmingCharacters(in: .whitespacesAndNewlines) : numbered
+            }
+            if !existing.contains(candidate) { return candidate }
             index += 1
         }
-        return localized("\(name) \(index)")
     }
 
     func upsertProfile(_ profile: EQProfile, in store: inout ProfileStore) {

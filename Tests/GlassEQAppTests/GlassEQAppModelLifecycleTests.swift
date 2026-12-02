@@ -3058,6 +3058,57 @@ struct GlassEQAppModelLifecycleTests {
     }
 
     @Test
+    func settingsCopiesAndImportCollisionsFitCompleteGraphemesAroundGeneratedSuffixes() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let cluster = "👩🏽‍💻"
+        let limit = ProfilePersistence.maxProfileNameUTF8Bytes
+        let name = String(repeating: cluster, count: limit / cluster.utf8.count)
+        #expect(name.utf8.count == limit)
+        let source = makeProfile(name: name)
+        try ProfilePersistence.save(ProfileStore(profiles: [source], fallbackProfileID: source.id), to: url)
+        let model = makeModel(
+            loadFromDisk: true, bypassDefaults: InMemoryBypassDefaults(bypassed: false), storeURL: url)
+        let prefix = String(name.dropLast())
+
+        _ = try await model.performSettingsCommand(.duplicateProfile(source.id))
+        let first = model.draftProfile
+        #expect(first.name == prefix + " Copy")
+        #expect(first.id != source.id)
+        _ = try await model.performSettingsCommand(.duplicateProfile(source.id))
+        #expect(model.draftProfile.name == prefix + " Copy 2")
+        _ = try await model.performSettingsCommand(.duplicateProfile(first.id))
+        #expect(model.draftProfile.name == first.name + " Copy")
+
+        _ = try await model.performSettingsCommand(.importParsedProfile(source))
+        #expect(model.draftProfile.name == prefix + " 2")
+        _ = try await model.performSettingsCommand(
+            .importProfile(format: .autoEQ, name: name, text: "Filter 1: ON PK Fc 100 Hz Gain -1 dB Q 1"))
+        #expect(model.draftProfile.name == prefix + " 3")
+        #expect(model.profileStore.profiles.first == source)
+        #expect(await model.flushStoreBeforeQuit())
+        #expect(ProfilePersistence.load(from: url).store.profiles == model.profileStore.profiles)
+    }
+
+    @Test
+    func settingsImportRejectsAnOverlongSpellingThatMatchesAStoredName() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let count = ProfilePersistence.maxProfileNameUTF8Bytes / 2
+        let source = makeProfile(name: String(repeating: "é", count: count))
+        let invalid = makeProfile(name: String(repeating: "e\u{301}", count: count))
+        #expect(source.name == invalid.name)
+        #expect(invalid.name.utf8.count > ProfilePersistence.maxProfileNameUTF8Bytes)
+        let store = ProfileStore(profiles: [source], fallbackProfileID: source.id)
+        let model = makeModel(store: store, bypassDefaults: InMemoryBypassDefaults(bypassed: false), storeURL: url)
+
+        await #expect(throws: ProfileStoreValidationError.self) {
+            _ = try await model.performSettingsCommand(.importParsedProfile(invalid))
+        }
+        #expect(model.profileStore == store)
+    }
+
+    @Test
     func settingsDuplicateUsesExplicitProfileID() async throws {
         let first = makeProfile(name: "First")
         let second = makeProfile(name: "Second")

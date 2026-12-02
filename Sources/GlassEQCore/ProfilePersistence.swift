@@ -127,6 +127,18 @@ public enum ProfilePersistence {
     public static let preampRange: ClosedRange<Double> = -120...120
     public static let qRange: ClosedRange<Double> = 0.01...100
 
+    package static func boundedProfileName(_ name: String, format: (String) -> String) -> String {
+        let formatted = format(name)
+        let overflow = formatted.utf8.count - maxProfileNameUTF8Bytes
+        guard overflow > 0 else { return formatted }
+        let budget = name.utf8.count - overflow
+        var base = name
+        while base.utf8.count > budget, !base.isEmpty {
+            base.removeLast()
+        }
+        return format(base)
+    }
+
     public static var decoder: JSONDecoder { JSONDecoder() }
 
     public static var encoder: JSONEncoder {

@@ -179,7 +179,7 @@ public enum ProfileLibraryMerge {
                     continue
                 }
                 var copy = profile
-                copy.name = copiedName(for: profile.name)
+                copy.name = ProfilePersistence.boundedProfileName(profile.name) { $0 + copiedProfileNameSuffix }
                 if let existingCopy = current.profiles.first(where: { candidate in
                     var comparable = candidate
                     comparable.id = copy.id
@@ -222,15 +222,5 @@ public enum ProfileLibraryMerge {
             throw ProfileLibraryBackupError.tooManyProfiles(count: count, maximum: allowed.upperBound)
         }
         return (store, summary)
-    }
-
-    private static func copiedName(for name: String) -> String {
-        let suffix = copiedProfileNameSuffix
-        let budget = ProfilePersistence.maxProfileNameUTF8Bytes - suffix.utf8.count
-        var base = name
-        while base.utf8.count > budget, !base.isEmpty {
-            base.removeLast()
-        }
-        return base + suffix
     }
 }
