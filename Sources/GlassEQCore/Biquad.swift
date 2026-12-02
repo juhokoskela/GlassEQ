@@ -129,25 +129,9 @@ public struct BiquadCoefficients: Equatable, Sendable {
     }
 }
 
-struct RenderBiquadCoefficients: Equatable, Sendable {
-    var b0: Float
-    var b1: Float
-    var b2: Float
-    var a1: Float
-    var a2: Float
-
-    init(_ coefficients: BiquadCoefficients) {
-        self.b0 = Float(coefficients.b0)
-        self.b1 = Float(coefficients.b1)
-        self.b2 = Float(coefficients.b2)
-        self.a1 = Float(coefficients.a1)
-        self.a2 = Float(coefficients.a2)
-    }
-
+extension BiquadCoefficients {
     var hasStablePoles: Bool {
-        let a1 = Double(a1)
-        let a2 = Double(a2)
-        return abs(a2) < 1
+        abs(a2) < 1
             && 1 + a1 + a2 > 0
             && 1 - a1 + a2 > 0
     }
@@ -162,46 +146,48 @@ struct RenderBiquadCoefficients: Equatable, Sendable {
     }
 }
 
-public struct BiquadState: Sendable {
-    private static let denormalFlushThreshold: Float = 1.0e-20
+private func flushBiquadDenormal<T: BinaryFloatingPoint>(_ value: T) -> T {
+    let magnitude = abs(value)
+    return magnitude >= T(Float(1.0e-20)) && magnitude <= .greatestFiniteMagnitude ? value : 0
+}
 
+// Narrow bass filters at high sample rates need Double coefficients and feedback to retain their gain.
+// Each section still passes a Float sample to the next section.
+struct RenderBiquadState: Sendable {
+    private var z1 = 0.0
+    private var z2 = 0.0
+
+    mutating func process(_ input: Float, coefficients c: BiquadCoefficients) -> Float {
+        processWithDiagnostics(input, coefficients: c).sample
+    }
+
+    mutating func processWithDiagnostics(
+        _ input: Float, coefficients c: BiquadCoefficients
+    ) -> (sample: Float, encounteredNonFinite: Bool) {
+        let x = Double(input)
+        let y = z1.addingProduct(c.b0, x)
+        let nextZ1 = z2.addingProduct(c.b1, x).addingProduct(-c.a1, y)
+        let nextZ2 = (c.b2 * x).addingProduct(-c.a2, y)
+        let sample = Float(y)
+        let encounteredNonFinite = !input.isFinite || !sample.isFinite || !nextZ1.isFinite || !nextZ2.isFinite
+        z1 = flushBiquadDenormal(nextZ1)
+        z2 = flushBiquadDenormal(nextZ2)
+        return (flushBiquadDenormal(sample), encounteredNonFinite)
+    }
+}
+
+public struct BiquadState: Sendable {
     public var z1: Float = 0
     public var z2: Float = 0
 
     public init() {}
 
-    mutating func process(_ input: Float, coefficients c: RenderBiquadCoefficients) -> Float {
-        processWithDiagnostics(input, coefficients: c).sample
-    }
-
-    mutating func processWithDiagnostics(
-        _ input: Float,
-        coefficients c: RenderBiquadCoefficients
-    ) -> (sample: Float, encounteredNonFinite: Bool) {
-        let y = c.b0 * input + z1
-        let nextZ1 = c.b1 * input - c.a1 * y + z2
-        let nextZ2 = c.b2 * input - c.a2 * y
-        let encounteredNonFinite =
-            !input.isFinite
-            || !y.isFinite
-            || !nextZ1.isFinite
-            || !nextZ2.isFinite
-        z1 = Self.flushDenormal(nextZ1)
-        z2 = Self.flushDenormal(nextZ2)
-        return (Self.flushDenormal(y), encounteredNonFinite)
-    }
-
     public mutating func process(_ input: Float, coefficients c: BiquadCoefficients) -> Float {
         let x = Double(input)
         let y = c.b0 * x + Double(z1)
-        z1 = Self.flushDenormal(Float(c.b1 * x - c.a1 * y + Double(z2)))
-        z2 = Self.flushDenormal(Float(c.b2 * x - c.a2 * y))
-        return Self.flushDenormal(Float(y))
-    }
-
-    private static func flushDenormal(_ value: Float) -> Float {
-        let magnitude = abs(value)
-        return magnitude >= denormalFlushThreshold && magnitude <= .greatestFiniteMagnitude ? value : 0
+        z1 = flushBiquadDenormal(Float(c.b1 * x - c.a1 * y + Double(z2)))
+        z2 = flushBiquadDenormal(Float(c.b2 * x - c.a2 * y))
+        return flushBiquadDenormal(Float(y))
     }
 }
 
@@ -267,7 +253,7 @@ public enum FrequencyResponse {
         for filters: [EQFilter], sampleRate: Double, including frequencies: [Double]
     ) -> [FrequencyResponsePoint] {
         let responses = BiquadCoefficients.enabled(for: filters, sampleRate: sampleRate)
-            .map { BiquadMagnitudeSquared(RenderBiquadCoefficients($0)) }
+            .map(BiquadMagnitudeSquared.init)
         return responsePoints(sampleRate: sampleRate, count: 96, including: frequencies) { frequency in
             let sine = sin(.pi * frequency / sampleRate)
             return cascadeMagnitudeDB(responses, at: sine * sine)
@@ -295,7 +281,6 @@ public enum FrequencyResponse {
     ) rethrows -> Double {
         try cancellationCheck()
         let coefficients = BiquadCoefficients.enabled(for: filters, sampleRate: sampleRate)
-            .map(RenderBiquadCoefficients.init)
         guard coefficients.allSatisfy(\.isNumericallySafe) else {
             return .infinity
         }
@@ -457,7 +442,7 @@ public enum FrequencyResponse {
     }
 
     private static func boundedPeakMagnitudeDB(
-        for coefficients: [RenderBiquadCoefficients],
+        for coefficients: [BiquadCoefficients],
         cancellationCheck: @Sendable () throws -> Void
     ) rethrows -> Double {
         try cancellationCheck()
@@ -657,9 +642,9 @@ private struct BiquadMagnitudeSquared {
     private let denominator: Terms
     private let stationaryPoints: [Double]
 
-    init(_ coefficients: RenderBiquadCoefficients) {
-        numerator = Terms(Double(coefficients.b0), Double(coefficients.b1), Double(coefficients.b2))
-        denominator = Terms(1, Double(coefficients.a1), Double(coefficients.a2))
+    init(_ coefficients: BiquadCoefficients) {
+        numerator = Terms(coefficients.b0, coefficients.b1, coefficients.b2)
+        denominator = Terms(1, coefficients.a1, coefficients.a2)
         stationaryPoints = Self.stationaryPoints(numerator: numerator, denominator: denominator)
     }
 

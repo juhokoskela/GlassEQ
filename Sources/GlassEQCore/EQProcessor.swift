@@ -74,7 +74,7 @@ private struct RenderChannel: Sendable {
 
 public struct EQRenderConfiguration: Sendable {
     public let configuration: EQConfiguration
-    fileprivate let coefficients: [RenderBiquadCoefficients]
+    fileprivate let coefficients: [BiquadCoefficients]
     fileprivate let channels: [RenderChannel]
     let convolutionKernels: [PreparedConvolutionKernel]
 
@@ -120,10 +120,10 @@ public struct EQRenderConfiguration: Sendable {
     private init(configuration: EQConfiguration, kernels: [PreparedConvolutionKernel]) {
         self.configuration = configuration
         self.convolutionKernels = kernels
-        var coefficients: [RenderBiquadCoefficients] = []
+        var coefficients: [BiquadCoefficients] = []
         self.channels = configuration.channelConfigurations.map { channel in
             let start = coefficients.count
-            coefficients.append(contentsOf: channel.coefficients.map(RenderBiquadCoefficients.init))
+            coefficients.append(contentsOf: channel.coefficients)
             // The first section also flushes tiny and nonfinite input. Later identity sections
             // receive an already flushed sample. State slots stay aligned across profile edits.
             let indices = channel.coefficients.indices.compactMap { index in
@@ -247,7 +247,7 @@ struct EQLinearRenderDiagnostics: Equatable, Sendable {
 public struct EQProcessor: ~Copyable, Sendable {
     public var configuration: EQConfiguration { prepared.configuration }
     private var prepared: EQRenderConfiguration
-    private var states: [BiquadState]
+    private var states: [RenderBiquadState]
     private var convolvers: ConvolverBank
 
     public var requiredWarmupFrames: Int {
@@ -263,7 +263,7 @@ public struct EQProcessor: ~Copyable, Sendable {
     /// Allocates and prewarms exclusive mutable state; call outside the render callback.
     public init(renderConfiguration: EQRenderConfiguration) {
         self.prepared = renderConfiguration
-        self.states = Array(repeating: BiquadState(), count: renderConfiguration.coefficients.count)
+        self.states = Array(repeating: RenderBiquadState(), count: renderConfiguration.coefficients.count)
         self.convolvers = ConvolverBank(kernels: renderConfiguration.convolutionKernels)
     }
 
@@ -279,10 +279,10 @@ public struct EQProcessor: ~Copyable, Sendable {
                 renderConfiguration.configuration.channelConfigurations,
                 by: { $0.coefficients.count == $1.coefficients.count })
         {
-            states = Array(repeating: BiquadState(), count: renderConfiguration.coefficients.count)
+            states = Array(repeating: RenderBiquadState(), count: renderConfiguration.coefficients.count)
         } else {
             for index in states.indices where prepared.coefficients[index] != renderConfiguration.coefficients[index] {
-                states[index] = BiquadState()
+                states[index] = RenderBiquadState()
             }
         }
         prepared = renderConfiguration
@@ -467,8 +467,8 @@ public struct EQProcessor: ~Copyable, Sendable {
     private static func processBiquadChannel(
         _ samples: UnsafeMutableBufferPointer<Float>, frameCount: Int, offset: Int, stride: Int,
         channel: RenderChannel,
-        coefficients: UnsafeBufferPointer<RenderBiquadCoefficients>,
-        states: UnsafeMutableBufferPointer<BiquadState>,
+        coefficients: UnsafeBufferPointer<BiquadCoefficients>,
+        states: UnsafeMutableBufferPointer<RenderBiquadState>,
         protectOutput: Bool
     ) -> UInt64 {
         // Reuse each section's coefficients and state across four consecutive frames in sample order.
