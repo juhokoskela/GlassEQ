@@ -1012,3 +1012,23 @@ An offline driver linked the arm64 release `GlassEQCore.o` from `204b4be` and `6
 | Calls over the period by thread CPU time | 65 / 160,000 | 4 / 160,000 |
 
 Across 3,373,008 samples, outputs matched bit for bit and all 3,240 per-call diagnostic counts matched. Inputs included irregular buffer lengths, asymmetric channels and nonfinite samples. In a separate sparse one-frame workload, the new loop cost about 7 ns more per call on average. Physical callback-start and completion lateness still need a 192 kHz output that grants 16-frame callbacks.
+
+### Short impulse rendering and callback boundaries, 2 December 2026
+
+The HD 58X impulse in this repository has 3,000 frames. Its renderer previously prepared 62 tail partitions. Ten partitions cover every nonzero sample. The built-in one-tap convolution profile needs only the direct head. A separate change finishes each A/B and bypass transition at its sample boundary, so the rest of the callback renders only the new state.
+
+An offline stereo driver compared the arm64 release objects from `7d9462a` and `f385bcb` on an Apple M5 Pro, macOS 27.2.1, Swift 6.4.2. Eight pairs reversed order on alternate runs. The 48 kHz playback and edit cases used 16-frame buffers and one million frames per run. The edit case prepared its next preamp change outside the timer. The table gives the median of the run means.
+
+| Render workload | `7d9462a` | `f385bcb` |
+|---|---:|---:|
+| HD 58X impulse playback | 74.55 ns/stereo frame | 55.76 ns/stereo frame |
+| HD 58X impulse, repeated edits | 155.80 ns/stereo frame | 114.59 ns/stereo frame |
+| Built-in convolution profile | 75.01 ns/stereo frame | 7.32 ns/stereo frame |
+| Full 16,384-tap GraphicEQ playback | 75.11 ns/stereo frame | 77.05 ns/stereo frame |
+| Full 16,384-tap GraphicEQ, repeated edits | 156.29 ns/stereo frame | 160.01 ns/stereo frame |
+
+All full-length coefficients still contribute. The full-length cases took about 2–3% longer in this comparison. With only three fade frames left in a 480-frame callback, switching a 31-band stereo profile to bypass fell from 52.82 to 0.57 µs. Switching back fell from 52.64 to 39.98 µs. Each fade measurement covered 400 completions per run.
+
+A direct double-precision convolution reference covered 27 kernels and 180,276 frames. The largest absolute sample error was 8.40 × 10⁻⁸. All 515 observed tail jobs met their frame deadline. Single-frame and irregular strided renders agreed bit for bit. A calibrated allocator probe counted zero render-thread allocation events for 1, 511, 512, 513, 769 and 16,384 taps, including the first call after prewarm.
+
+One-frame callbacks still exceeded their 20.83 µs period in offline stress tests. An initial run of repeated 513-tap edits gave a worse wall-clock 99.99th percentile. Nine paired runs of one million such callbacks then measured 1.22 versus 1.13 µs at the 99.99th percentile of thread user CPU time. In the revised counter-instrumented runs, kernel time dominated all 1,040 wall-clock overruns, and 962 of them occurred in frames with no tail work. These counters do not identify the kernel activity or establish physical-device callback deadlines.
