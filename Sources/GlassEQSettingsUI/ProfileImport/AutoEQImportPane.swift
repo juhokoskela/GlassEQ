@@ -88,9 +88,9 @@ struct AutoEQImportPane: View {
             filteredEntries = []
             return
         }
+        let matchingSources = Set(entries.lazy.map(\.source)).filter { $0.localizedStandardContains(query) }
         filteredEntries = entries.filter {
-            $0.name.localizedStandardContains(query)
-                || $0.source.localizedStandardContains(query)
+            matchingSources.contains($0.source) || $0.name.localizedStandardContains(query)
         }
     }
 
