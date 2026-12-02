@@ -3,6 +3,7 @@ public struct EQTransitionRenderResult: ~Copyable, Sendable {
     public var saturatedSamples: UInt64
     public var completedTransition: Bool
     public var retiredProcessor: EQProcessor?
+    /// Blend frame at the start of this buffer. A negative value counts down the remaining warm-up.
     public var blendStartFrame: Int?
     public var blendFrameCount: Int
     public var programmeComparison: EQProgrammeComparisonSnapshot
@@ -37,8 +38,9 @@ public struct EQTransitionRenderResult: ~Copyable, Sendable {
     @usableFromInline
     @inline(__always)
     package static func blendWeight(frame: Int, count: Int) -> Float {
+        guard frame >= 0 else { return 0 }
         guard count > 1, frame < count - 1 else { return 1 }
-        let progress = Float(max(frame, 0)) / Float(count - 1)
+        let progress = Float(frame) / Float(count - 1)
         return progress * progress * (3 - 2 * progress)
     }
 }
@@ -216,8 +218,9 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             let activeIsDry = activeProcessor.configuration.isBypassed
             let incomingIsDry = incomingProcessor?.configuration.isBypassed == true
             var saturated = activeDiagnostics.nonFiniteSamples &+ incomingDiagnostics.nonFiniteSamples
-            if warmupFramesRemaining > 0 {
-                warmupFramesRemaining = max(warmupFramesRemaining - frameCount, 0)
+            let warmupFrames = min(warmupFramesRemaining, frameCount)
+            warmupFramesRemaining -= warmupFrames
+            if warmupFrames == frameCount {
                 if !activeIsDry {
                     saturated &+= EQProcessor.protectInterleavedWithDiagnostics(
                         samples, frameCount: frameCount, channelCount: channelCount)
@@ -235,12 +238,13 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
                     samples, frameCount: frameCount, channelCount: channelCount)
             } else if activeIsDry && !incomingIsDry {
                 saturated &+= EQProcessor.protectInterleavedWithDiagnostics(
-                    alternate, frameCount: frameCount, channelCount: channelCount)
+                    UnsafeMutableBufferPointer(rebasing: alternate[(warmupFrames * channelCount)...]),
+                    frameCount: frameCount - warmupFrames, channelCount: channelCount)
             }
 
-            let renderedBlendStartFrame = blendedFrames
-            var sampleIndex = 0
-            for frame in 0..<frameCount {
+            let renderedBlendStartFrame = blendedFrames - warmupFrames
+            var sampleIndex = warmupFrames * channelCount
+            for frame in warmupFrames..<frameCount {
                 let incomingWeight = EQTransitionRenderResult.blendWeight(
                     frame: renderedBlendStartFrame + frame, count: blendFrameCount)
                 if incomingWeight == 1 {
@@ -256,7 +260,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
                 }
                 sampleIndex += channelCount
             }
-            blendedFrames += frameCount
+            blendedFrames += frameCount - warmupFrames
             if !activeIsDry && !incomingIsDry {
                 saturated &+= EQProcessor.protectInterleavedWithDiagnostics(
                     samples, frameCount: frameCount, channelCount: channelCount)
