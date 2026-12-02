@@ -190,7 +190,7 @@ struct ParametricFilterEditor: View {
                     ParametricFilterInspector(
                         filter: $filters[index],
                         isEnabled: enabledBinding(for: displayed),
-                        kind: kindBinding(for: displayed),
+                        selection: selectionBinding(for: displayed),
                         onDelete: deleteSelectedFilter
                     )
                     .frame(minWidth: 260, maxWidth: .infinity, alignment: .topLeading)
@@ -244,12 +244,12 @@ struct ParametricFilterEditor: View {
         )
     }
 
-    func kindBinding(for displayed: EQFilter) -> Binding<FilterKind> {
+    func selectionBinding(for displayed: EQFilter) -> Binding<EQFilter> {
         Binding(
-            get: { selectedFilterIndex.map { filters[$0].kind } ?? displayed.kind },
-            set: { kind in
-                guard let index = selectedFilterIndex else { return }
-                filters[index].kind = kind
+            get: { selectedFilterIndex.map { filters[$0] } ?? displayed },
+            set: { filter in
+                guard let index = selectedFilterIndex, filters[index].id == filter.id else { return }
+                filters[index] = filter
             }
         )
     }
@@ -266,7 +266,7 @@ struct ParametricFilterEditor: View {
 struct ParametricFilterInspector: View {
     @Binding var filter: EQFilter
     @Binding var isEnabled: Bool
-    @Binding var kind: FilterKind
+    @Binding var selection: EQFilter
     var onDelete: () -> Void
 
     var body: some View {
@@ -296,20 +296,21 @@ struct ParametricFilterInspector: View {
             .frame(height: 28)
 
             LabeledContent(localized("Type")) {
-                Picker(localized("Type"), selection: $kind) {
+                Picker(localized("Type"), selection: $selection.kind) {
                     ForEach(FilterKind.allCases, id: \.self) { kind in
                         Text(kind.title).tag(kind)
                     }
                 }
                 .labelsHidden()
                 .accessibilityLabel(Text(localized("Filter type")))
-                .accessibilityValue(Text(kind.title))
+                .accessibilityValue(Text(selection.kind.title))
                 .accessibilityHint(Text(localized("Changes the selected filter type")))
             }
 
             SliderRow(
                 title: localized("Frequency"),
-                value: $filter.frequency,
+                value: $selection.frequency,
+                textValue: $filter.frequency,
                 range: 20...20_000,
                 validationRange: ProfilePersistence.frequencyRange,
                 step: 1,
@@ -319,17 +320,19 @@ struct ParametricFilterInspector: View {
             )
             SliderRow(
                 title: localized("Gain"),
-                value: $filter.gainDB,
+                value: $selection.gainDB,
+                textValue: $filter.gainDB,
                 range: -24...24,
                 validationRange: ProfilePersistence.gainRange,
                 step: 0.1,
                 suffix: "dB",
                 valueID: filter.id
             )
-            .disabled(!kind.usesGain)
+            .disabled(!selection.kind.usesGain)
             SliderRow(
                 title: localized("Q"),
-                value: $filter.q,
+                value: $selection.q,
+                textValue: $filter.q,
                 range: 0.1...10,
                 validationRange: ProfilePersistence.qRange,
                 step: 0.01,

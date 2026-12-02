@@ -17,6 +17,8 @@ enum SliderScale {
 struct SliderRow: View {
     var title: String
     @Binding var value: Double
+    // An open text field finishes editing its original row when the table selection changes.
+    var textValue: Binding<Double>?
     var range: ClosedRange<Double>
     var validationRange: ClosedRange<Double>? = nil
     var step: Double
@@ -37,7 +39,7 @@ struct SliderRow: View {
                 .accessibilityHint(Text(localized("Adjusts \(title.lowercased())")))
             EditableValueText(
                 title: title,
-                value: $value,
+                value: textValue ?? $value,
                 range: validationRange ?? range,
                 display: label,
                 valueID: valueID

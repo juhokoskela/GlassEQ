@@ -118,6 +118,8 @@ struct EditorTab: View {
     var body: some View {
         let draftProfile = controller.draftProfile
         let channel = controller.editedChannel
+        let context = controller.editorContextID
+        let channelSettings = editorBinding($controller.draftProfile[channel: channel], in: context)
         let filters = draftProfile[channel: channel].filters
         let selectedFilter = filters.first { $0.id == selectedFilterID } ?? filters.first
         Form {
@@ -145,7 +147,7 @@ struct EditorTab: View {
                         title: draftProfile.channelMode == .linked
                             ? localized("Preamp")
                             : (controller.editChannel == .left ? localized("Left Preamp") : localized("Right Preamp")),
-                        value: $controller.draftProfile[channel: channel].preampDB,
+                        value: channelSettings.preampDB,
                         range: -24...12,
                         validationRange: ProfilePersistence.preampRange,
                         step: 0.1,
@@ -164,13 +166,12 @@ struct EditorTab: View {
 
                 switch draftProfile.mode {
                 case .parametric:
-                    let context = controller.editorContextID
                     ParametricFilterEditor(
-                        filters: editorBinding($controller.draftProfile[channel: channel].filters, in: context),
+                        filters: channelSettings.filters,
                         selectedFilterID: editorBinding($selectedFilterID, in: context)
                     )
                 case .graphic10, .graphic31:
-                    GraphicFilterEditor(filters: $controller.draftProfile[channel: channel].filters)
+                    GraphicFilterEditor(filters: channelSettings.filters)
                         .id(draftProfile.mode)
                 case .convolution:
                     if case .impulseResponse(let source) = draftProfile[channel: channel].convolution {
