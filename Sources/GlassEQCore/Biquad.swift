@@ -263,6 +263,17 @@ public enum FrequencyResponse {
         }
     }
 
+    package static func renderedPoints(
+        for filters: [EQFilter], sampleRate: Double, including frequencies: [Double]
+    ) -> [FrequencyResponsePoint] {
+        let responses = BiquadCoefficients.enabled(for: filters, sampleRate: sampleRate)
+            .map { BiquadMagnitudeSquared(RenderBiquadCoefficients($0)) }
+        return responsePoints(sampleRate: sampleRate, count: 96, including: frequencies) { frequency in
+            let sine = sin(.pi * frequency / sampleRate)
+            return cascadeMagnitudeDB(responses, at: sine * sine)
+        }
+    }
+
     public static func peakMagnitudeDB(
         for filters: [EQFilter],
         preampDB: Double,
@@ -536,22 +547,22 @@ public enum FrequencyResponse {
     }
 
     private static func responsePoints(
-        sampleRate: Double, count: Int, magnitudeDB: (Double) throws -> Double
+        sampleRate: Double, count: Int, including frequencies: [Double] = [], magnitudeDB: (Double) throws -> Double
     ) rethrows -> [FrequencyResponsePoint] {
-        let lower = log10(20.0)
-        let upperFrequency = max(
-            20,
-            EQRouteFrequencyPolicy.maximumUsableFrequency(sampleRate: sampleRate)
-        )
-        let upper = log10(upperFrequency)
-        return try (0..<max(count, 2)).map { index in
-            let fraction = Double(index) / Double(max(count - 1, 1))
-            let frequency = pow(10, lower + (upper - lower) * fraction)
-            return FrequencyResponsePoint(
-                frequency: frequency,
-                magnitudeDB: try magnitudeDB(frequency)
-            )
+        let minimum = 20.0
+        let maximum = max(minimum, EQRouteFrequencyPolicy.maximumUsableFrequency(sampleRate: sampleRate))
+        let count = max(count, 2)
+        let lower = log10(minimum)
+        let width = log10(maximum) - lower
+        var grid = (0..<count).map { index in
+            pow(10, lower + width * (Double(index) / Double(count - 1)))
         }
+        grid[0] = minimum
+        grid[count - 1] = maximum
+        if !frequencies.isEmpty {
+            grid = Set(grid).union(frequencies.lazy.filter { (minimum...maximum).contains($0) }).sorted()
+        }
+        return try grid.map { FrequencyResponsePoint(frequency: $0, magnitudeDB: try magnitudeDB($0)) }
     }
 }
 

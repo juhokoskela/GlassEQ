@@ -6,6 +6,60 @@ import Testing
 
 @Suite
 struct EQAnalysisSnapshotTests {
+    @Test(arguments: [16_000.0, 44_100, 48_000])
+    func stereoGraphIncludesBothFilterCentersWithinTheRouteBounds(sampleRate: Double) async throws {
+        let left = EQFilter(kind: .peak, frequency: 8_000, gainDB: -9, q: 8)
+        let right = EQFilter(kind: .peak, frequency: 6_300, gainDB: 6, q: 5)
+        let disabled = EQFilter(kind: .peak, frequency: right.frequency, gainDB: 12, q: 4, isEnabled: false)
+        let profile = EQProfile(
+            name: "Stereo correction", mode: .parametric, channelMode: .stereo, filters: [],
+            leftFilters: [left], rightPreampDB: -2, rightFilters: [right, disabled])
+        let analysis = try await EQAnalysisSnapshot.response(profile: profile, sampleRate: sampleRate)
+        let frequencies = analysis.leftPoints.map(\.frequency)
+        let ceiling = EQRouteFrequencyPolicy.maximumUsableFrequency(sampleRate: sampleRate)
+
+        #expect(frequencies.first == 20)
+        #expect(frequencies.last == ceiling)
+        #expect(frequencies == Array(Set(frequencies)).sorted())
+        #expect(frequencies == analysis.rightPoints.map(\.frequency))
+        #expect(analysis.readout(at: 20) != nil)
+        #expect(analysis.readout(at: ceiling) != nil)
+        #expect(analysis.readout(at: ceiling.nextUp) == nil)
+        for frequency in [left.frequency, right.frequency] {
+            #expect(frequencies.contains(frequency) == (frequency <= ceiling))
+            guard frequency <= ceiling else { continue }
+            for (filter, preamp, points) in [(left, 0.0, analysis.leftPoints), (right, -2.0, analysis.rightPoints)] {
+                let expected = FrequencyResponse.magnitudeDB(
+                    for: [filter], preampDB: preamp, frequency: frequency, sampleRate: sampleRate)
+                let plotted = try #require(EQAnalysisSnapshot.plottedGain(at: frequency, in: points))
+                #expect(abs(plotted - expected) < 0.001)
+            }
+        }
+    }
+
+    @Test
+    func bassReadoutTracksRenderedSamplesAtHighRates() async throws {
+        let rate = 384_000.0
+        let filter = EQFilter(kind: .peak, frequency: 32, gainDB: 9, q: 5)
+        let profile = EQProfile(name: "Bass boost", mode: .parametric, filters: [filter])
+        let analysis = try await EQAnalysisSnapshot.response(profile: profile, sampleRate: rate)
+        let plotted = try #require(EQAnalysisSnapshot.plottedGain(at: filter.frequency, in: analysis.linkedPoints))
+        var processor = EQProcessor(
+            renderConfiguration: try EQRenderConfiguration.prepare(profile: profile, sampleRate: rate, channelCount: 1))
+        let period = (0..<Int(rate / filter.frequency)).map {
+            Float(0.01 * sin(2 * .pi * filter.frequency * Double($0) / rate))
+        }
+        for _ in 0..<24 {
+            for sample in period { _ = processor.processSample(sample, channel: 0) }
+        }
+        let inputEnergy = period.reduce(0.0) { $0 + Double($1) * Double($1) }
+        let outputEnergy = period.reduce(0.0) { sum, input in
+            let output = Double(processor.processSample(input, channel: 0))
+            return sum + output * output
+        }
+        #expect(abs(plotted - 10 * log10(outputEnergy / inputEnergy)) < 0.15)
+    }
+
     @Test
     func responseIsAvailableBeforeHeadroomAndPreampUpdatesKeepItPending() async throws {
         let profile = impulseResponseProfile(samples: [1, 0.5, -0.25])
