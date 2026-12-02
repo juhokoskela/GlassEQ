@@ -1197,6 +1197,32 @@ struct SettingsIPCTests {
         #expect(buffer.bufferedByteCount == 0)
     }
 
+    @Test(arguments: [1, 32, 1_024, 2_048])
+    func pipeLineBufferKeepsOnlyTheUnterminatedTail(chunkSize: Int) throws {
+        let fullLine = String(repeating: "a", count: 1_023)
+        let bytes = Data("\n\(fullLine)\n\nx\npart".utf8)
+        var buffer = SettingsPipeLineBuffer(maximumLineBytes: 1_024)
+        var lines: [Data] = []
+        for start in stride(from: bytes.startIndex, to: bytes.endIndex, by: chunkSize) {
+            lines += try buffer.append(bytes[start..<min(start + chunkSize, bytes.endIndex)])
+        }
+
+        #expect(lines == [Data(fullLine.utf8), Data("x".utf8)])
+        #expect(try buffer.append(Data()).isEmpty)
+        #expect(buffer.bufferedByteCount == 4)
+        #expect(try buffer.append(Data("ial\n".utf8)) == [Data("partial".utf8)])
+        #expect(buffer.bufferedByteCount == 0)
+    }
+
+    @Test
+    func pipeLineLimitIncludesADelimiterInTheNextChunk() throws {
+        var buffer = SettingsPipeLineBuffer(maximumLineBytes: 4)
+        #expect(try buffer.append(Data("a\n1234".utf8)) == [Data("a".utf8)])
+        #expect(throws: SettingsPipeError.frameTooLarge(byteCount: 5, maximum: 4)) {
+            _ = try buffer.append(Data("\nx\n".utf8))
+        }
+    }
+
     @Test
     func pipeReadPumpPreservesChunkOrder() throws {
         let first = SettingsPipeMessage.bootstrap(sessionToken: "token")
