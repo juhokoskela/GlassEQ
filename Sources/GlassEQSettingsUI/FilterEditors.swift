@@ -27,22 +27,21 @@ struct MagnitudeCurveEditor: View {
                                     range: ProfilePersistence.gainRange,
                                     display: point.gainDB.dbLabel
                                 )
-                                Button(role: .destructive) {
-                                    points.removeAll { $0.id == point.id }
+                                Button(role: .destructive) { [id = point.id] in
+                                    removePoint(id)
                                 } label: {
                                     IconButtonLabel(systemImage: "trash", size: 24)
                                 }
                                 .buttonStyle(.borderless)
-                                .disabled(points.count <= 2)
+                                .disabled(!canRemovePoint)
                                 .accessibilityLabel(Text(localized("Delete response point")))
                                 .accessibilityHint(Text(localized("Removes this magnitude point")))
                             }
                             .accessibilityElement(children: .contain)
                         }
-                        Button(localized("Add Point"), systemImage: "plus") {
-                            addPoint()
-                        }
-                        .accessibilityHint(Text(localized("Adds a magnitude point in the largest frequency gap")))
+                        Button(localized("Add Point"), systemImage: "plus", action: addPoint)
+                            .disabled(!canAddPoint)
+                            .accessibilityHint(Text(localized("Adds a magnitude point in the largest frequency gap")))
                     }
                 }
             } label: {
@@ -58,7 +57,17 @@ struct MagnitudeCurveEditor: View {
         }
     }
 
-    private func addPoint() {
+    private var canAddPoint: Bool { points.count < ProfilePersistence.magnitudePointCountRange.upperBound }
+
+    private var canRemovePoint: Bool { points.count > ProfilePersistence.magnitudePointCountRange.lowerBound }
+
+    func removePoint(_ id: UUID) {
+        guard canRemovePoint, let index = points.firstIndex(where: { $0.id == id }) else { return }
+        points.remove(at: index)
+    }
+
+    func addPoint() {
+        guard canAddPoint else { return }
         let sorted = points.sorted { $0.frequency < $1.frequency }
         let candidates = Set([20.0, 20_000.0] + sorted.map(\.frequency))
             .filter { ProfilePersistence.frequencyRange.contains($0) }
@@ -198,14 +207,20 @@ struct ParametricFilterEditor: View {
             HStack {
                 Text(localized("Filters"))
                 Spacer()
-                Button(localized("Add Filter"), systemImage: "plus") {
-                    let filter = EQFilter(kind: .peak, frequency: 1_000, gainDB: 0, q: 1)
-                    filters.append(filter)
-                    selectedFilterID = filter.id
-                }
-                .accessibilityHint(Text(localized("Adds a new parametric filter and selects it")))
+                Button(localized("Add Filter"), systemImage: "plus", action: addFilter)
+                    .disabled(!canAddFilter)
+                    .accessibilityHint(Text(localized("Adds a new parametric filter and selects it")))
             }
         }
+    }
+
+    private var canAddFilter: Bool { filters.count < ProfilePersistence.maxFiltersPerChannel }
+
+    func addFilter() {
+        guard canAddFilter else { return }
+        let filter = EQFilter(kind: .peak, frequency: 1_000, gainDB: 0, q: 1)
+        filters.append(filter)
+        selectedFilterID = filter.id
     }
 
     private func deleteSelectedFilter() {
