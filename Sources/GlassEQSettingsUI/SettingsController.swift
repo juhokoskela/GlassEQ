@@ -189,15 +189,6 @@ final class SettingsController {
         }
     }
 
-    var aggregateBufferMode: SettingsAggregateBufferMode {
-        get {
-            snapshot.aggregateBuffer.mode
-        }
-        set {
-            perform(.setAggregateBufferMode(newValue))
-        }
-    }
-
     func canDeleteProfile(_ id: UUID) -> Bool {
         !isStartingProgrammeComparison && settingsCanDeleteProfile(snapshot, id: id)
     }

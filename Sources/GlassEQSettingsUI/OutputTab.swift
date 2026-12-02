@@ -62,8 +62,19 @@ struct OutputTab: View {
 
             if snapshot.isRunning {
                 Section {
+                    let buffer = snapshot.aggregateBuffer
                     LabeledContent(localized("Audio Buffer")) {
-                        Picker(localized("Audio Buffer"), selection: $controller.aggregateBufferMode) {
+                        Picker(
+                            localized("Audio Buffer"),
+                            selection: Binding(
+                                get: { buffer.mode },
+                                set: { mode in
+                                    if let route = buffer.route {
+                                        controller.perform(.setAggregateBufferMode(mode, route: route))
+                                    }
+                                }
+                            )
+                        ) {
                             Text(localized("Automatic")).tag(SettingsAggregateBufferMode.automatic)
                             Text(localized("16 frames")).tag(SettingsAggregateBufferMode.frames16)
                             Text(localized("32 frames")).tag(SettingsAggregateBufferMode.frames32)
@@ -72,22 +83,22 @@ struct OutputTab: View {
                         }
                         .labelsHidden()
 
-                        if snapshot.aggregateBuffer.mode == .automatic,
-                            snapshot.aggregateBuffer.automaticFrameSize > snapshot.aggregateBuffer.defaultFrameSize
+                        if let route = buffer.route, buffer.mode == .automatic,
+                            buffer.automaticFrameSize > buffer.defaultFrameSize
                         {
-                            Button(localized("Try \(snapshot.aggregateBuffer.defaultFrameSize) Frames Again")) {
-                                controller.perform(.retryAutomaticAggregateBuffer)
+                            Button(localized("Try \(buffer.defaultFrameSize) Frames Again")) {
+                                controller.perform(.retryAutomaticAggregateBuffer(route: route))
                             }
-                        } else if let fixedFrameSize = snapshot.aggregateBuffer.mode.fixedFrameSize,
+                        } else if let route = buffer.route, let fixedFrameSize = buffer.mode.fixedFrameSize,
                             snapshot.currentOutputBufferFrameSize > fixedFrameSize
                         {
                             Button(localized("Try \(fixedFrameSize) Frames Again")) {
-                                controller.perform(.setAggregateBufferMode(snapshot.aggregateBuffer.mode))
+                                controller.perform(.setAggregateBufferMode(buffer.mode, route: route))
                             }
                         }
                     }
 
-                    .disabled(!snapshot.aggregateBuffer.isAvailable)
+                    .disabled(!buffer.isAvailable)
 
                     if shouldShowMacOS27BluetoothBufferNotice(
                         route: diagnostics.route,

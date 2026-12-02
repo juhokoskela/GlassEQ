@@ -913,6 +913,13 @@ final class GlassEQAppModel {
         return currentOutputSampleRate
     }
 
+    private var editableBufferOutput: (route: AggregateAudioRouteFingerprint, output: AudioOutputDevice)? {
+        guard outputChangeTask == nil, let route = activeAggregateRoute, let confirmedDefaultOutput,
+            let output = runningOutput(for: route), output.matchesRenderRoute(confirmedDefaultOutput)
+        else { return nil }
+        return (route, output)
+    }
+
     private func aggregateBufferSnapshot() -> SettingsAggregateBufferDTO {
         guard let activeAggregateRoute else {
             return SettingsAggregateBufferDTO()
@@ -928,9 +935,7 @@ final class GlassEQAppModel {
             mode: selection.mode,
             automaticFrameSize: activeAutomaticFrameSize,
             defaultFrameSize: AggregateBufferPolicyStore.defaultFrameSize(isBluetooth: currentOutputIsBluetooth),
-            isAvailable: isRunning
-                && engineStartTask == nil
-                && engineIsRunning
+            route: editableBufferOutput?.route
         )
     }
 
@@ -3463,12 +3468,15 @@ final class GlassEQAppModel {
         restartEngineWithActiveProfile()
     }
 
-    func setAggregateBufferMode(_ mode: SettingsAggregateBufferMode, retryAutomatic: Bool = false) throws {
-        guard let route = activeAggregateRoute, isRunning, engineStartTask == nil,
-            case .running(let output) = engine.state
-        else {
+    func setAggregateBufferMode(
+        _ mode: SettingsAggregateBufferMode, for route: AggregateAudioRouteFingerprint, retryAutomatic: Bool = false
+    ) throws {
+        guard let (currentRoute, output) = editableBufferOutput else {
+            throw SettingsCommandFailure(message: localized("Buffer settings are unavailable for this output."))
+        }
+        guard route == currentRoute else {
             throw SettingsCommandFailure(
-                message: localized("Automatic buffer tuning is unavailable on this output route."))
+                message: localized("The output changed. Choose a buffer size for the current output."))
         }
         if profileStoreIsProtected && profileStore.fixedBuffers != nil { try ensureProfileStoreWritable() }
         var store = profileStore

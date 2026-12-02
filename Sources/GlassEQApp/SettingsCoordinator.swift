@@ -958,11 +958,11 @@ extension GlassEQAppModel {
         case .resetDiagnostics:
             resetDiagnostics()
 
-        case .setAggregateBufferMode(let mode):
-            try setAggregateBufferMode(mode)
+        case .setAggregateBufferMode(let mode, let route):
+            try setAggregateBufferMode(mode, for: route)
 
-        case .retryAutomaticAggregateBuffer:
-            try setAggregateBufferMode(.automatic, retryAutomatic: true)
+        case .retryAutomaticAggregateBuffer(let route):
+            try setAggregateBufferMode(.automatic, for: route, retryAutomatic: true)
 
         case .playWithoutEQ:
             playWithoutEQ()
