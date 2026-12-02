@@ -25,6 +25,8 @@ Nominal-rate and stream-format notifications bypass ordinary coalescing. The app
 
 The Equalizer switch controls every output. Turning it off releases capture and restores direct system playback. The app keeps following the macOS output while bypassed, so profiles and assignments can change before processing resumes. The menu and Settings share this switch. Its value is stored in local preferences and excluded from portable profile libraries. Importing a library never changes the switch.
 
+Settings enables output assignment when the latest device observation matches the route the app has handled. If the device disappears, the menu labels it **Last Output** and support reports retain its UID and saved mapping.
+
 After qualification, the engine publishes the aggregate, IOProc, runtime, device-scoped taps, output, and profile together. A rebuild detaches that state and reuses the taps only when the output UID, stream index, and nominal rate still match. The global mute has its own lifetime.
 
 The cleanup ledger retains each IOProc, aggregate, and tap until Core Audio confirms destruction or reports that the object is already gone. It retries failed operations with bounded backoff and checks outstanding work before another route starts. Tap destruction proceeds independently so direct playback can recover while an aggregate or IOProc still needs cleanup. The ledger retains the callback runtime until teardown completes.
@@ -130,6 +132,8 @@ The helper receives the library when it connects. After the ready acknowledgment
 Before committing an edit, the main app validates the candidate library and encodes it at the current schema version. The debounced writer saves those checked bytes atomically. Each edit or rollback gets a new generation, so a delayed write cannot replace a newer one. The app releases the encoded bytes after the write and synchronizes the latest generation before quitting.
 
 The library export includes profiles, output assignments, the fallback profile and explicit buffer choices. Learned buffer sizes and failure history stay on this Mac. Add preserves existing choices and the editor draft. Replace writes a backup of the outgoing library before committing the new store in a single rename. Both operations preserve an explicit Stop. The app keeps the original store file beside the migrated store when upgrading its schema.
+
+New libraries use permanent profile and filter IDs for the three flat starter profiles. Add recognizes unchanged starters across installations. Libraries created by older versions keep their original IDs.
 
 After launch, the main app compares the helper bundle and executable by filesystem device and inode so symlink aliases identify the same files. Missing or different files fail validation. Bundle containment and bundle, executable, and running-process signature checks remain required.
 
