@@ -269,15 +269,13 @@ final class SettingsCoordinator {
         return helperURL
     }
 
-    #if DEBUG
-        var hasActiveSessionResourcesForTesting: Bool {
-            helper != nil || launchToken != nil
-        }
+    var hasActiveSessionResourcesForTesting: Bool {
+        helper != nil || launchToken != nil
+    }
 
-        var isHelperReadyForTesting: Bool {
-            connectionPhase == .ready
-        }
-    #endif
+    var isHelperReadyForTesting: Bool {
+        connectionPhase == .ready
+    }
 
     private func focusSettings() {
         helper?.application?.activate(options: [.activateAllWindows])

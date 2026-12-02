@@ -103,7 +103,7 @@ final class SettingsLaunchCoordinator {
         makeClient:
             @escaping @MainActor (SettingsLaunchInfo, GlassEQSettingsViewModel) throws ->
             any SettingsPipeClientConnection = {
-                try SettingsPipeClient(launchInfo: $0, model: $1)
+                SettingsPipeClient(host: try ValidatedSettingsHost(launchInfo: $0), model: $1)
             }
     ) {
         self.model = model
@@ -202,44 +202,22 @@ final class SettingsPipeClient: SettingsPipeClientConnection {
     private var disconnected = false
     private var bootstrap: Pending<String>?
 
-    fileprivate init(
-        launchInfo: SettingsLaunchInfo,
+    init(
+        host: ValidatedSettingsHost,
         model: GlassEQSettingsViewModel,
+        input: FileHandle = .standardInput,
+        output: FileHandle = .standardOutput,
         bootstrapTimeout: Duration = .seconds(5),
         requestTimeout: Duration = .seconds(30)
-    ) throws {
-        self.mainProcessIdentifier = launchInfo.mainProcessIdentifier
+    ) {
+        self.mainProcessIdentifier = host.processIdentifier
         self.model = model
-        self.input = FileHandle.standardInput
+        self.input = input
         self.bootstrapTimeout = bootstrapTimeout
         self.requestTimeout = requestTimeout
-        self.pipeWritePump = SettingsPipeWritePump(
-            label: "com.glasseq.settings.pipe-write",
-            fileHandle: FileHandle.standardOutput
-        )
-        try SettingsHostValidator.validate(launchInfo: launchInfo)
+        self.pipeWritePump = SettingsPipeWritePump(label: "com.glasseq.settings.pipe-write", fileHandle: output)
         installObservers()
     }
-
-    #if DEBUG
-        init(
-            testingToken: String,
-            model: GlassEQSettingsViewModel,
-            output: FileHandle,
-            requestTimeout: Duration = .seconds(30)
-        ) {
-            self.token = testingToken
-            self.mainProcessIdentifier = getpid()
-            self.model = model
-            self.input = .nullDevice
-            self.bootstrapTimeout = .seconds(5)
-            self.requestTimeout = requestTimeout
-            self.pipeWritePump = SettingsPipeWritePump(
-                label: "com.glasseq.settings.pipe-write.tests",
-                fileHandle: output
-            )
-        }
-    #endif
 
     func connect() async throws -> SettingsSnapshotDTO {
         token = try await waitForBootstrapToken()
@@ -489,12 +467,12 @@ struct SettingsHostProcessSnapshot: Equatable, Sendable {
     var parentProcessIdentifier: pid_t?
 }
 
-enum SettingsHostValidator {
-    static let hostBundleIdentifier = SettingsBundleIdentity.host
+struct ValidatedSettingsHost {
+    let processIdentifier: pid_t
 
-    static func validate(
+    init(
         launchInfo: SettingsLaunchInfo,
-        resolve: (pid_t) -> SettingsHostProcessSnapshot = liveHostProcessSnapshot
+        resolve: (pid_t) -> SettingsHostProcessSnapshot = Self.liveHostProcessSnapshot
     ) throws {
         let snapshot = resolve(launchInfo.mainProcessIdentifier)
         guard snapshot.exists else {
@@ -509,10 +487,11 @@ enum SettingsHostValidator {
         }
         if let bundleIdentifier = snapshot.bundleIdentifier,
             !bundleIdentifier.isEmpty,
-            bundleIdentifier != hostBundleIdentifier
+            bundleIdentifier != SettingsBundleIdentity.host
         {
             throw SettingsCommandFailure(message: localized("Settings was launched by an unexpected host application."))
         }
+        processIdentifier = launchInfo.mainProcessIdentifier
     }
 
     private static func liveHostProcessSnapshot(for processIdentifier: pid_t) -> SettingsHostProcessSnapshot {
