@@ -997,3 +997,18 @@ On the same machine and OS build with `BuiltInSpeakerDevice` idle:
 - One launch of the sandboxed, ad-hoc signed `.build/debug-app/GlassEQ.app` (`com.glasseq.app.debug`) cleared a 37.3 ms `PauseIO` window, reached running input/output at 16 frames (`isRunningInput=1`, `isRunningOutput=1`), and released both aggregates cleanly on quit.
 
 This trial verified idle cold starts on `BuiltInSpeakerDevice` only. It did not run `./Scripts/build-release-app.sh` (which requires a clean Git checkout), reinstall `/Applications/GlassEQ.app`, or test live audible playback and USB/Bluetooth route switches.
+
+### Four-frame biquad rendering, 2 December 2026
+
+The renderer now processes up to four consecutive frames before storing each biquad's feedback state. A stereo edit with 128 active filters per channel exercises two banks during the crossfade. At 192 kHz and 16 frames, the render period is 83.33 µs.
+
+An offline driver linked the arm64 release `GlassEQCore.o` from `204b4be` and `6e3d942` on an Apple M5 Pro running macOS 27.2.1, with Swift 6.4.2. It played the same stereo signal and started the next preamp edit after each transition completed. Eight paired runs reversed the order on alternate pairs. Each run warmed up for 1,000 calls and timed the next 20,000. The table gives the median of the eight run percentiles and the total overruns for each revision.
+
+| Dense stereo edit | `204b4be` | `6e3d942` |
+|---|---:|---:|
+| Median elapsed time | 27.83 µs | 14.81 µs |
+| 99.99th percentile elapsed time | 93.65 µs | 57.38 µs |
+| Calls over the period by elapsed time | 72 / 160,000 | 5 / 160,000 |
+| Calls over the period by thread CPU time | 65 / 160,000 | 4 / 160,000 |
+
+Across 3,373,008 samples, outputs matched bit for bit and all 3,240 per-call diagnostic counts matched. Inputs included irregular buffer lengths, asymmetric channels and nonfinite samples. In a separate sparse one-frame workload, the new loop cost about 7 ns more per call on average. Physical callback-start and completion lateness still need a 192 kHz output that grants 16-frame callbacks.
