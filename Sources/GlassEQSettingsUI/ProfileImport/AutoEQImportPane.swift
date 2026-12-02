@@ -25,7 +25,7 @@ struct AutoEQImportPane: View {
             model: model,
             onImport: importSelection
         ) {
-            TextField(localized("Headphone model"), text: $searchText)
+            TextField(localized("Headphone model"), text: searchBinding)
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.large)
                 .accessibilityHint(Text(localized("Searches the AutoEq headphone catalogue")))
@@ -62,20 +62,25 @@ struct AutoEQImportPane: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 170)
             } else {
-                AutoEQResultsList(entries: filteredEntries, selection: $selection)
+                AutoEQResultsList(entries: filteredEntries, selection: model.selectionBinding($selection))
             }
 
             if let selection {
-                AutoEQImportOptions(entry: selection, profileKind: $profileKind)
+                AutoEQImportOptions(entry: selection, profileKind: model.selectionBinding($profileKind))
             }
         }
         .task(id: reloadToken) {
             await loadCatalogue()
         }
-        .onChange(of: searchText) {
+    }
+
+    private var searchBinding: Binding<String> {
+        let input = Binding(get: { searchText }) { newText in
+            searchText = newText
             selection = nil
             updateFilteredEntries()
         }
+        return model.selectionBinding(input)
     }
 
     private var query: String {
@@ -117,6 +122,7 @@ struct AutoEQImportPane: View {
 private struct AutoEQResultsList: View {
     var entries: [AutoEQCatalogueEntry]
     @Binding var selection: AutoEQCatalogueEntry?
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         List(entries, selection: $selection) { entry in
@@ -130,6 +136,7 @@ private struct AutoEQResultsList: View {
             }
             .padding(.vertical, 3)
             .tag(entry)
+            .selectionDisabled(!isEnabled)
         }
         .listStyle(.inset)
         .frame(minHeight: 170)

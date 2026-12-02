@@ -30,7 +30,7 @@ struct ProfileImportSheet: View {
     var body: some View {
         SidebarSheet(title: localized("Import Profile")) {
             List(ProfileImportRoute.allCases, id: \.self, selection: $controller.importRoute) { route in
-                route.label
+                route.label.selectionDisabled(model.isCommitInFlight)
             }
             .disabled(model.isCommitInFlight)
         } detail: {
@@ -64,6 +64,7 @@ struct ProfileImportPane<Content: View>: View {
                     Text(subtitle).foregroundStyle(.secondary)
                 }
                 content
+                    .disabled(model.isCommitInFlight)
                 if let message = model.errorMessage {
                     Label(message, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
