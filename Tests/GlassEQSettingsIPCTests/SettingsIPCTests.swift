@@ -142,9 +142,10 @@ struct SettingsIPCTests {
 
     @Test
     func editableValueCancellationRestoresTheValueFromTheStartOfEditing() {
+        let context = EditableValueContext()
         var session = EditableValueEditSession()
-        session.begin(value: -3)
-        session.recordTextDrivenValue(-6)
+        session.begin(value: -3, context: context)
+        #expect(session.update(text: "-6", in: ProfilePersistence.gainRange, context: context) == -6)
 
         let textChangeWasExternal = session.valueChanged(-6)
         let restoredValue = session.cancel()
@@ -154,27 +155,25 @@ struct SettingsIPCTests {
     }
 
     @Test
-    func editableValueInvalidCommitRestoresTheValueFromTheStartOfEditing() {
+    func editableValuePublishesTheCurrentTextForApplyBeforeTheFieldLosesFocus() {
+        let context = EditableValueContext()
         var session = EditableValueEditSession()
-        session.begin(value: 10)
-        session.recordTextDrivenValue(2)
-        _ = session.valueChanged(2)
+        session.begin(value: 1_000, context: context)
 
-        let finalValue: Double?
-        if let parsed = clampedEditableNumber("", range: 0...20) {
-            finalValue = parsed
-        } else {
-            finalValue = session.cancel()
+        for (text, expected) in [("4410", 4_410.0), ("44100", 24_000), ("44100x", 1_000), ("20", 20)] {
+            #expect(session.update(text: text, in: ProfilePersistence.frequencyRange, context: context) == expected)
+            let externalChange = session.valueChanged(expected)
+            #expect(!externalChange)
         }
-
-        #expect(finalValue == 10)
+        #expect(session.isEditing)
     }
 
     @Test
     func editableValueExternalChangesResetTheActiveSession() {
+        let context = EditableValueContext()
         var session = EditableValueEditSession()
-        session.begin(value: -3)
-        session.recordTextDrivenValue(-6)
+        session.begin(value: -3, context: context)
+        #expect(session.update(text: "-6", in: ProfilePersistence.preampRange, context: context) == -6)
 
         let textChangeWasExternal = session.valueChanged(-6)
         let headroomChangeWasExternal = session.valueChanged(-12)
@@ -204,6 +203,7 @@ struct SettingsIPCTests {
             EditableValueContext(editor: editor, valueID: UUID()),
         ] {
             #expect(!session.isActive(in: changed))
+            #expect(session.update(text: "6", in: ProfilePersistence.gainRange, context: changed) == nil)
         }
         session.finish()
         #expect(!session.isActive(in: original))

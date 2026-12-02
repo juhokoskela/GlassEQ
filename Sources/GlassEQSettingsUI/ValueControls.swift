@@ -99,7 +99,7 @@ struct EditableValueText: View {
     var body: some View {
         Group {
             if editSession.isEditing {
-                TextField(title, text: $editText)
+                TextField(title, text: Binding(get: { editText }, set: updateText))
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
                     .font(.caption.monospacedDigit())
@@ -108,15 +108,8 @@ struct EditableValueText: View {
                     .onAppear {
                         isFocused = true
                     }
-                    .onSubmit(commit)
+                    .onSubmit(finishEditing)
                     .onExitCommand(perform: cancel)
-                    .onChange(of: editText) { _, text in
-                        if editSession.isActive(in: context), let number = parseEditableNumber(text),
-                            range.contains(number)
-                        {
-                            updateValue(number)
-                        }
-                    }
                     .onChange(of: value) { _, newValue in
                         guard editSession.isEditing,
                             editSession.valueChanged(newValue)
@@ -127,7 +120,7 @@ struct EditableValueText: View {
                     }
                     .onChange(of: isFocused) { _, focused in
                         if !focused {
-                            commit()
+                            finishEditing()
                         }
                     }
             } else {
@@ -166,28 +159,19 @@ struct EditableValueText: View {
         isFocused = false
     }
 
-    private func commit() {
-        guard editSession.isEditing else {
-            return
+    // Command-Return can read the draft before SwiftUI delivers onChange for the last keystroke.
+    private func updateText(_ text: String) {
+        editText = text
+        if let number = editSession.update(text: text, in: range, context: context), number != value {
+            value = number
         }
-        guard editSession.isActive(in: context), let number = clampedEditableNumber(editText, range: range) else {
-            cancel()
-            return
-        }
-        updateValue(number)
-        finishEditing()
     }
 
     private func cancel() {
-        if editSession.isActive(in: context), let originalValue = editSession.cancel() {
+        if editSession.isActive(in: context), let originalValue = editSession.cancel(), originalValue != value {
             value = originalValue
         }
         finishEditing()
-    }
-
-    private func updateValue(_ number: Double) {
-        editSession.recordTextDrivenValue(number)
-        value = number
     }
 }
 
@@ -196,7 +180,7 @@ struct EditableValueEditSession: Equatable {
     private var textDrivenValue: Double?
     private var context: EditableValueContext?
 
-    mutating func begin(value: Double, context: EditableValueContext = EditableValueContext()) {
+    mutating func begin(value: Double, context: EditableValueContext) {
         originalValue = value
         textDrivenValue = nil
         self.context = context
@@ -208,8 +192,11 @@ struct EditableValueEditSession: Equatable {
         isEditing && self.context == context
     }
 
-    mutating func recordTextDrivenValue(_ value: Double) {
-        textDrivenValue = value
+    mutating func update(text: String, in range: ClosedRange<Double>, context: EditableValueContext) -> Double? {
+        guard self.context == context, let originalValue else { return nil }
+        let number = clampedEditableNumber(text, range: range) ?? originalValue
+        textDrivenValue = number
+        return number
     }
 
     mutating func valueChanged(_ value: Double) -> Bool {
