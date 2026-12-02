@@ -248,7 +248,11 @@ struct ParametricFilterEditor: View {
         Binding(
             get: { selectedFilterIndex.map { filters[$0] } ?? displayed },
             set: { filter in
-                guard let index = selectedFilterIndex, filters[index].id == filter.id else { return }
+                guard let index = selectedFilterIndex else { return }
+                let current = filters[index]
+                guard current.id == filter.id else { return }
+                // A gain slider can still send an action as the table switches to a cutoff filter.
+                guard current.kind.usesGain || current.gainDB == filter.gainDB else { return }
                 filters[index] = filter
             }
         )

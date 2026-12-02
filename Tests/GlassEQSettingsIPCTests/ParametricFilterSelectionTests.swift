@@ -55,6 +55,17 @@ struct ParametricFilterSelectionTests {
         selection.wrappedValue = first
         #expect(filters.map(\.gainDB) == [1, 12])
         #expect(filters.map(\.id) == [first.id, second.id])
+
+        selection.kind.wrappedValue = .highPass
+        gain.wrappedValue += 4.8
+        selection.frequency.wrappedValue = 250
+        selection.q.wrappedValue = 1.5
+        let cutoff = EQFilter(id: second.id, kind: .highPass, frequency: 250, gainDB: 12, q: 1.5)
+        #expect(filters == [first, cutoff])
+
+        selection.kind.wrappedValue = .peak
+        gain.wrappedValue = -3
+        #expect(filters[1].gainDB == -3)
     }
 
     @Test(arguments: [EQMode.graphic10, .graphic31])
