@@ -35,13 +35,14 @@ struct OutputTab: View {
                     localized("Profile for This Output"),
                     selection: Binding(
                         get: { snapshot.currentOutputMappedProfileID },
-                        set: { controller.perform(.setOutputAssignment(outputUID: outputUID, profileID: $0)) }
+                        set: { controller.assignProfile($0, to: outputUID) }
                     )
                 ) {
                     Text(localized("Use Fallback")).tag(nil as UUID?)
                     Divider()
                     ForEach(snapshot.profiles) { profile in Text(profile.name).tag(Optional(profile.id)) }
                 }
+                .id(outputUID)
                 .disabled(outputUID.isEmpty)
                 Picker(
                     localized("Fallback Profile"),
