@@ -41,8 +41,6 @@ struct AutoEQImportPane: View {
                     } else if entries.isEmpty {
                         ContentUnavailableView {
                             Label(localized("AutoEq is unavailable"), systemImage: "wifi.exclamationmark")
-                        } description: {
-                            Text(model.errorMessage ?? localized("GlassEQ could not load the headphone catalogue."))
                         } actions: {
                             Button(localized("Try Again")) { reloadToken += 1 }
                         }
