@@ -3,6 +3,37 @@ import Testing
 
 @Suite
 struct ProfileImporterTests {
+    @Test(arguments: [
+        ("  cHaNnEl: R", ImportedEQTextFormat.autoEQ),
+        ("Preamp: -8 dB", .autoEQ),
+        ("GraphicEQ: 20 -2; 20000 0", .autoEQ),
+        ("Filter: ON PK Fc 250 Hz Gain -3 dB Q 1", .autoEQ),
+        ("Filter 1: ON LS Fc 100 Hz Gain 12 dB Q 0.7", .autoEQ),
+        ("# Preamp: -8 dB\nFilter 1: ON HSQ Fc 2000 Hz Gain 3 dB Q 0.7", .rew),
+        ("Filter Settings file\nNotes: Measurement channels\nChannel: Right\nEqualiser: Generic", .rew),
+        ("# Room EQ Wizard V5.40\nFilter 1: ON LS Fc 100 Hz Gain 12 dB Q 0.7", .rew),
+        ("# Filter Settings file\nFilter 1: ON Unknown Fc 100 Hz", .rew),
+    ])
+    func detectsFilterSyntaxWhenACommentMentionsREW(directives: String, expected: ImportedEQTextFormat) {
+        let text = "# Measurements from Room EQ Wizard\n" + directives
+        #expect(ImportedEQTextDetector.format(for: text) == expected)
+    }
+
+    @Test
+    func ignoresAnInlineMeasurementCreditWhenDetectingTheFormat() {
+        let text = "Filter 1: ON PK Fc 250 Hz Gain -3 dB Q 1 # Measured in Room EQ Wizard"
+        #expect(ImportedEQTextDetector.format(for: text) == .autoEQ)
+    }
+
+    @Test
+    func mixedFilterSyntaxCannotDropChannelSelectionAndPreamp() {
+        let text = "Preamp: -8 dB\nChannel: R\nFilter 1: ON HSQ Fc 2000 Hz Gain 3 dB Q 0.7"
+        #expect(ImportedEQTextDetector.format(for: text) == .autoEQ)
+        #expect(throws: ProfileImportError.unsupportedEqualizerAPOFilter(line: 3, kind: "HSQ")) {
+            try EQProfileTextImporter.importAutoEQ(text)
+        }
+    }
+
     @Test
     func importsEqualizerAPOText() throws {
         let text = """
