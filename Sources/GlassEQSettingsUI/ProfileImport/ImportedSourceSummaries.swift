@@ -22,7 +22,7 @@ struct ImportedImpulseResponseSummary: View {
             }
             LabeledContent(
                 localized("Sample rate"),
-                value: ImportedImpulseResponse.sampleRateLabel(imported.sampleRate)
+                value: ImpulseResponseSource.sampleRateLabel(imported.sampleRate)
             )
         }
     }

@@ -26,7 +26,7 @@ package enum ImpulseResponseWAVImportError: Error, Equatable, LocalizedError {
         case let .separateFilesMustBeMono(leftChannels, rightChannels):
             "Separate left and right imports require two mono WAV files. The selected files have \(leftChannels) and \(rightChannels) channels."
         case let .channelSampleRateMismatch(left, right):
-            "The left and right files use different sample rates: \(ImportedImpulseResponse.sampleRateLabel(left)) and \(ImportedImpulseResponse.sampleRateLabel(right))."
+            "The left and right files use different sample rates: \(ImpulseResponseSource.sampleRateLabel(left)) and \(ImpulseResponseSource.sampleRateLabel(right))."
         case .unreadableSamples:
             "GlassEQ could not read PCM samples from the WAV file."
         case let .nonFiniteSample(channel, frame):
@@ -57,18 +57,6 @@ package struct ImportedImpulseResponse: Equatable, Sendable {
         guard channels.count == 2 else { return }
         profile.swapStereoChannels()
         channels.swapAt(0, 1)
-    }
-
-    package static func sampleRateLabel(_ sampleRate: Double) -> String {
-        let kilohertz = sampleRate >= 1_000
-        return Measurement(
-            value: kilohertz ? sampleRate / 1_000 : sampleRate,
-            unit: kilohertz ? UnitFrequency.kilohertz : .hertz
-        )
-        .formatted(
-            .measurement(
-                width: .abbreviated, usage: .asProvided,
-                numberFormatStyle: .number.precision(.fractionLength(kilohertz ? 1 : 0))))
     }
 }
 

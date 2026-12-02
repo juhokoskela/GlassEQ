@@ -84,6 +84,19 @@ public struct ImpulseResponseSource: Codable, Equatable, Sendable {
         self.sampleRate = sampleRate
         self.samples = samples
     }
+
+    package static func sampleRateLabel(_ rate: Double) -> String {
+        let kilohertz = rate >= 1_000
+        let digits = kilohertz ? 1...4 : 0...1
+        return Measurement(
+            value: kilohertz ? rate / 1_000 : rate,
+            unit: kilohertz ? UnitFrequency.kilohertz : .hertz
+        )
+        .formatted(
+            .measurement(
+                width: .abbreviated, usage: .asProvided,
+                numberFormatStyle: .number.precision(.fractionLength(digits))))
+    }
 }
 
 public enum EQConvolutionSource: Equatable, Sendable {

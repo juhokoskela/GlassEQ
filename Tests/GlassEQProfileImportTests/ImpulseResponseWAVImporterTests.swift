@@ -192,6 +192,17 @@ final class ImpulseResponseWAVImporterTests {
     }
 
     @Test
+    func mismatchedWAVPairReportsBothSampleRates() throws {
+        let leftURL = try writeWAV(channels: [[1]], sampleRate: 47_952)
+        let rightURL = try writeWAV(channels: [[1]], sampleRate: 48_000)
+        let failure = #expect(throws: ImpulseResponseWAVImportError.self) {
+            try ImpulseResponseWAVImporter.loadStereoPair(leftURL: leftURL, rightURL: rightURL)
+        }
+        #expect(failure?.localizedDescription.contains(47.952.formatted()) == true)
+        #expect(failure?.localizedDescription.contains(48.formatted(.number.precision(.fractionLength(1)))) == true)
+    }
+
+    @Test
     func importsSeparateTextFilesAsLeftAndRightFilters() throws {
         let leftURL = try writeText(
             """

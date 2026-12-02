@@ -3448,18 +3448,19 @@ struct GlassEQAppModelLifecycleTests {
         model.stop()
     }
 
-    @Test
-    func incompatibleImpulseResponseCannotBeAppliedComparedOrMapped() async throws {
+    @Test(arguments: [(48_000.0, 44_100.0), (47_952, 48_000), (48_000, 48_000.5)])
+    func incompatibleImpulseResponseCannotBeAppliedComparedOrMapped(sourceRate: Double, outputRate: Double) async throws
+    {
         let fallback = makeProfile(name: "Fallback")
-        let impulse = makeImpulseResponseProfile(name: "48 kHz IR", sampleRate: 48_000)
+        let impulse = makeImpulseResponseProfile(name: "Imported IR", sampleRate: sourceRate)
         let store = ProfileStore(
             profiles: [fallback, impulse],
             fallbackProfileID: fallback.id
         )
         let output = makeOutput(
             uid: "rate-mismatch-output",
-            name: "44.1 kHz Output",
-            nominalSampleRate: 44_100
+            name: "Output",
+            nominalSampleRate: outputRate
         )
         let (model, engine, _, observers) = makeRouteModel(output: output, store: store)
         await startOnOutput(output, model: model, engine: engine, observers: observers)
@@ -3478,8 +3479,10 @@ struct GlassEQAppModelLifecycleTests {
         #expect(model.activeProfile == fallback)
         #expect(engine.updateDSPCalls.isEmpty)
         #expect(engine.programmeComparisonCalls.isEmpty)
-        #expect(applyFailure?.message.contains("48") == true)
-        #expect(applyFailure?.message.contains("44") == true)
+        for rate in [sourceRate, outputRate] {
+            let number = localizedDecimal(rate / 1_000, minimumFractionDigits: 1, maximumFractionDigits: 4)
+            #expect(applyFailure?.message.contains(number) == true)
+        }
     }
 
     @Test(arguments: [false, true])

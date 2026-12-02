@@ -2025,8 +2025,10 @@ final class GlassEQAppModel {
         else {
             return nil
         }
+        let sourceRate = ImpulseResponseSource.sampleRateLabel(mismatch.sampleRate)
+        let outputRate = ImpulseResponseSource.sampleRateLabel(processingSampleRate)
         return localized(
-            "\(profile.name) uses a \(localizedFrequency(mismatch.sampleRate)) impulse response, but the current DSP runs at \(localizedFrequency(processingSampleRate)). Choose a matching output or import an impulse response at this sample rate."
+            "\(profile.name) uses a \(sourceRate) impulse response, but the current DSP runs at \(outputRate). Choose a matching output or import an impulse response at this sample rate."
         )
     }
 
