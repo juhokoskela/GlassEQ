@@ -19,8 +19,27 @@ struct PendingLibraryImport {
 
     let replacement: Candidate?
     let addition: Candidate?
-    let preview: SettingsLibraryImportPreviewDTO
+    var preview: SettingsLibraryImportPreviewDTO
     let generation: Int
+
+    mutating func describeAssignments(for outputUID: String?, processingRate: Double?, channelCount: Int) {
+        preview.outputUID = outputUID
+        preview.processingSampleRate = processingRate
+        preview.outputChannelCount = channelCount
+        func profiles(in candidate: Candidate) -> SettingsLibraryImportAssignmentsDTO {
+            let profile = outputUID.map { candidate.store.profile(forOutputUID: $0) }
+            let mismatch = processingRate.flatMap {
+                profile?.incompatibleImpulseResponse(at: $0, outputChannelCount: channelCount)
+            }
+            return SettingsLibraryImportAssignmentsDTO(
+                fallbackName: candidate.store.profile(forOutputUID: nil).name,
+                assignedProfileName: candidate.store.outputMappings.contains { $0.outputDeviceUID == outputUID }
+                    ? profile?.name : nil,
+                incompatibleImpulseRate: mismatch?.sourceRate)
+        }
+        preview.mergeAssignments = addition.map(profiles)
+        preview.replaceAssignments = replacement.map(profiles)
+    }
 
     @concurrent static func prepare(
         _ backup: ProfileLibraryBackup, filename: String, current: ProfileStore, generation: Int

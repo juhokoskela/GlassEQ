@@ -12,6 +12,51 @@ import Testing
 @MainActor
 @Suite
 struct GlassEQAppModelLifecycleTests {
+    @Test(arguments: [false, true])
+    func libraryPreviewShowsAssignmentsAndAnIncompatibleRestoredFallback(bypassed: Bool) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let output = makeOutput(uid: "desk", name: "Desk DAC")
+        let current = makeProfile(name: "Room speakers")
+        let fallback = makeProfile(name: "Night listening")
+        let incoming = makeImpulseResponseProfile(name: "Studio headphones", sampleRate: 96_000)
+        let profiles = [current, fallback, incoming]
+        let local = ProfileStore(
+            profiles: profiles, outputMappings: [.init(outputDeviceUID: output.uid, profileID: current.id)],
+            fallbackProfileID: fallback.id)
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(
+            store: local, initiallyBypassed: bypassed, storeURL: url, engine: engine,
+            lookup: FakeDefaultOutputLookup(.success(output)), observers: observers, outputDelay: .zero)
+        model.start()
+        observers.observers[0].emit(.success(output))
+        try #require(await waitUntil { model.currentOutputUID == output.uid && (bypassed || model.isRunning) })
+        defer { model.stop() }
+
+        let saved = ProfileStore(profiles: profiles, fallbackProfileID: incoming.id)
+        let backup = ProfileLibraryBackup(createdAt: Date(), appVersion: nil, profileStore: saved)
+        let preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+
+        #expect(preview.outputUID == output.uid && preview.processingSampleRate == (bypassed ? nil : 48_000))
+        #expect(
+            preview.mergeAssignments
+                == .init(fallbackName: fallback.name, assignedProfileName: current.name, incompatibleImpulseRate: nil))
+        #expect(
+            preview.replaceAssignments
+                == .init(
+                    fallbackName: incoming.name, assignedProfileName: nil,
+                    incompatibleImpulseRate: bypassed ? nil : 96_000))
+        _ = try await model.performSettingsCommand(.applyLibraryImport(.replace))
+        #expect(ProfilePersistence.load(from: url).store.profile(forOutputUID: output.uid) == incoming)
+        if bypassed {
+            #expect(engine.startCalls.isEmpty)
+        } else {
+            try #require(await waitUntil { model.lifecycleState == .stopped && engine.stopCallCount > 0 })
+            #expect(engine.holdsProcessingMute)
+        }
+    }
+
     @Test
     func addingAnotherInstallationsFactoryLibraryKeepsLocalChoicesAndFitsTheLimit() async throws {
         let url = temporaryAppStoreURL()

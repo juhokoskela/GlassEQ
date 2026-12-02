@@ -3140,10 +3140,16 @@ final class GlassEQAppModel {
         try ensureProfileStoreWritable()
         var backup = backup
         backup.profileStore.clearLegacyBypass()
-        let pending = try await PendingLibraryImport.prepare(
+        var pending = try await PendingLibraryImport.prepare(
             backup, filename: filename, current: makeLibraryBackup().profileStore, generation: saveGeneration)
         try Task.checkCancellation()
         guard pending.generation == saveGeneration else { throw Self.libraryPreviewChanged }
+        let route = settingsSnapshot().runtime
+        pending.describeAssignments(
+            for: SettingsLibraryImportPreviewDTO.outputIdentifier(route.currentOutputUID),
+            processingRate: isRunning && !isGloballyBypassed && route.currentProcessingSampleRate > 0
+                ? route.currentProcessingSampleRate : nil,
+            channelCount: route.currentOutputChannelCount)
         pendingLibraryImport = pending
         return pending.preview
     }
