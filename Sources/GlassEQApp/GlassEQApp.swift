@@ -1018,6 +1018,8 @@ final class GlassEQAppModel {
         switch profileStoreLoadStatus {
         case .loaded, .missingStore, .repairedReferences, .repairedInvalidStore, .recoveredDefaults:
             return .unprotected
+        case .readFailed:
+            return SettingsProfileStoreProtectionDTO(isProtected: true, message: Self.profileReadFailureMessage)
         case .migrationBackupFailed:
             return SettingsProfileStoreProtectionDTO(
                 isProtected: true, message: Self.migrationFailureMessage, canExportLibrary: true)
@@ -1058,6 +1060,8 @@ final class GlassEQAppModel {
         switch profileStoreLoadStatus {
         case .loaded, .missingStore, .repairedReferences, .repairedInvalidStore, .recoveredDefaults:
             return nil
+        case .readFailed:
+            return Self.profileReadFailureMessage
         case .migrationBackupFailed:
             return Self.migrationFailureMessage
         case .backupFailed:
@@ -3292,12 +3296,13 @@ final class GlassEQAppModel {
     }
 
     func resetUnsupportedProfileStore() async throws {
-        if profileStoreLoadStatus == .migrationBackupFailed {
-            throw SettingsCommandFailure(message: Self.migrationFailureMessage)
-        }
-        guard profileStoreIsProtected else {
+        switch profileStoreLoadStatus {
+        case .backupFailed, .oversizedStore, .unsupportedSchemaVersion:
+            break
+        default:
             throw SettingsCommandFailure(
-                message: localized("Profile store reset is only available while the current store is protected."))
+                message: profileStoreEditFailure
+                    ?? localized("Profile store reset is only available while the current store is protected."))
         }
         pendingSaveTask?.cancel()
         await pendingSaveTask?.value
@@ -3770,6 +3775,10 @@ final class GlassEQAppModel {
         }
     }
 
+    private static var profileReadFailureMessage: String {
+        localized("GlassEQ could not read your profile library. When the file is accessible, relaunch GlassEQ.")
+    }
+
     private static var migrationFailureMessage: String {
         localized(
             "Your library is read-only because GlassEQ could not safely upgrade it. You can export the library or relaunch to try again."
@@ -3785,6 +3794,8 @@ final class GlassEQAppModel {
         switch status {
         case .loaded, .missingStore:
             return nil
+        case .readFailed:
+            return profileReadFailureMessage
         case .repairedReferences(let summary):
             return profileStoreRepairStatus(summary)
         case .repairedInvalidStore:

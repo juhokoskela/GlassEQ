@@ -2937,6 +2937,29 @@ struct GlassEQAppModelLifecycleTests {
     }
 
     @Test
+    func inaccessibleLibrarySurvivesEditsResetAndQuitAfterAccessReturns() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let store = ProfileStore(profiles: [makeProfile(name: "Room"), makeProfile(name: "Headphones")])
+        try ProfilePersistence.save(store, to: url)
+        let data = try Data(contentsOf: url)
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: directory.path)
+        let model = makeModel(loadFromDisk: true, storeURL: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+
+        let protection = model.settingsSnapshot().profileStoreProtection
+        #expect(protection.isProtected)
+        #expect(protection.resetButtonTitle.isEmpty)
+        #expect(!protection.canExportLibrary)
+        #expect(throws: SettingsCommandFailure.self) { try model.createProfile(kind: .parametric) }
+        await #expect(throws: SettingsCommandFailure.self) { try await model.resetUnsupportedProfileStore() }
+        #expect(await model.flushStoreBeforeQuit())
+        #expect(try Data(contentsOf: url) == data)
+        #expect(makeModel(loadFromDisk: true, storeURL: url).profileStore == store)
+    }
+
+    @Test
     func unsupportedSchemaStoreIsProtectedUntilExplicitReset() async throws {
         let storeURL = temporaryAppStoreURL()
         defer { removeTemporaryStoreDirectory(for: storeURL) }

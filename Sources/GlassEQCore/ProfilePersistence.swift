@@ -13,6 +13,7 @@ public struct ProfileStoreLoadResult: Equatable, Sendable {
 public enum ProfileStoreLoadStatus: Equatable, Sendable {
     case loaded
     case missingStore
+    case readFailed
     case repairedReferences(ProfileStoreRepairSummary)
     case repairedInvalidStore(backupURL: URL, ProfileStoreRepairSummary)
     case recoveredDefaults(backupURL: URL)
@@ -224,24 +225,27 @@ public enum ProfilePersistence {
     }
 
     public static func load(from url: URL, timestamp: Date = Date()) -> ProfileStoreLoadResult {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            return ProfileStoreLoadResult(store: ProfileStore(), status: .missingStore)
-        }
-
         let data: Data
-        let schemaVersion: Int
         do {
             data = try Data(contentsOf: url, maximumBytes: maxStoreBytes) {
                 ProfileStoreValidationError.inputTooLarge(byteCount: $0, maximum: maxStoreBytes)
             }
-            schemaVersion =
-                try decoder.decode(ProfileStoreSchemaEnvelope.self, from: data).schemaVersion
-                ?? ProfileStore.initialSchemaVersion
+        } catch CocoaError.fileNoSuchFile, CocoaError.fileReadNoSuchFile {
+            return ProfileStoreLoadResult(store: ProfileStore(), status: .missingStore)
         } catch let ProfileStoreValidationError.inputTooLarge(byteCount, _) {
             return ProfileStoreLoadResult(
                 store: ProfileStore(),
                 status: .oversizedStore(byteCount: byteCount, maximum: maxStoreBytes)
             )
+        } catch {
+            return ProfileStoreLoadResult(store: ProfileStore(), status: .readFailed)
+        }
+
+        let schemaVersion: Int
+        do {
+            schemaVersion =
+                try decoder.decode(ProfileStoreSchemaEnvelope.self, from: data).schemaVersion
+                ?? ProfileStore.initialSchemaVersion
         } catch {
             return recoverInvalidStore(at: url, timestamp: timestamp)
         }
