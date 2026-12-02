@@ -382,15 +382,12 @@ struct EQCoreTests {
         #expect(recommended < -12.5)
     }
 
-    @Test
-    func maximumLengthImpulseResponseGraphMatchesDirectMagnitude() {
-        let sampleRate = 48_000.0
-        var samples = [Float](
-            repeating: 0,
-            count: ImpulseResponseSource.maximumFrameCount
-        )
+    @Test(arguments: [(48_000.0, 16_384), (192_000.0, 16_373)])
+    func impulseResponseGraphMatchesDirectMagnitudeWithDelayedTaps(sampleRate: Double, frameCount: Int) {
+        var samples = [Float](repeating: 0, count: frameCount)
         samples[0] = 1
         samples[1] = 0.2
+        samples[frameCount - 1] = -0.75
         let response = FrequencyResponse.points(
             for: .impulseResponse(
                 ImpulseResponseSource(
@@ -412,6 +409,21 @@ struct EQCoreTests {
                     sampleRate: sampleRate
                 )
             #expect(abs(point.magnitudeDB - expected) < 0.000_001)
+        }
+    }
+
+    @Test
+    func impulseResponseGraphPreservesNullsBetweenFFTGridPoints() {
+        var samples = [Float](repeating: 0, count: 12_001)
+        samples[0] = 1
+        samples[12_000] = -1
+        let response = FrequencyResponse.points(
+            for: .impulseResponse(ImpulseResponseSource(sampleRate: 48_000, samples: samples)),
+            preampDB: 0, sampleRate: 48_000, count: 2)
+
+        // A 250 ms delay cancels both plot endpoints, 20 Hz and 20 kHz.
+        for point in response {
+            #expect(pow(10, point.magnitudeDB / 20) < 1e-10)
         }
     }
 

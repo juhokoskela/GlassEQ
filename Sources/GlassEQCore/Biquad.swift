@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 public enum EQRouteFrequencyPolicy {
@@ -334,11 +335,6 @@ public enum FrequencyResponse {
             )
             return try points { MinimumPhaseFIRCompiler.interpolatedGainDB(frequency: $0, points: adjustedPoints) }
         case .impulseResponse(let impulse):
-            if let spectrum = try ImpulseResponseSpectrum(
-                impulseResponse: impulse.samples, sampleRate: impulse.sampleRate, cancellationCheck: cancellationCheck
-            ) {
-                return try points { spectrum.magnitudeDB(at: $0) }
-            }
             return try points {
                 try impulseResponseMagnitudeDB(impulse, frequency: $0, cancellationCheck: cancellationCheck)
             }
@@ -352,17 +348,34 @@ public enum FrequencyResponse {
         frequency: Double,
         cancellationCheck: @Sendable () throws -> Void
     ) rethrows -> Double {
-        let boundedFrequency = min(frequency, impulse.sampleRate / 2)
-        let omega = 2 * Double.pi * boundedFrequency / impulse.sampleRate
+        let samples = impulse.samples
+        let blockLength = min(128, samples.count)
+        guard blockLength > 0 else { return 20 * log10(Double.leastNonzeroMagnitude) }
+
+        let omega = -2 * Double.pi * min(frequency, impulse.sampleRate / 2) / impulse.sampleRate
+        let phases = (0..<blockLength).map { Double($0) * omega }
+        var sines = [Double](repeating: 0, count: blockLength)
+        var cosines = sines
+        vForce.sincos(phases, sinResult: &sines, cosResult: &cosines)
+        let blockCosine = cos(Double(blockLength) * omega)
+        let blockSine = sin(Double(blockLength) * omega)
+
+        // Horner's rule combines short DTFTs at the requested frequency. The
+        // last block is visited first, with its missing coefficients already zero.
+        var coefficients = [Double](repeating: 0, count: blockLength)
         var real = 0.0
         var imaginary = 0.0
-        for (index, sample) in impulse.samples.enumerated() {
-            if index.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            let phase = -omega * Double(index)
-            real += Double(sample) * cos(phase)
-            imaginary += Double(sample) * sin(phase)
+        let lastBlock = (samples.count - 1) / blockLength
+        for blockIndex in (0...lastBlock).reversed() {
+            let start = blockIndex * blockLength
+            if start.isMultiple(of: 256) { try cancellationCheck() }
+            let block = samples[start..<min(start + blockLength, samples.count)]
+            vDSP.convertElements(of: block, to: &coefficients)
+            let blockReal = vDSP.dot(coefficients, cosines)
+            let blockImaginary = vDSP.dot(coefficients, sines)
+            let nextReal = blockReal + real * blockCosine - imaginary * blockSine
+            imaginary = blockImaginary + real * blockSine + imaginary * blockCosine
+            real = nextReal
         }
         return 20 * log10(max(hypot(real, imaginary), .leastNonzeroMagnitude))
     }

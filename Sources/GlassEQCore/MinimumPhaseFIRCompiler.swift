@@ -273,56 +273,6 @@ public enum MinimumPhaseFIRCompiler {
     }
 }
 
-struct ImpulseResponseSpectrum: Sendable {
-    private let sampleRate: Double
-    private let transformLength: Int
-    private let magnitudes: [Double]
-
-    init?(
-        impulseResponse: [Float],
-        sampleRate: Double,
-        cancellationCheck: @Sendable () throws -> Void
-    ) rethrows {
-        let transformLength = MinimumPhaseFIRCompiler.tapCount
-        guard sampleRate.isFinite, sampleRate > 0, !impulseResponse.isEmpty,
-            impulseResponse.count <= transformLength
-        else { return nil }
-
-        try cancellationCheck()
-        guard let transform = try? complexTransform(length: transformLength, direction: .forward),
-            let spectrum = try impulseSpectrum(
-                impulseResponse, length: transformLength, transform: transform, cancellationCheck: cancellationCheck
-            )
-        else { return nil }
-        var magnitudes = [Double](repeating: 0, count: transformLength / 2 + 1)
-        for index in magnitudes.indices {
-            if index.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            magnitudes[index] = hypot(spectrum.real[index], spectrum.imaginary[index])
-        }
-
-        self.sampleRate = sampleRate
-        self.transformLength = transformLength
-        self.magnitudes = magnitudes
-    }
-
-    func magnitudeDB(at frequency: Double) -> Double {
-        guard frequency.isFinite else {
-            return .nan
-        }
-        let boundedFrequency = min(max(frequency, 0), sampleRate / 2)
-        let bin = boundedFrequency * Double(transformLength) / sampleRate
-        let lowerIndex = min(Int(bin.rounded(.down)), magnitudes.count - 1)
-        let upperIndex = min(lowerIndex + 1, magnitudes.count - 1)
-        let fraction = bin - Double(lowerIndex)
-        let magnitude =
-            magnitudes[lowerIndex]
-            + (magnitudes[upperIndex] - magnitudes[lowerIndex]) * fraction
-        return 20 * log10(max(magnitude, .leastNonzeroMagnitude))
-    }
-}
-
 private func impulseSpectrum(
     _ impulse: [Float], length: Int, transform: vDSP.DiscreteFourierTransform<Double>,
     cancellationCheck: @Sendable () throws -> Void
