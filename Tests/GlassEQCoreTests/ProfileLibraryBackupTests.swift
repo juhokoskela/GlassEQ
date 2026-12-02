@@ -147,6 +147,30 @@ struct ProfileLibraryBackupCodecTests {
     }
 
     @Test
+    func distinguishesUnknownStoreSchemasFromMalformedCurrentProfiles() {
+        func document(schemaVersion: Int) -> Data {
+            Data(
+                """
+                {
+                  "format": "glasseq-profile-library", "version": 1, "createdAt": "2024-01-01T00:00:00Z",
+                  "profileStore": {
+                    "schemaVersion": \(schemaVersion), "profiles": {"storage": "future profiles"},
+                    "outputMappings": [], "fallbackProfileID": "00000000-0000-0000-0000-000000000001"
+                  }
+                }
+                """.utf8)
+        }
+
+        let current = ProfileStore.currentSchemaVersion
+        #expect(throws: ProfileLibraryBackupError.unsupportedStoreSchema(version: current + 1, maximum: current)) {
+            try ProfileLibraryBackupCodec.decode(document(schemaVersion: current + 1))
+        }
+        #expect(throws: ProfileLibraryBackupError.invalidStore("The library contains unreadable profile data.")) {
+            try ProfileLibraryBackupCodec.decode(document(schemaVersion: current))
+        }
+    }
+
+    @Test
     func rejectsDuplicateProfileIdentifiersAndOversizedPreferences() throws {
         var duplicated = makeLibrary()
         duplicated.profiles.append(duplicated.profiles[0])

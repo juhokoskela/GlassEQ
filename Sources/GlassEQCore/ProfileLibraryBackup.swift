@@ -54,9 +54,35 @@ public enum ProfileLibraryBackupError: Error, Equatable, Sendable, LocalizedErro
 }
 
 public enum ProfileLibraryBackupCodec {
-    private struct Envelope: Decodable {
-        var format: String
-        var version: Int
+    private struct VersionedBackup: Decodable {
+        private enum Key: String, CodingKey {
+            case format, version, profileStore, schemaVersion
+        }
+
+        let backup: ProfileLibraryBackup
+
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: Key.self)
+            guard try fields.decode(String.self, forKey: .format) == ProfileLibraryBackup.formatIdentifier else {
+                throw ProfileLibraryBackupError.notALibraryBackup
+            }
+            let version = try fields.decode(Int.self, forKey: .version)
+            guard (1...ProfileLibraryBackup.currentVersion).contains(version) else {
+                throw ProfileLibraryBackupError.unsupportedVersion(
+                    version: version, maximum: ProfileLibraryBackup.currentVersion)
+            }
+            let schema = try? fields.nestedContainer(keyedBy: Key.self, forKey: .profileStore)
+                .decode(Int.self, forKey: .schemaVersion)
+            if let schema, !(ProfileStore.initialSchemaVersion...ProfileStore.currentSchemaVersion).contains(schema) {
+                throw ProfileLibraryBackupError.unsupportedStoreSchema(
+                    version: schema, maximum: ProfileStore.currentSchemaVersion)
+            }
+            do {
+                backup = try ProfileLibraryBackup(from: decoder)
+            } catch {
+                throw ProfileLibraryBackupError.invalidStore("The library contains unreadable profile data.")
+            }
+        }
     }
 
     public static func encode(_ backup: ProfileLibraryBackup) throws -> Data {
@@ -84,24 +110,13 @@ public enum ProfileLibraryBackupCodec {
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let envelope = try? decoder.decode(Envelope.self, from: data),
-            envelope.format == ProfileLibraryBackup.formatIdentifier
-        else {
-            throw ProfileLibraryBackupError.notALibraryBackup
-        }
-        guard envelope.version >= 1, envelope.version <= ProfileLibraryBackup.currentVersion else {
-            throw ProfileLibraryBackupError.unsupportedVersion(
-                version: envelope.version, maximum: ProfileLibraryBackup.currentVersion)
-        }
         var backup: ProfileLibraryBackup
         do {
-            backup = try decoder.decode(ProfileLibraryBackup.self, from: data)
+            backup = try decoder.decode(VersionedBackup.self, from: data).backup
+        } catch let error as ProfileLibraryBackupError {
+            throw error
         } catch {
-            throw ProfileLibraryBackupError.invalidStore("The library contains unreadable profile data.")
-        }
-        guard (1...ProfileStore.currentSchemaVersion).contains(backup.profileStore.schemaVersion) else {
-            throw ProfileLibraryBackupError.unsupportedStoreSchema(
-                version: backup.profileStore.schemaVersion, maximum: ProfileStore.currentSchemaVersion)
+            throw ProfileLibraryBackupError.notALibraryBackup
         }
         guard (backup.appVersion?.utf8.count ?? 0) <= 128 else { throw ProfileLibraryBackupError.notALibraryBackup }
         guard !backup.profileStore.profiles.isEmpty else {
