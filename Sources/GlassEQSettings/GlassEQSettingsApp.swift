@@ -16,8 +16,8 @@ struct GlassEQSettingsApp: App {
 
     var body: some Scene {
         Window(localized("Configure GlassEQ"), id: "settings") {
-            SettingsView(model: appDelegate.model)
-                .frame(minWidth: 760, minHeight: 500)
+            SettingsSessionView(model: appDelegate.model)
+                .frame(minWidth: 760, maxWidth: .infinity, minHeight: 500, maxHeight: .infinity)
         }
         .defaultSize(width: 1180, height: 720)
         .windowResizability(.contentMinSize)
@@ -31,7 +31,27 @@ struct GlassEQSettingsApp: App {
                         await model.perform(.showAbout)
                     }
                 }
+                .disabled(!appDelegate.model.isConnected)
             }
+        }
+    }
+}
+
+struct SettingsSessionView: View {
+    let model: GlassEQSettingsViewModel
+
+    var body: some View {
+        if model.isConnected {
+            SettingsView(model: model)
+        } else if let message = model.commandErrorMessage {
+            Label {
+                Text(message)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle")
+            }
+            .padding()
+        } else {
+            ProgressView(localized("Connecting to GlassEQ…"))
         }
     }
 }

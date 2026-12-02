@@ -1698,6 +1698,34 @@ struct SettingsIPCTests {
 
     @Test
     @MainActor
+    func helperOpensTheEditorOnlyAfterReceivingItsLibrary() {
+        _ = NSApplication.shared
+        let model = GlassEQSettingsViewModel()
+        let host = NSHostingView(rootView: SettingsSessionView(model: model))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 720),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.contentView = host
+        func containsProfileSearch(_ view: NSView) -> Bool {
+            view is NSSearchField || view.subviews.contains { containsProfileSearch($0) }
+        }
+
+        host.layoutSubtreeIfNeeded()
+        #expect(!containsProfileSearch(host))
+        model.commandErrorMessage = "Connection failed"
+        host.layoutSubtreeIfNeeded()
+        #expect(!containsProfileSearch(host))
+
+        let selected = EQProfile.flatParametric
+        model.attach(
+            client: ScriptedSettingsCommandClient(),
+            snapshot: profileSnapshot([.flatGraphic31, selected], selected: selected))
+        host.layoutSubtreeIfNeeded()
+        #expect(containsProfileSearch(host))
+    }
+
+    @Test
+    @MainActor
     func settingsLaunchConnectsAfterArgumentsAreParsed() async {
         var launchInfos: [SettingsLaunchInfo] = []
         let model = GlassEQSettingsViewModel()
