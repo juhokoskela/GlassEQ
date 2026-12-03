@@ -35,6 +35,8 @@ struct ProfileSearchTests {
         let examples = [
             ("HD601", "studio_HD-601", false),
             ("HD601", "studio·HD—601", true),
+            ("В1", "Studio ᲀ-1", true),
+            ("ᲀ1", "Studio В-1", true),
             ("室内12", "室内—12", true),
             ("café15", "Cafe\u{301} 15", true),
             ("ß15", "SS-15", true),

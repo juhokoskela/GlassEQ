@@ -1,4 +1,5 @@
 import Foundation
+import ICU
 
 extension EQProfile {
     package static func matching(_ query: String, in profiles: [Self]) -> [Self] {
@@ -36,7 +37,6 @@ private struct ModelNumberPattern {
         }
         return expression
     }()
-    private static let foldingLocale = Locale(identifier: "en_US_POSIX")
     private let asciiUnits: [(isWord: Bool, isSeparator: Bool, positions: [UInt64])]
     private let positions: [UInt32: [UInt64]]
     private let scalarStarts: [UInt64]
@@ -139,9 +139,26 @@ private struct ModelNumberPattern {
     private static func forEachFoldedUnit(of scalar: Unicode.Scalar, _ body: (UInt32, Bool) -> Void) {
         if scalar.isASCII {
             body(asciiLowercase(UInt8(scalar.value)), true)
-        } else {
-            let folded = String(scalar).folding(options: .caseInsensitive, locale: foldingLocale)
-            for (index, unit) in folded.unicodeScalars.enumerated() { body(unit.value, index == 0) }
+            return
+        }
+        let source = Array(scalar.utf16)
+        let sourceCount = Int32(source.count)
+        let options = UInt32(U_FOLD_CASE_DEFAULT)
+        var first: UInt16 = 0
+        var status = U_ZERO_ERROR
+        let count = u_strFoldCase(&first, 1, source, sourceCount, options, &status)
+        if count == 1 {
+            precondition(status.rawValue <= 0)
+            body(UInt32(first), true)
+            return
+        }
+        precondition(status == U_BUFFER_OVERFLOW_ERROR)
+        var folded = Array(repeating: UInt16(0), count: Int(count))
+        status = U_ZERO_ERROR
+        _ = u_strFoldCase(&folded, count, source, sourceCount, options, &status)
+        precondition(status.rawValue <= 0)
+        for (index, unit) in String(decoding: folded, as: UTF16.self).unicodeScalars.enumerated() {
+            body(unit.value, index == 0)
         }
     }
 }

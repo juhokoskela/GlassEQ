@@ -495,6 +495,11 @@ final class GlassEQAppModel {
     @ObservationIgnored private var visibleForegroundWindowCount = 0
     private var hasStartedAudio = false
     private var pendingRendererSuspensions = 0
+    private enum PendingMismatchMute {
+        case acquiring
+        case synchronize(output: AudioOutputDevice, rollback: ProfileRollback?, rebuildBuffer: Bool)
+    }
+    private var pendingMismatchMute: PendingMismatchMute?
     enum RetryPlayback { case muted, handedBack }
 
     private enum ProcessingIntent: Equatable {
@@ -2336,6 +2341,7 @@ final class GlassEQAppModel {
             clearProgrammeComparisonSession(restoringEqualizedRendererIfRunning: true)
         }
         processingIntent = .requested
+        pendingMismatchMute = nil
         engineStartGeneration += 1
         let generation = engineStartGeneration
         onboardingAudioCaptureState = .pending
@@ -2455,6 +2461,15 @@ final class GlassEQAppModel {
             return
         }
 
+        if pendingMismatchMute != nil {
+            if let output = observedDefaultOutput ?? outputForBufferRebuild {
+                pendingMismatchMute = .synchronize(output: output, rollback: rollback, rebuildBuffer: rebuildBuffer)
+            } else {
+                pendingMismatchMute = .acquiring
+            }
+            return
+        }
+
         if let message = impulseResponseCompatibilityFailureMessage(activeProfile) {
             disableActiveProfileProcessing(
                 updateMetrics: true,
@@ -2503,8 +2518,8 @@ final class GlassEQAppModel {
         invalidatePendingOutputChange()
         invalidatePendingEngineStart()
         renderWatchdog.reset()
-        if onboardingState.isFailure {
-            scheduleRendererSuspension()
+        if case .incompatibleProfile = onboardingState {
+            scheduleRendererSuspension(forProfileMismatch: true)
         } else if shouldStop {
             scheduleEngineStop(updateMetrics: updateMetrics)
         }
@@ -2531,8 +2546,9 @@ final class GlassEQAppModel {
         }
     }
 
-    private func scheduleRendererSuspension() {
+    private func scheduleRendererSuspension(forProfileMismatch: Bool = false) {
         guard processingIsLicensed else { return }
+        if forProfileMismatch { pendingMismatchMute = .acquiring }
         pendingRendererSuspensions += 1
         recordDiagnosticsRuntimeStop()
         let engine = engine
@@ -2547,11 +2563,43 @@ final class GlassEQAppModel {
             guard let self else { return }
             self.pendingRendererSuspensions -= 1
             guard self.engineStartGeneration == generation else { return }
-            if case .failure(let error) = result {
+            switch result {
+            case .failure(let error):
+                if forProfileMismatch { self.pendingMismatchMute = nil }
                 self.statusMessage = self.audioEngineStatusMessage(error)
+                if case .incompatibleProfile = self.onboardingAudioCaptureState {
+                    self.onboardingAudioCaptureState = self.onboardingAudioFailureState(
+                        for: error, message: self.statusMessage)
+                }
+            case .success where forProfileMismatch:
+                await self.finishProfileMismatchMute(generation: generation)
+            case .success:
+                break
             }
             self.notifyModelDidChange()
         }
+    }
+
+    private func finishProfileMismatchMute(generation: Int) async {
+        guard case .synchronize = pendingMismatchMute else {
+            pendingMismatchMute = nil
+            return
+        }
+        let current = await defaultOutputLookup.readDefaultOutput()
+        guard generation == engineStartGeneration else { return }
+        let request = pendingMismatchMute
+        pendingMismatchMute = nil
+        guard case .synchronize(let expected, let rollback, let rebuildBuffer) = request,
+            let current, current.matchesRenderRoute(expected), confirmedDefaultOutput?.uid == expected.uid,
+            outputChangeTask == nil, processingIntent == .requested,
+            case .incompatibleProfile = onboardingAudioCaptureState
+        else { return }
+        if let message = impulseResponseCompatibilityFailureMessage(activeProfile) {
+            onboardingAudioCaptureState = .incompatibleProfile(message: message)
+            statusMessage = message
+            return
+        }
+        synchronizeActiveProfileProcessing(rollback: rollback, rebuildBuffer: rebuildBuffer)
     }
 
     private func scheduleEngineStop(updateMetrics: Bool) {
@@ -3713,6 +3761,7 @@ final class GlassEQAppModel {
     }
 
     private func invalidatePendingEngineStart() {
+        pendingMismatchMute = nil
         engineStartGeneration += 1
         engineStartTask?.cancel()
         engineStartTask = nil
