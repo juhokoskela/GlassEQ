@@ -197,10 +197,11 @@ struct EditorTab: View {
         }
     }
 
-    // A native control can send its last action after the user switches channels.
+    // AppKit can still read or commit a field after its editor context changes.
     func editorBinding<Value>(_ binding: Binding<Value>, in context: EditorContextID) -> Binding<Value> {
-        Binding(
-            get: { binding.wrappedValue },
+        let displayed = binding.wrappedValue
+        return Binding(
+            get: { controller.editorContextID == context ? binding.wrappedValue : displayed },
             set: { value in
                 guard controller.editorContextID == context else { return }
                 binding.wrappedValue = value

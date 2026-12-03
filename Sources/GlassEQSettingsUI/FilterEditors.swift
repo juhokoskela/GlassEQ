@@ -106,6 +106,19 @@ struct ImportedImpulseResponseEditor: View {
     }
 }
 
+extension Binding<[EQFilter]> {
+    // A native text field can finish editing after its row moves or disappears.
+    func binding(to displayed: EQFilter) -> Binding<EQFilter> {
+        Binding<EQFilter>(
+            get: { wrappedValue.first { $0.id == displayed.id } ?? displayed },
+            set: { filter in
+                guard let index = wrappedValue.firstIndex(where: { $0.id == displayed.id }) else { return }
+                wrappedValue[index] = filter
+            }
+        )
+    }
+}
+
 struct GraphicFilterEditor: View {
     @Binding var filters: [EQFilter]
 
@@ -113,8 +126,8 @@ struct GraphicFilterEditor: View {
         Section(localized("Bands")) {
             // Graphic bands are fixed slots; switching profiles only replaces their values.
             LazyVStack(spacing: 12) {
-                ForEach(filters.indices, id: \.self) { index in
-                    GraphicFilterRow(filter: $filters[index])
+                ForEach(filters.enumerated(), id: \.offset) { _, displayed in
+                    GraphicFilterRow(filter: $filters.binding(to: displayed))
                 }
             }
         }
@@ -188,7 +201,7 @@ struct ParametricFilterEditor: View {
                 if let index = selectedFilterIndex {
                     let displayed = filters[index]
                     ParametricFilterInspector(
-                        filter: $filters[index],
+                        filter: $filters.binding(to: displayed),
                         isEnabled: enabledBinding(for: displayed),
                         selection: selectionBinding(for: displayed),
                         onDelete: deleteSelectedFilter

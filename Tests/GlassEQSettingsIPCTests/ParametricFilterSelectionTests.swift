@@ -68,6 +68,46 @@ struct ParametricFilterSelectionTests {
         #expect(filters[1].gainDB == -3)
     }
 
+    @Test
+    func typedValueFollowsItsFilterAcrossMovesAndIgnoresDeletion() {
+        let first = EQFilter(kind: .peak, frequency: 100)
+        let second = EQFilter(kind: .peak, frequency: 200)
+        var filters = [first, second]
+        let binding = Binding(get: { filters }, set: { filters = $0 })
+        let typedFrequency = binding.binding(to: first).frequency
+
+        filters.swapAt(0, 1)
+        typedFrequency.wrappedValue = 175
+        #expect(filters.map(\.frequency) == [200, 175])
+
+        filters.removeLast()
+        typedFrequency.wrappedValue = 300
+        #expect(filters == [second])
+        filters.removeAll()
+        #expect(typedFrequency.wrappedValue == 100)
+        typedFrequency.wrappedValue = 400
+        #expect(filters.isEmpty)
+    }
+
+    @Test
+    func aRetiredGraphicBandCanFinishReadingAfterSwitchingToAnEmptyProfile() {
+        let graphic = EQProfile.flatGraphic31
+        let empty = EQProfile(name: "Empty", mode: .parametric, filters: [])
+        @Bindable var controller = SettingsController(
+            model: GlassEQSettingsViewModel(snapshot: profileSnapshot([graphic, empty], selected: graphic)))
+        let tab = EditorTab(controller: controller)
+        let context = controller.editorContextID
+        let priorChannel = tab.editorBinding($controller.draftProfile[channel: context.channel], in: context)
+        let priorBand = priorChannel.filters.binding(to: graphic.filters[30])
+
+        controller.selectProfile(empty.id)
+        #expect(priorChannel.wrappedValue.filters == graphic.filters)
+        #expect(priorBand.wrappedValue == graphic.filters[30])
+        priorBand.gainDB.wrappedValue = -3
+        #expect(controller.draftProfile == empty)
+        #expect(!controller.hasUnsavedDraft)
+    }
+
     @Test(arguments: [EQMode.graphic10, .graphic31])
     func graphicBandAndPreampEditsStayOnTheirChannel(mode: EQMode) {
         var profile = mode == .graphic10 ? EQProfile.flatGraphic10 : .flatGraphic31
