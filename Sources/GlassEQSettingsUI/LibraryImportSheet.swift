@@ -117,13 +117,16 @@ struct LibraryImportSheet: View {
                 } else {
                     Text(localized("\(output.currentOutputName) uses the fallback."))
                 }
-                if output.isRunning, output.equalizer != .off, !routeNeedsRefresh,
-                    let rate = assignments.incompatibleImpulseRate
-                {
+                if !routeNeedsRefresh, let rate = assignments.incompatibleImpulseRate {
+                    let sourceRate = ImpulseResponseSource.sampleRateLabel(rate)
+                    let outputRate = ImpulseResponseSource.sampleRateLabel(output.currentProcessingSampleRate)
                     Text(
-                        localized(
-                            "At \(ImpulseResponseSource.sampleRateLabel(output.currentProcessingSampleRate)), GlassEQ keeps this output muted with a \(ImpulseResponseSource.sampleRateLabel(rate)) impulse response."
-                        )
+                        output.isRunning
+                            ? localized(
+                                "At \(outputRate), GlassEQ keeps this output muted with a \(sourceRate) impulse response."
+                            )
+                            : localized(
+                                "This impulse response requires \(sourceRate). The output is set to \(outputRate).")
                     )
                     .foregroundStyle(Color.macOSSystemOrange)
                 }

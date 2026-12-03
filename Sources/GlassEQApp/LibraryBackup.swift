@@ -16,10 +16,16 @@ struct PendingLibraryImport {
     struct Candidate: Sendable {
         let store: ProfileStore
         let prepared: ProfilePersistence.PreparedSave
+        let changesLibrary: Bool
 
-        init(_ store: ProfileStore) throws {
+        init(_ store: ProfileStore, current: ProfileStore) throws {
             self.store = store
             prepared = try ProfilePersistence.PreparedSave(store)
+            changesLibrary = store != current
+        }
+
+        func requiresCommit(for mode: SettingsLibraryImportMode, rendererUpdatePending: Bool) -> Bool {
+            changesLibrary || (mode == .replace && rendererUpdatePending)
         }
     }
 
@@ -28,28 +34,39 @@ struct PendingLibraryImport {
     var preview: SettingsLibraryImportPreviewDTO
     let generation: Int
 
-    mutating func describeAssignments(for output: SettingsRuntimeStateDTO, current: ProfileStore) {
-        let outputUID = output.libraryImportOutputUID
-        preview.outputUID = outputUID
+    mutating func describeAssignments(
+        for output: SettingsRuntimeStateDTO, current: ProfileStore, rendererUpdatePending: Bool
+    ) {
+        preview.outputUID = output.libraryImportOutputUID
         preview.processingSampleRate = output.libraryImportProcessingRate
         preview.outputChannelCount = output.currentOutputChannelCount
-        let currentProfile = current.profile(forOutputUID: outputUID)
-        func profiles(in candidate: Candidate, mode: SettingsLibraryImportMode) -> SettingsLibraryImportAssignmentsDTO {
-            let profile = candidate.store.profile(forOutputUID: outputUID)
-            let mismatch = output.libraryImportProcessingRate.flatMap { rate in
-                mode.selectsProfile(profile, replacing: currentProfile)
-                    ? profile.incompatibleImpulseResponse(
-                        at: rate, outputChannelCount: output.currentOutputChannelCount)
-                    : nil
-            }
-            return SettingsLibraryImportAssignmentsDTO(
-                fallbackName: candidate.store.profile(forOutputUID: nil).name,
-                assignedProfileName: candidate.store.outputMappings.contains { $0.outputDeviceUID == outputUID }
-                    ? profile.name : nil,
-                incompatibleImpulseRate: mismatch?.sourceRate)
+        preview.mergeAssignments = addition.map {
+            assignments(for: $0, mode: .merge, current: current, rendererUpdatePending: rendererUpdatePending)
         }
-        preview.mergeAssignments = addition.map { profiles(in: $0, mode: .merge) }
-        preview.replaceAssignments = replacement.map { profiles(in: $0, mode: .replace) }
+        preview.replaceAssignments = replacement.map {
+            assignments(for: $0, mode: .replace, current: current, rendererUpdatePending: rendererUpdatePending)
+        }
+    }
+
+    func assignments(
+        for candidate: Candidate, mode: SettingsLibraryImportMode, current: ProfileStore, rendererUpdatePending: Bool
+    ) -> SettingsLibraryImportAssignmentsDTO {
+        let uid = preview.outputUID
+        let profile = candidate.store.profile(forOutputUID: uid)
+        let mismatch: Double?
+        if let rate = preview.processingSampleRate, let channels = preview.outputChannelCount,
+            candidate.requiresCommit(for: mode, rendererUpdatePending: rendererUpdatePending),
+            mode.selectsProfile(profile, replacing: current.profile(forOutputUID: uid))
+        {
+            mismatch = profile.incompatibleImpulseResponse(at: rate, outputChannelCount: channels)?.sourceRate
+        } else {
+            mismatch = nil
+        }
+        return .init(
+            fallbackName: candidate.store.profile(forOutputUID: nil).name,
+            assignedProfileName: candidate.store.outputMappings.contains { $0.outputDeviceUID == uid }
+                ? profile.name : nil,
+            incompatibleImpulseRate: mismatch)
     }
 
     @concurrent static func prepare(
@@ -59,13 +76,15 @@ struct PendingLibraryImport {
         incoming.fixedBuffers = incoming.fixedBuffers ?? []
         var replacement: Candidate?
         var replaceFailure: String?
-        do { replacement = try Candidate(incoming) } catch { replaceFailure = error.localizedDescription }
+        do { replacement = try Candidate(incoming, current: current) } catch {
+            replaceFailure = error.localizedDescription
+        }
         var addition: Candidate?
         var summary: ProfileLibraryMergeSummary?
         var mergeFailure: String?
         do {
             let merged = try ProfileLibraryMerge.merge(current: current, incoming: incoming)
-            addition = try Candidate(merged.store)
+            addition = try Candidate(merged.store, current: current)
             summary = merged.summary
         } catch {
             mergeFailure = error.localizedDescription

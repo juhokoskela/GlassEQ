@@ -413,12 +413,14 @@ public struct SettingsLibraryImportAssignmentsDTO: Codable, Equatable, Sendable 
 
 extension SettingsRuntimeStateDTO {
     package var libraryImportOutputUID: String? {
-        guard currentProcessingSampleRate > 0 else { return nil }
-        return SettingsLibraryImportPreviewDTO.outputIdentifier(currentOutputUID)
+        SettingsLibraryImportPreviewDTO.outputIdentifier(currentOutputUID)
     }
 
     package var libraryImportProcessingRate: Double? {
-        isRunning && equalizer != .off && libraryImportOutputUID != nil ? currentProcessingSampleRate : nil
+        guard libraryImportOutputUID != nil, equalizer != .off, isRunning || equalizer.needsRecoveryAction,
+            currentProcessingSampleRate.isFinite, currentProcessingSampleRate > 0
+        else { return nil }
+        return currentProcessingSampleRate
     }
 }
 

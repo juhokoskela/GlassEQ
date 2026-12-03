@@ -86,6 +86,160 @@ struct GlassEQAppModelLifecycleTests {
         #expect(engine.startCalls.isEmpty)
     }
 
+    @Test(arguments: [SettingsLibraryImportMode.merge, .replace])
+    func restoringDuringRecoveryUsesTheObservedOutputBeforeDSPResumes(mode: SettingsLibraryImportMode) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let desk = makeOutput(uid: "desk", name: "Desk")
+        let headset = makeOutput(uid: "headset", name: "Headset", id: 302)
+        let engine = FakeAudioEngine()
+        engine.startError = TestAudioError.startFailed
+        let observers = FakeDefaultOutputObserverFactory()
+        let lookup = FakeDefaultOutputLookup(.success(desk))
+        let model = makeModel(storeURL: url, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero)
+        model.start()
+        defer { model.stop() }
+        observers.observers[0].emit(.success(desk))
+        try #require(await waitUntil { model.settingsSnapshot().offersPlaybackHandback })
+        model.handleWillSleep()
+        lookup.result = .success(headset)
+        model.handleDidWake()
+        try #require(await waitUntil { observers.observers.count == 2 })
+        observers.observers[1].emit(.success(headset))
+        try #require(await waitUntil { model.settingsSnapshot().currentOutputUID == headset.uid })
+        let added = makeProfile(name: "Restored")
+        var backup = try model.makeLibraryBackup()
+        backup.profileStore.profiles.append(added)
+        backup.profileStore.outputMappings = [.init(outputDeviceUID: headset.uid, profileID: added.id)]
+        let preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        #expect(preview.outputUID == headset.uid)
+        #expect(preview.processingSampleRate == model.settingsSnapshot().runtime.libraryImportProcessingRate)
+        #expect(preview.mergeAssignments?.assignedProfileName == added.name)
+        #expect(preview.replaceAssignments?.assignedProfileName == added.name)
+        _ = try await model.performSettingsCommand(.applyLibraryImport(mode))
+        #expect(ProfilePersistence.load(from: url).store.profile(forOutputUID: headset.uid) == added)
+        #expect(model.activeProfile == added)
+        #expect(model.settingsSnapshot().offersPlaybackHandback && engine.startCalls.count == 1)
+    }
+
+    @Test(arguments: [SettingsLibraryImportMode.merge, .replace], [false, true])
+    func restoringDuringRecoveryChecksTheConfirmedFormatAndLeavesRetryToTheUser(
+        mode: SettingsLibraryImportMode, permissionDenied: Bool
+    ) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let output = makeOutput()
+        let engine = FakeAudioEngine()
+        engine.startError =
+            permissionDenied
+            ? CoreAudioError(operation: "AudioHardwareCreateProcessTap", status: kAudioDevicePermissionsError)
+            : TestAudioError.startFailed
+        let observers = FakeDefaultOutputObserverFactory()
+        let lookup = FakeDefaultOutputLookup(.success(output))
+        let model = makeModel(storeURL: url, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero)
+        model.start()
+        defer { model.stop() }
+        observers.observers[0].emit(.success(output))
+        try #require(
+            await waitUntil {
+                model.settingsSnapshot().equalizer == (permissionDenied ? .permissionDenied : .needsRecovery)
+            })
+        let profile = makeImpulseResponseProfile(name: "Restored", sampleRate: 96_000)
+        var backup = try model.makeLibraryBackup()
+        backup.profileStore.profiles.append(profile)
+        backup.profileStore.outputMappings = [.init(outputDeviceUID: output.uid, profileID: profile.id)]
+        var preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        #expect(preview.processingSampleRate == output.nominalSampleRate)
+        #expect(preview.mergeAssignments?.incompatibleImpulseRate == 96_000)
+        #expect(preview.replaceAssignments?.incompatibleImpulseRate == 96_000)
+        var changed = output
+        changed.outputChannelCount = 1
+        lookup.result = .success(changed)
+        await #expect(throws: SettingsCommandFailure.self) { _ = try await model.applyLibraryImport(mode: mode) }
+        #expect(!model.profileStore.profiles.contains(profile))
+        lookup.result = .success(output)
+        preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        #expect(preview.outputChannelCount == output.outputChannelCount)
+        _ = try await model.applyLibraryImport(mode: mode)
+        #expect(model.activeProfile == profile)
+        #expect(!model.isRunning && engine.startCalls.count == 1 && model.needsMenuRecovery)
+    }
+
+    @Test(arguments: [SettingsLibraryImportMode.merge, .replace], [false, true])
+    func licensingHandbackPreservesLibraryRestore(mode: SettingsLibraryImportMode, expiresWhilePlaying: Bool)
+        async throws
+    {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let desk = makeOutput(uid: "desk", name: "Desk DAC")
+        let headset = makeOutput(uid: "headset", name: "Headset", id: 302)
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let lookup = FakeDefaultOutputLookup(.success(desk))
+        let source = FakeLicenseSnapshotSource(
+            initial: makeLicenseSnapshot(state: expiresWhilePlaying ? .monthlyActive : .unlicensed))
+        let model = makeModel(
+            storeURL: url, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero,
+            licensing: .provider(source))
+        try #require(await waitUntil { model.licenseSnapshot != nil })
+        if expiresWhilePlaying {
+            await startOnOutput(desk, model: model, engine: engine, observers: observers)
+            source.emit(makeLicenseSnapshot(state: .monthlyExpired, sequence: 2))
+            try #require(await waitUntil { !model.isRunning && engine.stopCallCount > 0 })
+        } else {
+            model.start()
+        }
+        defer { model.stop() }
+        lookup.result = .success(headset)
+        var backup = try model.makeLibraryBackup()
+        let restored = makeProfile(name: "Restored")
+        backup.profileStore.profiles.append(restored)
+        let lookups = lookup.defaultOutputCalls
+        let preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        #expect(preview.outputUID == nil && preview.processingSampleRate == nil)
+        _ = try await model.performSettingsCommand(.applyLibraryImport(mode))
+        #expect(ProfilePersistence.load(from: url).store.profiles.contains(restored))
+        #expect(!model.isRunning && engine.startCalls.count == (expiresWhilePlaying ? 1 : 0))
+        #expect(lookup.defaultOutputCalls == lookups)
+    }
+
+    @Test(arguments: [false, true])
+    func replacingWithoutAnOutputSelectsTheFallbackAndKeepsTheLastOutputsMapping(explicitStop: Bool) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let room = makeProfile(name: "Room speakers")
+        let headphones = makeProfile(name: "Headphones")
+        let output = makeOutput()
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let lookup = FakeDefaultOutputLookup(.success(output))
+        let local = ProfileStore(profiles: [room, headphones], fallbackProfileID: room.id)
+        let model = makeModel(
+            store: local, storeURL: url, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero)
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        defer { model.stop() }
+        if explicitStop {
+            model.stop()
+        } else {
+            lookup.result = .failure(TestAudioError.defaultOutputUnavailable)
+            observers.observers[0].emit(.failure(TestAudioError.defaultOutputUnavailable))
+            try #require(
+                await waitUntil {
+                    model.onboardingAudioCaptureState.isFailure && !model.isRunning
+                        && model.settingsSnapshot().currentProcessingSampleRate == 0
+                })
+        }
+        var backup = try model.makeLibraryBackup()
+        backup.profileStore.outputMappings = [.init(outputDeviceUID: output.uid, profileID: headphones.id)]
+        let preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        #expect(preview.outputUID == nil)
+        #expect(preview.replaceAssignments?.fallbackName == room.name)
+        _ = try await model.applyLibraryImport(mode: .replace)
+        #expect(model.activeProfile == room && model.draftProfile == room && model.selectedProfileID == room.id)
+        #expect(ProfilePersistence.load(from: url).store.profile(forOutputUID: output.uid) == headphones)
+        #expect(!model.isRunning && engine.startCalls.count == 1)
+    }
+
     @Test
     func addingUnrelatedProfilesKeepsTheCurrentBankAndOmitsTheMuteWarning() async throws {
         let url = temporaryAppStoreURL()
@@ -101,6 +255,11 @@ struct GlassEQAppModelLifecycleTests {
         defer { model.stop() }
         try model.setFallbackProfile(fallback.id)
         var incoming = try model.makeLibraryBackup()
+        let identical = try await model.stageLibraryImport(incoming, filename: "Studio.json")
+        #expect(identical.replaceAssignments?.fallbackName == fallback.name)
+        #expect(identical.replaceAssignments?.incompatibleImpulseRate == nil)
+        #expect(try await model.applyLibraryImport(mode: .replace) == "The library is already up to date.")
+        #expect(model.isRunning && model.activeProfile == current)
         incoming.profileStore.profiles.append(makeProfile(name: "Unrelated"))
         let preview = try await model.stageLibraryImport(incoming, filename: "Studio.json")
         #expect(preview.mergeAssignments?.fallbackName == fallback.name)
@@ -109,6 +268,34 @@ struct GlassEQAppModelLifecycleTests {
         _ = try await model.performSettingsCommand(.applyLibraryImport(.merge))
         #expect(model.isRunning && model.activeProfile == current)
         #expect(engine.updateDSPCalls.isEmpty && engine.stopCallCount == 0)
+    }
+
+    @Test
+    func replacingAnIdenticalLibraryWarnsWhenItWouldSupersedeAPendingBank() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let original = makeProfile(name: "Room speakers")
+        let fallback = makeImpulseResponseProfile(name: "Studio headphones", sampleRate: 96_000)
+        let local = ProfileStore(profiles: [original, fallback], fallbackProfileID: original.id)
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(store: local, storeURL: url, engine: engine, observers: observers, outputDelay: .zero)
+        await startOnOutput(makeOutput(), model: model, engine: engine, observers: observers)
+        defer { model.stop() }
+        var edited = original
+        edited.preampDB = -4
+        engine.rejectProfileUpdates()
+        engine.block(.update(profileID: edited.id))
+        defer { engine.unblock(.update(profileID: edited.id)) }
+        try model.apply(profile: edited)
+        try #require(await waitUntil { engine.updateCalls.count == 1 })
+        try model.setFallbackProfile(fallback.id)
+        let identical = try model.makeLibraryBackup()
+        let preview = try await model.stageLibraryImport(identical, filename: "Studio.json")
+        #expect(preview.replaceAssignments?.incompatibleImpulseRate == 96_000)
+        #expect(preview.mergeAssignments?.incompatibleImpulseRate == nil)
+        _ = try await model.applyLibraryImport(mode: .replace)
+        #expect(model.activeProfile == fallback && model.onboardingAudioCaptureState.isFailure)
     }
 
     @Test(arguments: [false, true])
