@@ -928,6 +928,92 @@ struct SettingsIPCTests {
         #expect(controller.hasUnsavedDraft == !discard)
     }
 
+    enum RollbackDelivery: CaseIterable { case beforeReply, beforeReplyAndReconcile, afterReply }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor
+    func linkedDraftStaysProtectedAcrossChannelInspectionUntilItsSaveSettles(
+        timedOut: Bool, applied: Bool
+    ) async {
+        let original = EQProfile.flatParametric
+        let initial = profileSnapshot([original], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        let save = Task { await controller.dispatch(.applyProfile(submitted)) }
+        let reply = await client.waitForNextCommand()
+        var provisional = profileSnapshot([submitted], selected: submitted)
+        provisional.activatingProfileID = submitted.id
+        model.accept(snapshot: provisional)
+        controller.reconcileWithSnapshot()
+        if timedOut {
+            reply.resume(throwing: SettingsCommandFailure(message: "Settings IPC request timed out."))
+            #expect(await save.value == nil)
+        }
+        controller.draftChannelMode = .stereo
+        controller.draftChannelMode = .linked
+        #expect(controller.draftProfile.leftPreampDB != submitted.leftPreampDB)
+        #expect(controller.hasUnsavedDraft)
+
+        if applied {
+            var runtime = provisional.runtime
+            runtime.activatingProfileID = nil
+            runtime.activeProfileID = submitted.id
+            runtime.activeProfileMatchesLibrary = true
+            model.accept(runtimeState: runtime)
+        } else {
+            model.accept(snapshot: initial)
+        }
+        controller.reconcileWithSnapshot()
+        if !timedOut {
+            if applied {
+                reply.resume()
+            } else {
+                reply.resume(throwing: SettingsCommandFailure(message: "The renderer kept the previous profile."))
+            }
+            _ = await save.value
+        }
+        #expect(controller.draftProfile.preampDB == submitted.preampDB)
+        #expect(controller.hasUnsavedDraft == !applied)
+    }
+
+    @Test(arguments: RollbackDelivery.allCases, [false, true])
+    @MainActor
+    func revertingAnUnconfirmedSaveFollowsRollbackAndKeepsLaterEdits(
+        delivery: RollbackDelivery, editAfterRevert: Bool
+    ) async {
+        let original = EQProfile.flatParametric
+        let initial = profileSnapshot([original], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        let save = Task { await controller.dispatch(.applyProfile(submitted)) }
+        let reply = await client.waitForNextCommand()
+        var provisional = profileSnapshot([submitted], selected: submitted)
+        provisional.activatingProfileID = submitted.id
+        model.accept(snapshot: provisional)
+        controller.reconcileWithSnapshot()
+        #expect(controller.hasUnsavedDraft)
+
+        controller.revertDraft()
+        #expect(!controller.hasUnsavedDraft)
+        if editAfterRevert { controller.draftProfile.preampDB = -10 }
+        if delivery != .afterReply { model.accept(snapshot: initial) }
+        if delivery == .beforeReplyAndReconcile { controller.reconcileWithSnapshot() }
+        reply.resume(throwing: SettingsCommandFailure(message: "The renderer kept the previous profile."))
+        #expect(await save.value == nil)
+        if delivery == .afterReply {
+            model.accept(snapshot: initial)
+            controller.reconcileWithSnapshot()
+        }
+        #expect(controller.draftProfile.preampDB == (editAfterRevert ? -10 : original.preampDB))
+        #expect(controller.hasUnsavedDraft == editAfterRevert)
+    }
+
     @Test
     @MainActor
     func unchangedEditorWritesDuringApplyKeepTheOriginalRequest() async {

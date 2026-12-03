@@ -9,6 +9,16 @@ public protocol SettingsCommanding: AnyObject {
 }
 
 extension EQProfile {
+    func matchesEditorDraft(_ other: Self?) -> Bool {
+        guard var other else { return false }
+        if channelMode == .linked, other.channelMode == .linked {
+            // Returning from stereo can leave inactive channel copies in a linked draft.
+            other[channel: .left] = self[channel: .left]
+            other[channel: .right] = self[channel: .right]
+        }
+        return self == other
+    }
+
     // Applying a profile clears its legacy per-profile bypass in the host.
     var afterActivation: Self {
         var activated = self
@@ -28,13 +38,16 @@ public final class GlassEQSettingsViewModel {
     private var client: (any SettingsCommanding)?
     private enum DraftSave {
         case pending(EQProfile)
+        case superseded(EQProfile)
         case confirmed(EQProfile)
     }
 
     private var draftSave: DraftSave?
     var unconfirmedDraft: EQProfile? {
-        guard case .pending(let draft) = draftSave else { return nil }
-        return draft
+        switch draftSave {
+        case .pending(let draft), .superseded(let draft): draft
+        case .confirmed, nil: nil
+        }
     }
     private var fileImportTask: Task<SettingsCommandResponse, Error>?
 
@@ -60,13 +73,13 @@ public final class GlassEQSettingsViewModel {
 
     public func accept(snapshot: SettingsSnapshotDTO) {
         self.snapshot = snapshot
-        confirmDraftIfApplied()
+        confirmDraftIfSaved()
         profileSnapshotRevision += 1
     }
 
     public func accept(runtimeState: SettingsRuntimeStateDTO, draftProfile: EQProfile? = nil) {
         snapshot.runtime = runtimeState
-        if confirmDraftIfApplied() { profileSnapshotRevision += 1 }
+        if confirmDraftIfSaved() { profileSnapshotRevision += 1 }
         if let draftProfile {
             snapshot.draftProfile = draftProfile
         }
@@ -74,7 +87,17 @@ public final class GlassEQSettingsViewModel {
 
     func trackDraftSave(_ draft: EQProfile?) {
         draftSave = draft.map(DraftSave.pending)
-        confirmDraftIfApplied()
+        confirmDraftIfSaved()
+    }
+
+    func finishDraftSave(activation: SettingsProfileActivationOutcome?) {
+        guard let draft = unconfirmedDraft else { return }
+        if activation == .superseded {
+            draftSave = .superseded(draft)
+            confirmDraftIfSaved()
+        } else {
+            draftSave = nil
+        }
     }
 
     func takeConfirmedDraft() -> EQProfile? {
@@ -84,10 +107,14 @@ public final class GlassEQSettingsViewModel {
     }
 
     @discardableResult
-    private func confirmDraftIfApplied() -> Bool {
-        guard let draft = unconfirmedDraft, snapshot.activeProfileMatchesLibrary,
-            snapshot.activeProfileID == draft.id, snapshot.profiles.contains(draft.afterActivation)
-        else { return false }
+    private func confirmDraftIfSaved() -> Bool {
+        guard snapshot.activatingProfileID == nil, let draft = unconfirmedDraft else { return false }
+        if case .pending = draftSave, !(snapshot.activeProfileMatchesLibrary && snapshot.activeProfileID == draft.id) {
+            return false
+        }
+        // A superseded edit can stay in the library after another profile starts playing.
+        let stored = snapshot.profiles.first { $0.id == draft.id }
+        guard draft.afterActivation.matchesEditorDraft(stored) else { return false }
         // The helper may receive another library change before the view handles this confirmation.
         draftSave = .confirmed(draft)
         return true

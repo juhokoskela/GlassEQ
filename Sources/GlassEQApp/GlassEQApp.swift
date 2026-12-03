@@ -440,7 +440,7 @@ final class GlassEQAppModel {
     // The renderer task and its caller own the confirmation through delivery. A later accepted change
     // releases the earlier waiter even if the worker is still inside Core Audio.
     @ObservationIgnored private(set) weak var latestProfileActivation: PendingProfileActivation? {
-        willSet { latestProfileActivation?.failures.continuation.finish() }
+        willSet { latestProfileActivation?.result.continuation.finish() }
     }
     private var activeSettingsCommandCount = 0
     private var acceptsSettingsCommands = true
@@ -895,6 +895,7 @@ final class GlassEQAppModel {
                 selectedProfileID: selectedProfileID,
                 activeProfileID: profile.id,
                 activeProfileMatchesLibrary: profileStore.profiles.contains(profile),
+                activatingProfileID: engineStartTask == nil ? nil : activeProfile.id,
                 activeProfileName: profile.name,
                 currentOutputName: currentOutputName,
                 currentOutputUID: output?.uid ?? "",
@@ -2372,7 +2373,7 @@ final class GlassEQAppModel {
         let activation = isRunning && rollback != nil ? PendingProfileActivation() : nil
         latestProfileActivation = activation
         engineStartTask = Task { @MainActor [weak self] in
-            defer { activation?.failures.continuation.finish() }
+            defer { activation?.result.continuation.finish() }
             let result = await withTaskCancellationHandler {
                 await workTask.value
             } onCancel: {
@@ -2386,8 +2387,10 @@ final class GlassEQAppModel {
             if let activation, let self {
                 switch result {
                 case .running(_, .retained), .failure:
-                    activation.failures.continuation.yield(SettingsCommandFailure(message: self.statusMessage))
-                case .running(_, .applied), .routeChanged, .cancelled:
+                    activation.result.continuation.yield(.failure(SettingsCommandFailure(message: self.statusMessage)))
+                case .running(_, .applied):
+                    activation.result.continuation.yield(.success(()))
+                case .routeChanged, .cancelled:
                     break
                 }
             }
@@ -2395,17 +2398,21 @@ final class GlassEQAppModel {
     }
 
     final class PendingProfileActivation: Sendable {
-        fileprivate let failures = AsyncStream<SettingsCommandFailure>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        fileprivate let result = AsyncStream<Result<Void, SettingsCommandFailure>>.makeStream(
+            bufferingPolicy: .bufferingNewest(1))
     }
 
-    func confirmProfileActivation(_ activation: PendingProfileActivation) async throws {
+    @discardableResult
+    func confirmProfileActivation(_ activation: PendingProfileActivation) async throws
+        -> SettingsProfileActivationOutcome
+    {
         // Closing Settings cancels only the wait for the outcome. The engine owns its work.
-        var outcomes = activation.failures.stream.makeAsyncIterator()
-        let failure = await outcomes.next()
+        var outcomes = activation.result.stream.makeAsyncIterator()
+        let result = await outcomes.next()
         try Task.checkCancellation()
-        if activation === latestProfileActivation, let failure {
-            throw failure
-        }
+        guard activation === latestProfileActivation, let result else { return .superseded }
+        try result.get()
+        return .applied
     }
 
     private func scheduleEngineStart(

@@ -257,6 +257,7 @@ public struct SettingsRuntimeStateDTO: Codable, Equatable, Sendable {
     public var selectedProfileID: UUID
     public var activeProfileID: UUID
     public var activeProfileMatchesLibrary: Bool
+    public var activatingProfileID: UUID?
     public var activeProfileName: String
     public var currentOutputName: String
     public var currentOutputUID: String
@@ -278,6 +279,7 @@ public struct SettingsRuntimeStateDTO: Codable, Equatable, Sendable {
         selectedProfileID: UUID,
         activeProfileID: UUID,
         activeProfileMatchesLibrary: Bool = true,
+        activatingProfileID: UUID? = nil,
         activeProfileName: String,
         currentOutputName: String,
         currentOutputUID: String,
@@ -298,6 +300,7 @@ public struct SettingsRuntimeStateDTO: Codable, Equatable, Sendable {
         self.selectedProfileID = selectedProfileID
         self.activeProfileID = activeProfileID
         self.activeProfileMatchesLibrary = activeProfileMatchesLibrary
+        self.activatingProfileID = activatingProfileID
         self.activeProfileName = activeProfileName
         self.currentOutputName = currentOutputName
         self.currentOutputUID = currentOutputUID
@@ -513,8 +516,13 @@ public enum SettingsCommand: Codable, Equatable, Sendable {
     }
 }
 
+public enum SettingsProfileActivationOutcome: String, Codable, Equatable, Sendable {
+    case applied, superseded
+}
+
 public struct SettingsCommandResponse: Codable, Equatable, Sendable {
     public var snapshot: SettingsSnapshotDTO?
+    public var profileActivation: SettingsProfileActivationOutcome?
     public var importSucceeded: Bool?
     public var fileImportSelection: SettingsFileImportSelectionDTO?
     public var libraryImportPreview: SettingsLibraryImportPreviewDTO?
@@ -523,12 +531,14 @@ public struct SettingsCommandResponse: Codable, Equatable, Sendable {
 
     public init(
         snapshot: SettingsSnapshotDTO? = nil,
+        profileActivation: SettingsProfileActivationOutcome? = nil,
         importSucceeded: Bool? = nil,
         fileImportSelection: SettingsFileImportSelectionDTO? = nil,
         libraryImportPreview: SettingsLibraryImportPreviewDTO? = nil,
         libraryMessage: String? = nil
     ) {
         self.snapshot = snapshot
+        self.profileActivation = profileActivation
         self.importSucceeded = importSucceeded
         self.fileImportSelection = fileImportSelection
         self.libraryImportPreview = libraryImportPreview

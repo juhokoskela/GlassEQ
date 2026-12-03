@@ -4,7 +4,11 @@ import GlassEQAudio
 import GlassEQCore
 import GlassEQLicensing
 import GlassEQSettingsIPC
-import GlassEQSettingsUI
+import class GlassEQSettingsUI.GlassEQSettingsViewModel
+import func GlassEQSettingsUI.localizedDecimal
+import enum GlassEQSettingsUI.SettingsFileImportPicker
+import protocol GlassEQSettingsUI.SettingsCommanding
+@testable import class GlassEQSettingsUI.SettingsController
 import Observation
 import Synchronization
 import Testing
@@ -3973,6 +3977,78 @@ struct GlassEQAppModelLifecycleTests {
         model.stop()
     }
 
+    enum SupersededDraftAction: CaseIterable { case keep, edit, revert }
+
+    @Test(arguments: [false, true], SupersededDraftAction.allCases)
+    func supersededApplyKeepsDraftUntilTheReplacementSettles(
+        succeeds: Bool, action: SupersededDraftAction
+    ) async throws {
+        let running = makeProfile(name: "Current")
+        let selected = makeProfile(name: "Edited")
+        let newer = makeProfile(name: "Output assignment")
+        let output = makeOutput()
+        let store = ProfileStore(profiles: [running, selected, newer], fallbackProfileID: running.id)
+        let (model, engine, _, observers) = makeRouteModel(output: output, store: store)
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        model.selectProfile(selected.id)
+        model.inProcessSettingsDidAppear()
+        defer {
+            model.inProcessSettingsDidDisappear()
+            model.stop()
+        }
+        let editor = try #require(model.fallbackEditor)
+        let controller = SettingsController(model: editor)
+        controller.draftProfile.preampDB = -7.5
+        let edited = controller.draftProfile
+        engine.rejectProfileUpdates()
+        let operation = FakeAudioEngine.Operation.update(profileID: selected.id)
+        engine.block(operation)
+        defer { engine.unblock(operation) }
+        var firstReplied = false
+        let first = Task {
+            defer { firstReplied = true }
+            return await controller.dispatch(.applyProfile(edited))
+        }
+        try #require(await waitUntil { engine.updateCalls.count == 1 })
+        controller.reconcileWithSnapshot()
+        #expect(controller.hasUnsavedDraft)
+        if succeeds { engine.updateError = nil }
+        let replacement = Task {
+            await controller.dispatch(.setOutputAssignment(outputUID: output.uid, profileID: newer.id))
+        }
+        try #require(await waitUntil { model.activeProfile == newer })
+        try #require(await waitUntil { firstReplied })
+        #expect(await first.value?.profileActivation == .superseded)
+        #expect(editor.commandErrorMessage == nil)
+        #expect(controller.hasUnsavedDraft)
+        switch action {
+        case .keep: break
+        case .edit: controller.draftProfile.preampDB = -10
+        case .revert: controller.revertDraft()
+        }
+        engine.unblock(operation)
+        let response = await replacement.value
+        if succeeds {
+            #expect(response?.profileActivation == .applied)
+            #expect(model.profileStore.profiles.contains(edited))
+        } else {
+            #expect(response == nil)
+            #expect(model.profileStore == store)
+        }
+        controller.reconcileWithSnapshot()
+        switch action {
+        case .keep:
+            #expect(controller.draftProfile == edited)
+            #expect(controller.hasUnsavedDraft == !succeeds)
+        case .edit:
+            #expect(controller.draftProfile.preampDB == -10)
+            #expect(controller.hasUnsavedDraft)
+        case .revert:
+            #expect(controller.draftProfile == (succeeds ? edited : selected))
+            #expect(!controller.hasUnsavedDraft)
+        }
+    }
+
     @Test
     func turningOffEQSettlesApplyBeforeTheObsoleteRendererReturns() async throws {
         let running = makeProfile(name: "Current")
@@ -3996,7 +4072,8 @@ struct GlassEQAppModelLifecycleTests {
         try launcher.sendRequest(token: token, id: "off", kind: .command, command: .setEqualizerEnabled(false))
         try #require(await launcher.awaitResponse(id: "off"))
         #expect(model.isGloballyBypassed)
-        let reply = SettingsPipeMessage.response(sessionToken: token, id: "apply", response: .init(), error: nil)
+        let reply = SettingsPipeMessage.response(
+            sessionToken: token, id: "apply", response: .init(profileActivation: .superseded), error: nil)
         #expect(await waitUntil { launcher.receivedAppMessages.contains(reply) })
         engine.unblock(operation)
         #expect(await waitUntil { engine.handbackCount > 0 })

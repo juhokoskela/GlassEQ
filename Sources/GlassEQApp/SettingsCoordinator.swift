@@ -994,7 +994,8 @@ extension GlassEQAppModel {
         if let pendingActivation {
             // Quit waits for library mutations. Renderer work has its own shutdown path.
             finishSettingsCommand()
-            try await confirmProfileActivation(pendingActivation)
+            let outcome = try await confirmProfileActivation(pendingActivation)
+            return SettingsCommandResponse(profileActivation: outcome)
         }
         return SettingsCommandResponse()
     }
