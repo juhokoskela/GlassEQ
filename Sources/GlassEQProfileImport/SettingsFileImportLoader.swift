@@ -47,9 +47,13 @@ package enum SettingsFileImportLoader {
         defer {
             if hasAccess { url.stopAccessingSecurityScopedResource() }
         }
-        let resourceType = try url.resourceValues(forKeys: [.contentTypeKey]).contentType
-        let type = resourceType ?? UTType(filenameExtension: url.pathExtension)
-        return type?.conforms(to: .wav) == true
+        let type = try url.resourceValues(forKeys: [.contentTypeKey]).contentType
+        if type == .symbolicLink {
+            if UTType(filenameExtension: url.pathExtension)?.conforms(to: .wav) == true { return true }
+            let target = try url.resolvingSymlinksInPath().resourceValues(forKeys: [.contentTypeKey])
+            return target.contentType?.conforms(to: .wav) == true
+        }
+        return (type ?? UTType(filenameExtension: url.pathExtension))?.conforms(to: .wav) == true
     }
 
     private static func selection(

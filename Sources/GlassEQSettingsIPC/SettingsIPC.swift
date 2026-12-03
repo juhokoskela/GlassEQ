@@ -400,6 +400,31 @@ public enum SettingsLibraryImportMode: String, Codable, Equatable, Sendable {
     case replace
 }
 
+public struct SettingsLibraryImportAssignmentsDTO: Codable, Equatable, Sendable {
+    public var fallbackName: String
+    public var assignedProfileName: String?
+    public var incompatibleImpulseRate: Double?
+
+    public init(fallbackName: String, assignedProfileName: String?, incompatibleImpulseRate: Double?) {
+        self.fallbackName = fallbackName
+        self.assignedProfileName = assignedProfileName
+        self.incompatibleImpulseRate = incompatibleImpulseRate
+    }
+}
+
+extension SettingsRuntimeStateDTO {
+    package var libraryImportOutputUID: String? {
+        SettingsLibraryImportPreviewDTO.outputIdentifier(currentOutputUID)
+    }
+
+    package var libraryImportProcessingRate: Double? {
+        guard libraryImportOutputUID != nil, equalizer != .off, isRunning || equalizer.needsRecoveryAction,
+            currentProcessingSampleRate.isFinite, currentProcessingSampleRate > 0
+        else { return nil }
+        return currentProcessingSampleRate
+    }
+}
+
 /// What importing a saved library would do, shown before the user chooses merge or replace.
 public struct SettingsLibraryImportPreviewDTO: Codable, Equatable, Sendable {
     public var filename: String
@@ -409,8 +434,24 @@ public struct SettingsLibraryImportPreviewDTO: Codable, Equatable, Sendable {
     public var outputMappingCount: Int
     public var hasBufferPreferences: Bool
     public var merge: ProfileLibraryMergeSummary?
+    public var outputUID: String?
+    public var processingSampleRate: Double?
+    public var outputChannelCount: Int?
+    public var mergeAssignments: SettingsLibraryImportAssignmentsDTO?
+    public var replaceAssignments: SettingsLibraryImportAssignmentsDTO?
     public var mergeFailure: String?
     public var replaceFailure: String?
+
+    package static func outputIdentifier(_ uid: String) -> String? {
+        !uid.isEmpty && uid.utf8.count <= ProfilePersistence.maxOutputUIDUTF8Bytes ? uid : nil
+    }
+
+    package func matchesOutput(_ runtime: SettingsRuntimeStateDTO) -> Bool {
+        guard mergeAssignments != nil || replaceAssignments != nil else { return true }
+        return outputUID == runtime.libraryImportOutputUID
+            && processingSampleRate == runtime.libraryImportProcessingRate
+            && (processingSampleRate == nil || outputChannelCount == runtime.currentOutputChannelCount)
+    }
 
     public init(
         filename: String, createdAt: Date, appVersion: String?, profileCount: Int,
