@@ -1,4 +1,4 @@
-import Observation
+import SwiftUI
 
 @MainActor
 @Observable
@@ -19,6 +19,16 @@ final class ProfileImportModel {
 
     var isCommitInFlight: Bool {
         phase == .committing
+    }
+
+    func selectionBinding<Value: Equatable>(_ selection: Binding<Value>) -> Binding<Value> {
+        Binding {
+            selection.wrappedValue
+        } set: { value in
+            guard !self.isCommitInFlight, value != selection.wrappedValue else { return }
+            if self.phase == .preparing { self.cancel() }
+            selection.wrappedValue = value
+        }
     }
 
     // `prepare` runs while the import can still be cancelled; `operation` is the

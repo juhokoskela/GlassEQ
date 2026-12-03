@@ -4,6 +4,7 @@ import SwiftUI
 struct AutoEQImportPane: View {
     var controller: SettingsController
     var model: ProfileImportModel
+    let client: AutoEQRepositoryClient
 
     @Environment(\.dismiss) private var dismiss
     @State private var entries: [AutoEQCatalogueEntry] = []
@@ -14,8 +15,6 @@ struct AutoEQImportPane: View {
     @State private var isLoading = true
     @State private var reloadToken = 0
 
-    private let client = AutoEQRepositoryClient()
-
     var body: some View {
         ProfileImportPane(
             title: localized("Find your headphones"),
@@ -25,7 +24,7 @@ struct AutoEQImportPane: View {
             model: model,
             onImport: importSelection
         ) {
-            TextField(localized("Headphone model"), text: $searchText)
+            TextField(localized("Headphone model"), text: searchBinding)
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.large)
                 .accessibilityHint(Text(localized("Searches the AutoEq headphone catalogue")))
@@ -42,8 +41,6 @@ struct AutoEQImportPane: View {
                     } else if entries.isEmpty {
                         ContentUnavailableView {
                             Label(localized("AutoEq is unavailable"), systemImage: "wifi.exclamationmark")
-                        } description: {
-                            Text(model.errorMessage ?? localized("GlassEQ could not load the headphone catalogue."))
                         } actions: {
                             Button(localized("Try Again")) { reloadToken += 1 }
                         }
@@ -62,20 +59,25 @@ struct AutoEQImportPane: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 170)
             } else {
-                AutoEQResultsList(entries: filteredEntries, selection: $selection)
+                AutoEQResultsList(entries: filteredEntries, selection: model.selectionBinding($selection))
             }
 
             if let selection {
-                AutoEQImportOptions(entry: selection, profileKind: $profileKind)
+                AutoEQImportOptions(entry: selection, profileKind: model.selectionBinding($profileKind))
             }
         }
         .task(id: reloadToken) {
-            await loadCatalogue()
+            if entries.isEmpty { await loadCatalogue() }
         }
-        .onChange(of: searchText) {
+    }
+
+    private var searchBinding: Binding<String> {
+        let input = Binding(get: { searchText }) { newText in
+            searchText = newText
             selection = nil
             updateFilteredEntries()
         }
+        return model.selectionBinding(input)
     }
 
     private var query: String {
@@ -83,15 +85,7 @@ struct AutoEQImportPane: View {
     }
 
     private func updateFilteredEntries() {
-        let query = query
-        guard !query.isEmpty else {
-            filteredEntries = []
-            return
-        }
-        filteredEntries = entries.filter {
-            $0.name.localizedStandardContains(query)
-                || $0.source.localizedStandardContains(query)
-        }
+        filteredEntries = AutoEQCatalogueEntry.matching(query, in: entries)
     }
 
     private func loadCatalogue() async {
@@ -125,6 +119,7 @@ struct AutoEQImportPane: View {
 private struct AutoEQResultsList: View {
     var entries: [AutoEQCatalogueEntry]
     @Binding var selection: AutoEQCatalogueEntry?
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         List(entries, selection: $selection) { entry in
@@ -138,6 +133,7 @@ private struct AutoEQResultsList: View {
             }
             .padding(.vertical, 3)
             .tag(entry)
+            .selectionDisabled(!isEnabled)
         }
         .listStyle(.inset)
         .frame(minHeight: 170)

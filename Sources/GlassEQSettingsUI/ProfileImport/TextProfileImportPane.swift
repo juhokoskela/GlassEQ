@@ -72,10 +72,14 @@ struct TextProfileImportPane: View {
                     .accessibilityLabel(Text(localized("Profile name error: \(nameError)")))
             }
 
-            if let imported = Binding($importedImpulseResponse) {
-                ImportedImpulseResponseSummary(imported: imported)
-            } else if let imported = Binding($importedStereoTextPair) {
-                ImportedStereoTextPairSummary(imported: imported)
+            if let importedImpulseResponse {
+                ImportedImpulseResponseSummary(imported: importedImpulseResponse) {
+                    self.importedImpulseResponse?.swapStereoChannels()
+                }
+            } else if let importedStereoTextPair {
+                ImportedStereoTextPairSummary(imported: importedStereoTextPair) {
+                    self.importedStereoTextPair?.swapChannels()
+                }
             } else {
                 HStack {
                     Text(localized("Settings"))
@@ -88,7 +92,7 @@ struct TextProfileImportPane: View {
                     }
                 }
 
-                TextEditor(text: $text)
+                TextEditor(text: editableText)
                     .font(.system(.body, design: .monospaced))
                     .scrollContentBackground(.hidden)
                     .padding(9)
@@ -112,6 +116,16 @@ struct TextProfileImportPane: View {
 
     private var profileNameValidation: ProfileImportNameValidation {
         ProfileImportNameValidation(profileName)
+    }
+
+    private var editableText: Binding<String> {
+        Binding {
+            text
+        } set: { edited in
+            guard text != edited else { return }
+            importedFilename = nil
+            text = edited
+        }
     }
 
     private var hasImportSource: Bool {
@@ -180,7 +194,7 @@ struct TextProfileImportPane: View {
             fileSelectionTask = nil
             if let selection = choice.selection {
                 apply(selection)
-            } else if choice.shouldClearExistingSelection {
+            } else if choice.shouldClearExistingSelection(hasFilePreview: importedFilename != nil) {
                 clearFileSelection()
             }
             model.errorMessage = choice.errorMessage

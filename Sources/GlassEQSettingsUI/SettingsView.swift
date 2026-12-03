@@ -2,6 +2,7 @@ import GlassEQSettingsIPC
 import SwiftUI
 
 public struct SettingsView: View {
+    @FocusState private var profileSearchFocused: Bool
     @State private var controller: SettingsController
 
     public init(model: GlassEQSettingsViewModel) {
@@ -11,7 +12,7 @@ public struct SettingsView: View {
     public var body: some View {
         @Bindable var controller = controller
         NavigationSplitView {
-            ProfileSidebar(controller: controller)
+            ProfileSidebar(controller: controller, searchFocused: $profileSearchFocused)
                 .sheet(
                     isPresented: $controller.isNewProfileSheetPresented, onDismiss: controller.newProfileSheetDidDismiss
                 ) {
@@ -38,6 +39,11 @@ public struct SettingsView: View {
         }
         .background {
             SettingsWindowFocusBridge()
+        }
+        .onKeyPress(keys: ["f"], phases: .down) { event in
+            guard event.modifiers == .command, !controller.isComparisonInProgress else { return .ignored }
+            profileSearchFocused = true
+            return .handled
         }
         .sheet(isPresented: $controller.isImportSheetPresented) {
             ProfileImportSheet(controller: controller)
