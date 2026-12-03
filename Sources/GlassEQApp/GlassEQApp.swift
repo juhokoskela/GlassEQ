@@ -2366,10 +2366,11 @@ final class GlassEQAppModel {
         rollback: ProfileRollback? = nil,
         aggregateBufferFrameSize requestedFrameSize: UInt32? = nil
     ) {
-        let route = try? engine.aggregateRouteFingerprint(for: output)
         let frameSize =
             requestedFrameSize
-            ?? route.map { aggregateBufferFrameSize(for: $0, isBluetooth: output.isBluetoothTransport) }
+            ?? (try? engine.aggregateRouteFingerprint(for: output)).map {
+                aggregateBufferFrameSize(for: $0, isBluetooth: output.isBluetoothTransport)
+            }
             ?? AggregateBufferPolicyStore.defaultFrameSize(isBluetooth: output.isBluetoothTransport)
         scheduleEngineWork(.start(output: output, frameSize: frameSize), rollback: rollback)
     }

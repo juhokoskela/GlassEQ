@@ -954,7 +954,9 @@ struct GlassEQAppModelLifecycleTests {
         engine.block(.start(outputUID: output.uid))
         defer { engine.unblock(.start(outputUID: output.uid)) }
         let route = try #require(settings.snapshot.aggregateBuffer.route)
+        let fingerprintCalls = engine.fingerprintCalls
         _ = try await model.performSettingsCommand(.setAggregateBufferMode(.frames32, route: route))
+        #expect(engine.fingerprintCalls == fingerprintCalls + 1)
         #expect(!settings.snapshot.aggregateBuffer.isAvailable)
         #expect(!settings.snapshot.programmeComparison.isActive)
         await #expect(throws: SettingsCommandFailure.self) {
@@ -5797,6 +5799,7 @@ private final class FakeAudioEngine: AudioEngineControlling {
         var snapshotMetricsCallCount = 0
         var events: [String] = []
         var preferredAggregateBufferFrameSize: UInt32 = 16
+        var fingerprintCalls = 0
         var nativeOutputStreamIndex = 0
         var reflectPreferredAggregateBufferFrameSize = false
         var forcedAppliedAggregateBufferFrameSize: UInt32?
@@ -5908,8 +5911,12 @@ private final class FakeAudioEngine: AudioEngineControlling {
     func aggregateRouteFingerprint(
         for output: AudioOutputDevice
     ) throws -> AggregateAudioRouteFingerprint? {
-        AggregateAudioRouteFingerprint(
-            outputDeviceUID: output.uid, nativeOutputStreamIndex: self.nativeOutputStreamIndex,
+        let streamIndex = storage.withLock {
+            $0.fingerprintCalls += 1
+            return $0.nativeOutputStreamIndex
+        }
+        return AggregateAudioRouteFingerprint(
+            outputDeviceUID: output.uid, nativeOutputStreamIndex: streamIndex,
             nominalSampleRate: output.nominalSampleRate)
     }
 
