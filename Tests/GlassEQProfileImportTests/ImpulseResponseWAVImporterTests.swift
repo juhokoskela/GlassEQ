@@ -64,6 +64,27 @@ final class ImpulseResponseWAVImporterTests {
         #expect(channels.map(\.filename) == [leftURL.lastPathComponent, filename])
     }
 
+    @Test(arguments: [("right.wav", "target"), ("right", "target.bwf")])
+    func fileLoaderImportsWAVSymlinksOnTheirOwnOrInPairs(linkName: String, targetName: String) throws {
+        let leftURL = try writeWAV(channels: [[1]])
+        let target = directory.appendingPathComponent(targetName)
+        try FileManager.default.moveItem(at: writeWAV(channels: [[-0.25]]), to: target)
+        let link = directory.appendingPathComponent(linkName)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        guard case let .impulseResponse(mono, _, _) = try SettingsFileImportLoader.load(from: link),
+            case let .impulseResponse(stereo, channels, _) = try SettingsFileImportLoader.loadStereoPair(
+                leftURL: leftURL, rightURL: link)
+        else {
+            Issue.record("Expected WAV selections")
+            return
+        }
+        #expect(try requireImpulse(mono.convolution).samples == [-0.25])
+        #expect(try requireImpulse(stereo.leftConvolution).samples == [1])
+        #expect(try requireImpulse(stereo.rightConvolution).samples == [-0.25])
+        #expect(channels.map(\.filename) == [leftURL.lastPathComponent, linkName])
+    }
+
     @Test
     func fileLoaderPackagesStereoTextSelection() throws {
         let leftURL = try writeText("Preamp: -2 dB")
