@@ -166,10 +166,14 @@ struct RenderBiquadState: Sendable {
     ) -> (sample: Float, encounteredNonFinite: Bool) {
         let x = Double(input)
         let y = z1.addingProduct(c.b0, x)
+        let sample = Float(y)
+        guard sample.isFinite else {
+            self = Self()
+            return (0, true)
+        }
         let nextZ1 = z2.addingProduct(c.b1, x).addingProduct(-c.a1, y)
         let nextZ2 = (c.b2 * x).addingProduct(-c.a2, y)
-        let sample = Float(y)
-        let encounteredNonFinite = !input.isFinite || !sample.isFinite || !nextZ1.isFinite || !nextZ2.isFinite
+        let encounteredNonFinite = !nextZ1.isFinite || !nextZ2.isFinite
         z1 = flushBiquadDenormal(nextZ1)
         z2 = flushBiquadDenormal(nextZ2)
         return (flushBiquadDenormal(sample), encounteredNonFinite)
@@ -243,20 +247,17 @@ public enum FrequencyResponse {
         sampleRate: Double = 48_000,
         count: Int = 96
     ) -> [FrequencyResponsePoint] {
-        let coefficients = BiquadCoefficients.enabled(for: filters, sampleRate: sampleRate)
-        return responsePoints(sampleRate: sampleRate, count: count) { frequency in
-            magnitudeDB(for: coefficients, preampDB: preampDB, frequency: frequency, sampleRate: sampleRate)
-        }
+        points(for: filters, preampDB: preampDB, sampleRate: sampleRate, count: count, including: [])
     }
 
-    package static func renderedPoints(
-        for filters: [EQFilter], sampleRate: Double, including frequencies: [Double]
+    package static func points(
+        for filters: [EQFilter], preampDB: Double, sampleRate: Double, count: Int = 96, including frequencies: [Double]
     ) -> [FrequencyResponsePoint] {
         let responses = BiquadCoefficients.enabled(for: filters, sampleRate: sampleRate)
             .map(BiquadMagnitudeSquared.init)
-        return responsePoints(sampleRate: sampleRate, count: 96, including: frequencies) { frequency in
+        return responsePoints(sampleRate: sampleRate, count: count, including: frequencies) { frequency in
             let sine = sin(.pi * frequency / sampleRate)
-            return cascadeMagnitudeDB(responses, at: sine * sine)
+            return preampDB + cascadeMagnitudeDB(responses, at: sine * sine)
         }
     }
 

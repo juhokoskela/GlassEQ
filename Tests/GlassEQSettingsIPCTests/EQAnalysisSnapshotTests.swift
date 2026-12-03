@@ -43,6 +43,8 @@ struct EQAnalysisSnapshotTests {
         let filter = EQFilter(kind: .peak, frequency: 32, gainDB: 9, q: 5)
         let profile = EQProfile(name: "Bass boost", mode: .parametric, filters: [filter])
         let analysis = try await EQAnalysisSnapshot.response(profile: profile, sampleRate: rate)
+        let response = FrequencyResponse.points(for: profile.filters, preampDB: profile.preampDB, sampleRate: rate)
+        #expect(analysis.linkedPoints.filter { $0.frequency != filter.frequency } == response)
         let plotted = try #require(EQAnalysisSnapshot.plottedGain(at: filter.frequency, in: analysis.linkedPoints))
         var processor = EQProcessor(
             renderConfiguration: try EQRenderConfiguration.prepare(profile: profile, sampleRate: rate, channelCount: 1))
