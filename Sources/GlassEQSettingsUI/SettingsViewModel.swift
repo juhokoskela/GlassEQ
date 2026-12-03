@@ -42,8 +42,9 @@ public final class GlassEQSettingsViewModel {
     }
 
     // Another save can be awaiting validation while the host still renders an earlier edit.
-    private var submittedDraft: EQProfile?
-    private var publishedDraft: PublishedDraft?
+    private(set) var draftSaveRevision = 0
+    @ObservationIgnored private var submittedDraft: EQProfile? { didSet { draftSaveRevision &+= 1 } }
+    @ObservationIgnored private var publishedDraft: PublishedDraft? { didSet { draftSaveRevision &+= 1 } }
     private var provisionalDraft: EQProfile? {
         guard case .provisional(let draft) = publishedDraft else { return nil }
         return draft

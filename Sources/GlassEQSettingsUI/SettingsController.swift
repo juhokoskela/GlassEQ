@@ -37,6 +37,7 @@ final class SettingsController {
     var draftProfile: EQProfile {
         didSet {
             if draftProfile.matchesEditorDraft(pendingDraftSaves[editorRevision]) { return }
+            cachedConfirmation = nil
             editorRevision &+= 1
             lastLocalEdit = editorRevision
             updateDirtyState()
@@ -61,11 +62,12 @@ final class SettingsController {
         case clean, edited, awaitingConfirmation
     }
     private var draftState = DraftState.clean
+    @ObservationIgnored private var cachedConfirmation: (revision: Int, pending: Bool)?
     var hasUnsavedDraft: Bool {
         switch draftState {
         case .clean: false
         case .edited: true
-        case .awaitingConfirmation: model.hasUnconfirmedDraft { draftProfile.matchesEditorDraft($0) }
+        case .awaitingConfirmation: isAwaitingDraftConfirmation
         }
     }
     @ObservationIgnored private var editorRevision = 0
@@ -92,11 +94,20 @@ final class SettingsController {
         model.snapshot
     }
 
+    // Equal WAV drafts decoded from separate messages can require a full sample comparison.
+    private var isAwaitingDraftConfirmation: Bool {
+        let revision = model.draftSaveRevision
+        if let cachedConfirmation, cachedConfirmation.revision == revision { return cachedConfirmation.pending }
+        let pending = model.hasUnconfirmedDraft { draftProfile.matchesEditorDraft($0) }
+        cachedConfirmation = (revision, pending)
+        return pending
+    }
+
     private func updateDirtyState() {
         let state: DraftState
         if !draftProfile.matchesEditorDraft(storedProfile) {
             state = .edited
-        } else if model.hasUnconfirmedDraft(where: { draftProfile.matchesEditorDraft($0) }) {
+        } else if isAwaitingDraftConfirmation {
             state = .awaitingConfirmation
         } else {
             state = .clean

@@ -821,6 +821,7 @@ struct SettingsIPCTests {
         settled.activatingProfileID = nil
         settled.activeProfileID = newer.id
         model.accept(snapshot: settled)
+        #expect(controller.hasUnsavedDraft == (!succeeds || edit == .keepNewer))
         controller.reconcileWithSnapshot()
         #expect(controller.draftProfile == (edit == .keepNewer ? proposed : submitted))
         #expect(controller.hasUnsavedDraft == (!succeeds || edit == .keepNewer))
