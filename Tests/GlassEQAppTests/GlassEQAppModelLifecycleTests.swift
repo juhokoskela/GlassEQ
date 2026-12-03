@@ -176,8 +176,17 @@ struct GlassEQAppModelLifecycleTests {
         _ = try await model.performSettingsCommand(.applyLibraryImport(mode))
         #expect(model.activeProfile == plain && model.statusMessage == failure)
         #expect(model.needsMenuRecovery && engine.startCalls.isEmpty)
+        model.handleWillSleep()
+        model.handleDidWake()
+        let observer = try #require(observers.observers.last)
+        observer.emit(.success(output), reason: .initial)
+        try #require(await waitUntil { model.settingsSnapshot().currentOutputUID == output.uid })
+        #expect(model.statusMessage == failure && model.retryPlayback == .handedBack)
+        #expect(model.settingsSnapshot().equalizer == (permissionDenied ? .permissionDenied : .needsRecovery))
+        #expect(engine.startCalls.isEmpty && !engine.holdsProcessingMute)
         engine.suspensionError = nil
         model.retryAudioEngine()
+        observer.emit(.success(output), reason: .initial)
         try #require(await waitUntil { model.isRunning })
         #expect(engine.startCalls.map(\.profile) == [plain])
     }
@@ -225,6 +234,76 @@ struct GlassEQAppModelLifecycleTests {
             })
         #expect(engine.startCalls.isEmpty)
         #expect(model.settingsSnapshot().equalizer == (permissionDenied ? .permissionDenied : .needsRecovery))
+    }
+
+    @Test(
+        .serialized, arguments: [SettingsEqualizerState.permissionDenied, .needsRecovery],
+        [(mapped: true, queued: true), (true, false), (false, true), (false, false)])
+    func failedMismatchMuteWaitsForRetryAcrossOutputChanges(
+        failure: SettingsEqualizerState, destination: (mapped: Bool, queued: Bool)
+    ) async throws {
+        let headphones = makeOutput(uid: "headphones", name: "Headphones", id: 401)
+        let speakers = makeOutput(uid: "speakers", name: "Speakers", id: 402)
+        let impulse = makeImpulseResponseProfile(name: "96 kHz headphones", sampleRate: 96_000)
+        let fallback = makeProfile(name: "Fallback")
+        let assigned = makeProfile(name: "Speakers")
+        var store = makeMappedStore(fallback: fallback, assigning: impulse, to: headphones)
+        if destination.mapped {
+            store.profiles.append(assigned)
+            store.outputMappings.append(.init(outputDeviceUID: speakers.uid, profileID: assigned.id))
+        }
+        let settlement = OutputSettlementGate()
+        let acquisition = FakeStartBlocker()
+        let engine = FakeAudioEngine()
+        engine.suspensionBlocker = acquisition
+        engine.suspensionError =
+            failure == .permissionDenied
+            ? CoreAudioError(
+                operation: "AudioHardwareCreateProcessTap(processing mute)", status: kAudioDevicePermissionsError)
+            : TestAudioError.startFailed
+        let lookup = FakeDefaultOutputLookup(.success(headphones))
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(
+            store: store, engine: engine, lookup: lookup, observers: observers,
+            outputSleep: { await settlement.sleep(for: $0) })
+        model.start()
+        defer {
+            model.stop()
+            acquisition.unblock()
+            settlement.release()
+        }
+
+        let observer = try #require(observers.observers.first)
+        observer.emit(.success(headphones), reason: .initial)
+        try #require(await waitUntil { acquisition.waitUntilEntered(timeout: .now()) })
+        lookup.result = .success(speakers)
+        if destination.queued {
+            settlement.hold()
+            observer.emit(.success(speakers), reason: .defaultOutputDevice)
+            try #require(await waitUntil { settlement.waitCount == 1 })
+        }
+        acquisition.unblock()
+        let errorText = failure == .permissionDenied ? "then retry" : "Audio engine failed"
+        try #require(await waitUntil { model.statusMessage.contains(errorText) })
+        let message = model.statusMessage
+        if destination.queued {
+            settlement.release()
+        } else {
+            observer.emit(.success(speakers), reason: .defaultOutputDevice)
+        }
+        try #require(await waitUntil { model.settingsSnapshot().currentOutputUID == speakers.uid })
+        let expected = destination.mapped ? assigned : fallback
+        #expect(model.activeProfile == expected && model.draftProfile == expected)
+        #expect(model.statusMessage == message && model.retryPlayback == .handedBack)
+        #expect(engine.startCalls.isEmpty && !engine.holdsProcessingMute)
+        try #require(model.settingsSnapshot().equalizer == failure)
+
+        engine.suspensionError = nil
+        _ = try await model.performSettingsCommand(.retryAudioEngine)
+        observer.emit(.success(speakers), reason: .initial)
+        try #require(await waitUntil { model.isRunning })
+        #expect(engine.startCalls.map(\.output) == [speakers])
+        #expect(engine.startCalls.map(\.profile) == [expected])
     }
 
     enum MismatchMuteEvent: CaseIterable {

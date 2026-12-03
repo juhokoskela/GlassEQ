@@ -518,10 +518,15 @@ final class GlassEQAppModel {
     private var pendingMismatchMute: PendingMismatchMute?
     enum RetryPlayback { case muted, handedBack }
 
+    private struct RetryFailure: Equatable {
+        let message: String
+        let captureState: OnboardingAudioCaptureState
+    }
+
     private enum ProcessingIntent: Equatable {
         case stopped
         case requested
-        case awaitingRetry(String, RetryPlayback)
+        case awaitingRetry(RetryFailure, RetryPlayback)
 
         var needsProtection: Bool {
             switch self {
@@ -2143,6 +2148,16 @@ final class GlassEQAppModel {
         return processingIntent.awaitsRetry
     }
 
+    private func followOutputWhileAwaitingRetry(_ result: Result<AudioOutputDevice, Error>) -> Bool {
+        guard observesOutputUntilRetry else { return false }
+        switch result {
+        case .success(let output): followDefaultOutput(output)
+        case .failure: observedDefaultOutput = nil
+        }
+        notifyModelDidChange()
+        return true
+    }
+
     private func scheduleDefaultOutputChange(
         _ result: Result<AudioOutputDevice, Error>,
         reason: DefaultOutputDeviceChangeReason,
@@ -2162,11 +2177,7 @@ final class GlassEQAppModel {
             handleDefaultOutputChange(result)
             return
         }
-        if observesOutputUntilRetry {
-            if case .success(let output) = result { followDefaultOutput(output) }
-            notifyModelDidChange()
-            return
-        }
+        if followOutputWhileAwaitingRetry(result) { return }
         if case .success(let output) = result, refreshOutputDuringMismatchMute(output) { return }
         var shouldNotify = previousConfirmedUID != confirmedDefaultOutput?.uid
         defer { if shouldNotify { notifyModelDidChange() } }
@@ -2336,6 +2347,7 @@ final class GlassEQAppModel {
 
     private func handleDefaultOutputChange(_ result: Result<AudioOutputDevice, Error>) {
         guard lifecycleState.acceptsAudioWork else { return }
+        if followOutputWhileAwaitingRetry(result) { return }
 
         clearProgrammeComparisonSession(restoringEqualizedRendererIfRunning: true)
         let rollback = profileRollback()
@@ -2661,6 +2673,7 @@ final class GlassEQAppModel {
                 if case .incompatibleProfile = self.onboardingAudioCaptureState {
                     self.onboardingAudioCaptureState = self.onboardingAudioFailureState(
                         for: error, message: self.statusMessage)
+                    if forProfileMismatch { self.recordRetryFailure(playback: .handedBack) }
                 }
             case .success where forProfileMismatch:
                 await self.finishProfileMismatchMute(generation: generation)
@@ -3805,29 +3818,34 @@ final class GlassEQAppModel {
 
     private func preserveFailedStartForRetry() {
         if processingIntent == .requested, retryPlayback == .muted {
-            processingIntent = .awaitingRetry(statusMessage, .muted)
+            recordRetryFailure(playback: .muted)
         }
     }
 
-    private func restoreRetryAfterInterruption(_ reason: String, playback: RetryPlayback) {
+    private func recordRetryFailure(playback: RetryPlayback) {
+        let failure = RetryFailure(message: statusMessage, captureState: onboardingAudioCaptureState)
+        processingIntent = .awaitingRetry(failure, playback)
+    }
+
+    private func restoreRetryAfterInterruption(_ reason: RetryFailure, playback: RetryPlayback) {
         if playback == .muted, !engine.holdsProcessingMute, pendingRendererSuspensions == 0 {
             scheduleRendererSuspension()
         }
-        statusMessage = reason
-        onboardingAudioCaptureState = .failed(message: reason)
+        statusMessage = reason.message
+        onboardingAudioCaptureState = reason.captureState
         startObserver(sendInitialValue: true)
         notifyModelDidChange()
     }
 
     private func suspendUntilRetry(_ message: String) {
-        processingIntent = .awaitingRetry(message, .muted)
+        statusMessage = message
+        onboardingAudioCaptureState = .failed(message: message)
+        recordRetryFailure(playback: .muted)
         clearProgrammeComparisonSession()
         invalidatePendingOutputChange()
         invalidatePendingEngineStart()
         scheduleRendererSuspension()
         lifecycleState = .stopped
-        statusMessage = message
-        onboardingAudioCaptureState = .failed(message: message)
         notifyModelDidChange()
     }
 
