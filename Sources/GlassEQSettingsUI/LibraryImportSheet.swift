@@ -111,7 +111,7 @@ struct LibraryImportSheet: View {
     private func assignmentLabels(_ assignments: SettingsLibraryImportAssignmentsDTO) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(localized("Uses \(assignments.fallbackName) as the fallback."))
-            if let uid = preview.outputUID, uid == output.libraryImportOutputUID {
+            if output.hasCurrentOutput, preview.matchesOutputIdentity(output) {
                 if let profile = assignments.assignedProfileName {
                     Text(localized("Assigns \(profile) to \(output.currentOutputName)."))
                 } else {
