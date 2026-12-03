@@ -177,7 +177,7 @@ struct GlassEQAppModelLifecycleTests {
         #expect(engine.startCalls.map(\.profile) == [plain])
     }
 
-    @Test(arguments: [SettingsLibraryImportMode.merge, .replace], [false, true])
+    @Test(.serialized, arguments: [SettingsLibraryImportMode.merge, .replace], [false, true])
     func restoreWhileMismatchMuteAcquisitionIsPending(
         mode: SettingsLibraryImportMode, permissionDenied: Bool
     ) async throws {
@@ -204,7 +204,7 @@ struct GlassEQAppModelLifecycleTests {
         }
         observers.observers[0].emit(.success(output))
         try #require(await waitUntil { model.needsMenuRecovery })
-        try #require(blocker.waitUntilEntered(timeout: .now() + 1))
+        try #require(await waitUntil { blocker.waitUntilEntered(timeout: .now()) })
         #expect(!engine.holdsProcessingMute && engine.startCalls.isEmpty)
         var backup = try model.makeLibraryBackup()
         backup.profileStore.outputMappings = [.init(outputDeviceUID: output.uid, profileID: plain.id)]
@@ -226,7 +226,7 @@ struct GlassEQAppModelLifecycleTests {
         case none, stop, observedRouteChange, unobservedRouteChange, editedProfile, incompatibleReplacement
     }
 
-    @Test(arguments: [SettingsLibraryImportMode.merge, .replace], MismatchMuteEvent.allCases)
+    @Test(.serialized, arguments: [SettingsLibraryImportMode.merge, .replace], MismatchMuteEvent.allCases)
     func restoredPlaybackAfterMuteAcquisitionUsesTheLatestRouteAndSelection(
         mode: SettingsLibraryImportMode, event: MismatchMuteEvent
     ) async throws {
@@ -255,7 +255,7 @@ struct GlassEQAppModelLifecycleTests {
         }
         observers.observers[0].emit(.success(desk))
         try #require(await waitUntil { model.needsMenuRecovery })
-        try #require(blocker.waitUntilEntered(timeout: .now() + 1))
+        try #require(await waitUntil { blocker.waitUntilEntered(timeout: .now()) })
         var backup = try model.makeLibraryBackup()
         backup.profileStore.outputMappings.append(.init(outputDeviceUID: desk.uid, profileID: plain.id))
         _ = try await model.stageLibraryImport(backup, filename: "Studio.json")
