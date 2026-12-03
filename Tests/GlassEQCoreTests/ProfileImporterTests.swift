@@ -3,6 +3,38 @@ import Testing
 
 @Suite
 struct ProfileImporterTests {
+    @Test(arguments: [
+        ("  cHaNnEl: R", ImportedEQTextFormat.autoEQ),
+        ("Preamp: -8 dB", .autoEQ),
+        ("GraphicEQ: 20 -2; 20000 0", .autoEQ),
+        ("Filter: ON PK Fc 250 Hz Gain -3 dB Q 1", .autoEQ),
+        ("Filter 1: ON LS Fc 100 Hz Gain 12 dB Q 0.7", .autoEQ),
+        ("# Preamp: -8 dB\nFilter 1: ON HSQ Fc 2000 Hz Gain 3 dB Q 0.7", .rew),
+        ("Filter Settings file\nNotes: Measurement channels\nChannel: Right\nEqualiser: Generic", .rew),
+        ("Preamp: -8 dB\r\nEqualiser: Generic", .rew),
+        ("# Room EQ Wizard V5.40\nFilter 1: ON LS Fc 100 Hz Gain 12 dB Q 0.7", .rew),
+        ("# Filter Settings file\nFilter 1: ON Unknown Fc 100 Hz", .rew),
+    ])
+    func detectsFilterSyntaxWhenACommentMentionsREW(directives: String, expected: ImportedEQTextFormat) {
+        let text = "# Measurements from Room EQ Wizard\n" + directives
+        #expect(ImportedEQTextDetector.format(for: text) == expected)
+    }
+
+    @Test
+    func ignoresAnInlineMeasurementCreditWhenDetectingTheFormat() {
+        let text = "Filter 1: ON PK Fc 250 Hz Gain -3 dB Q 1 # Measured in Room EQ Wizard"
+        #expect(ImportedEQTextDetector.format(for: text) == .autoEQ)
+    }
+
+    @Test
+    func mixedFilterSyntaxCannotDropChannelSelectionAndPreamp() {
+        let text = "Preamp: -8 dB\nChannel: R\nFilter 1: ON HSQ Fc 2000 Hz Gain 3 dB Q 0.7"
+        #expect(ImportedEQTextDetector.format(for: text) == .autoEQ)
+        #expect(throws: ProfileImportError.unsupportedEqualizerAPOFilter(line: 3, kind: "HSQ")) {
+            try EQProfileTextImporter.importAutoEQ(text)
+        }
+    }
+
     @Test
     func importsEqualizerAPOText() throws {
         let text = """
@@ -19,6 +51,41 @@ struct ProfileImporterTests {
         #expect(profile.filters[0].frequency == 105)
         #expect(profile.filters[0].gainDB == -2.1)
         #expect(profile.filters[1].kind == .lowShelf)
+    }
+
+    // Responses from the Equalizer APO filter factory and biquad at 48 kHz.
+    @Test(arguments: [
+        ("LS Fc 100 Hz Gain 12 dB Q 0.70710678118", 100.0, 9.25553265),
+        ("HS Fc 3000 Hz Gain -12 dB Q 1", 3_000, -9.45201686),
+        ("LSC Fc 100 Hz Gain 12 dB Q 0.70710678118", 100, 6),
+        ("HSC Fc 3000 Hz Gain -12 dB Q 1", 3_000, -6),
+        ("LS Fc 300 Hz Gain 5 dB", 150, 4.57918141),
+        ("LSC Fc 300 Hz Gain 5 dB", 150, 4.57918141),
+        ("HS Fc 3000 Hz Gain -12 dB", 1_500, -1.17449376),
+        ("HSC Fc 3000 Hz Gain -12 dB", 1_500, -1.17449376),
+    ])
+    func importsEqualizerAPOShelfResponse(directive: String, frequency: Double, expectedDB: Double) throws {
+        let profile = try EQProfileTextImporter.importAutoEQ("Filter: ON \(directive)")
+        let filter = try #require(profile.filters.first)
+        let response = FrequencyResponse.magnitudeDB(
+            for: BiquadCoefficients.make(filter: filter, sampleRate: 48_000),
+            frequency: frequency, sampleRate: 48_000)
+        #expect(abs(response - expectedDB) < 0.00001)
+    }
+
+    @Test
+    func enforcesLimitsOnConvertedEqualizerAPOShelves() {
+        var limits = ProfileImportLimits.default
+        limits.qRange = 0.7...2
+        #expect(throws: ProfileImportError.self) {
+            try EQProfileTextImporter.importAutoEQ("Filter: ON LSC Fc 100 Hz Gain 12 dB", limits: limits)
+        }
+        #expect(throws: ProfileImportError.self) {
+            try EQProfileTextImporter.importAutoEQ("Filter: ON LS Fc 20000 Hz Gain 24 dB Q 0.7")
+        }
+        #expect(throws: ProfileImportError.self) {
+            try EQProfileTextImporter.importAutoEQ("Filter: ON HS Fc 1 Hz Gain 24 dB Q 0.7")
+        }
     }
 
     @Test
@@ -72,6 +139,8 @@ struct ProfileImporterTests {
             .multipleEqualizerAPOGraphicEQ(line: 3, channel: "left")
         ),
         ("Filter 1: ON PK 45.0 Hz Gain -4.5 dB Q 3.20", .missingNumber(line: 1, field: "frequency")),
+        ("Filter: ON PK Fc 1.2,345 Hz Gain 3 dB Q 1", .invalidNumber(line: 1, field: "frequency", value: "1.2,345")),
+        ("Filter: ON PK Fc 1.2.345 Hz Gain 3 dB Q 1", .invalidNumber(line: 1, field: "frequency", value: "1.2.345")),
     ])
     func rejectsInvalidEqualizerAPODirectives(text: String, expected: ProfileImportError) {
         #expect(throws: expected) { try EQProfileTextImporter.importAutoEQ(text) }
@@ -146,6 +215,8 @@ struct ProfileImporterTests {
         let left = EQConvolutionSource.magnitudeCurve(
             MagnitudeCurveSource(points: [
                 EQMagnitudePoint(frequency: 20, gainDB: 2),
+                EQMagnitudePoint(frequency: 1_000.000_01, gainDB: 1.234_567_891),
+                EQMagnitudePoint(frequency: 1_000.000_02, gainDB: -1e-8),
                 EQMagnitudePoint(frequency: 20_000, gainDB: -1),
             ]))
         let right = EQConvolutionSource.magnitudeCurve(
@@ -365,8 +436,8 @@ struct ProfileImporterTests {
     }
 
     @Test
-    func stereoParametricExportPreservesEffectiveChannelPreamps() throws {
-        let left = EQFilter(kind: .peak, frequency: 100, gainDB: 2, q: 1)
+    func stereoParametricExportPreservesEffectiveChannelSettings() throws {
+        let left = EQFilter(kind: .peak, frequency: 31.25, gainDB: 3.125, q: 0.707_106_78)
         let right = EQFilter(kind: .peak, frequency: 200, gainDB: -3, q: 2)
         let profile = EQProfile(
             name: "Stereo Parametric",
@@ -374,7 +445,7 @@ struct ProfileImporterTests {
             channelMode: .stereo,
             preampDB: -4,
             filters: [],
-            leftPreampDB: -5,
+            leftPreampDB: -5.125,
             leftFilters: [left],
             rightPreampDB: -6,
             rightFilters: [right]
@@ -383,14 +454,91 @@ struct ProfileImporterTests {
         let exported = try EQProfileTextExporter.exportEqualizerAPO(profile)
         let imported = try EQProfileTextImporter.importAutoEQ(exported)
 
-        #expect(!exported.contains("Preamp: -4.00 dB"))
+        #expect(imported.preampDB == 0)
         #expect(imported.channelMode == .stereo)
-        #expect(imported.leftPreampDB == -5)
+        #expect(imported.leftPreampDB == profile.leftPreampDB)
         #expect(imported.rightPreampDB == -6)
         #expect(imported.leftFilters.map(\.frequency) == [left.frequency])
         #expect(imported.leftFilters.map(\.gainDB) == [left.gainDB])
+        #expect(imported.leftFilters.map(\.q) == [left.q])
         #expect(imported.rightFilters.map(\.frequency) == [right.frequency])
         #expect(imported.rightFilters.map(\.gainDB) == [right.gainDB])
+    }
+
+    @Test(arguments: [EQChannelMode.linked, .stereo])
+    func flatParametricExportRoundTrips(channelMode: EQChannelMode) throws {
+        var flat = EQProfile.flatParametric
+        flat.channelMode = channelMode
+        let exported = try EQProfileTextExporter.exportEqualizerAPO(flat)
+        let imported = try EQProfileTextImporter.importAutoEQ(exported)
+
+        #expect(imported.mode == .parametric)
+        #expect(imported.channelMode == channelMode)
+        #expect(imported.leftPreampDB == 0)
+        #expect(imported.rightPreampDB == 0)
+        #expect(imported.leftFilters.isEmpty)
+        #expect(imported.rightFilters.isEmpty)
+    }
+
+    @Test
+    func exportsShelfCentersWithUnambiguousEqualizerAPOFrequencies() throws {
+        let filters = [
+            EQFilter(kind: .lowShelf, frequency: 123.456, gainDB: 12),
+            EQFilter(kind: .highShelf, frequency: 1_234.56, gainDB: -6),
+        ]
+        let profile = EQProfile(name: "Shelves", mode: .parametric, filters: filters)
+        let text = try EQProfileTextExporter.exportEqualizerAPO(profile)
+
+        #expect(text.contains("ON LSC Fc 123.4560 Hz"))
+        #expect(text.contains("ON HSC Fc 1234.56 Hz"))
+        #expect(try EQProfileTextImporter.importAutoEQ(text).filters.map(\.frequency) == filters.map(\.frequency))
+    }
+
+    @Test(
+        arguments: [
+            ("1.000 Hz", 1_000.0), ("1.001 Hz", 1_001), ("1,003 Hz", 1_003), ("8.001 Hz", 8_001),
+            ("1,250 Hz", 1_250), ("12.345 Hz", 12_345), ("1\u{00A0}000Hz", 1_000), ("1\u{00A0}000\u{00A0}Hz", 1_000),
+            ("1\u{00A0}234,5 Hz", 1_234.5), ("1.0000 Hz", 1), ("12,3450 Hz", 12.345), ("1.250e1 Hz", 12.5),
+            ("1.250E1 Hz", 12.5), ("1.2e3 Hz", 1_200), ("1,2E3 Hz", 1_200),
+        ], ["Fc", "Fc:"])
+    func importsEqualizerAPOFrequencyNotation(_ notation: (String, Double), label: String) throws {
+        let (written, expected) = notation
+        let text = "Filter 1: ON PK \(label) \(written) Gain -1.125 dB Q 1.375"
+        let profile = try EQProfileTextImporter.importAutoEQ(text)
+        let filter = try #require(profile.filters.first)
+        #expect(filter.frequency == expected)
+        #expect(filter.gainDB == -1.125)
+        #expect(filter.q == 1.375)
+        let copy = try EQProfileTextExporter.exportEqualizerAPO(profile)
+        if expected.rounded() == expected {
+            #expect(copy.contains("Fc \(expected) Hz"))
+        }
+        #expect(try EQProfileTextImporter.importAutoEQ(copy).filters.first?.frequency == expected)
+    }
+
+    @Test
+    func frequencyGroupingIsLimitedToEqualizerAPOFilterFrequencies() throws {
+        let text = "Filter 1: ON PK Fc 25.000 Hz Gain 3 dB Q 1"
+        #expect(
+            throws: ProfileImportError.valueOutOfRange(line: 1, field: "frequency", value: 25_000, range: 1...24_000)
+        ) {
+            try EQProfileTextImporter.importAutoEQ(text)
+        }
+        #expect(try EQProfileTextImporter.importREW(text).filters.first?.frequency == 25)
+        let graphic = try EQProfileTextImporter.importAutoEQ("GraphicEQ: 1.125 3.125; 20 0")
+        #expect(try requireCurve(graphic.convolution).points.first?.frequency == 1.125)
+    }
+
+    @Test
+    func importsPreampsThatCancelOut() throws {
+        let profile = try EQProfileTextImporter.importAutoEQ("Preamp: -5 dB\nPreamp: 5 dB")
+        #expect(profile.channelMode == .linked)
+        #expect(profile.preampDB == 0)
+    }
+
+    @Test(arguments: ["", "# A comment\nUnknown: 0", "Channel: L\nFilter 1: OFF PK Fc 100 Hz Gain 2 dB Q 1"])
+    func rejectsEqualizerAPOWithoutActiveSettings(text: String) {
+        #expect(throws: ProfileImportError.noSupportedFilters) { try EQProfileTextImporter.importAutoEQ(text) }
     }
 
     @Test
@@ -477,6 +625,38 @@ struct ProfileImporterTests {
         #expect(profile.filters[0].q == 0.7)
     }
 
+    @Test(arguments: [
+        ("LSQ", 12.0, 0.43, 48_000.0, 8.89923131, 2.06941448),
+        ("HSQ", -12.0, 1.35, 96_000.0, 2.00968882, -13.25074828),
+    ])
+    func importsREWAdjustableShelves(
+        kind: String, gain: Double, q: Double, sampleRate: Double, at500Hz: Double, at2700Hz: Double
+    ) throws {
+        let text = """
+            Filter Settings file
+            Equaliser: Generic
+            Filter  1: ON  \(kind)      Fc  1000 Hz  Gain  \(gain) dB Q  \(q)
+            """
+        let profile = try EQProfileTextImporter.importREW(text)
+        // Off-center gains come from REW V5.40 beta 154's filter impulse responses.
+        for (frequency, expected) in [(500.0, at500Hz), (1_000.0, gain / 2), (2_700.0, at2700Hz)] {
+            let actual = FrequencyResponse.magnitudeDB(
+                for: profile.filters, preampDB: 0, frequency: frequency, sampleRate: sampleRate)
+            #expect(abs(actual - expected) < 0.00001)
+        }
+    }
+
+    @Test(arguments: ["LSQ", "HSQ"])
+    func adjustableShelfRequiresREWAndExplicitQ(kind: String) {
+        let line = "Filter 1: ON \(kind) Fc 100 Hz Gain 6 dB"
+        #expect(throws: ProfileImportError.missingNumber(line: 1, field: "Q")) {
+            try EQProfileTextImporter.importREW(line)
+        }
+        #expect(throws: ProfileImportError.unsupportedEqualizerAPOFilter(line: 1, kind: kind)) {
+            try EQProfileTextImporter.importAutoEQ(line + " Q 0.8")
+        }
+    }
+
     @Test
     func importsREWMissingQAsDefaultInsteadOfLastNumericToken() throws {
         let profile = try EQProfileTextImporter.importREW("Filter 1: ON PK Fc 45.0 Hz Gain -4.5 dB")
@@ -485,14 +665,16 @@ struct ProfileImporterTests {
         #expect(profile.filters[0].q == 0.707_106_781_18)
     }
 
-    @Test
-    func importsGraphicProfileRoundTripAsGraphicMode() throws {
-        let exported = try EQProfileTextExporter.exportEqualizerAPO(.flatGraphic10)
+    @Test(arguments: [EQMode.graphic10, .graphic31])
+    func importsGraphicProfileRoundTripAsGraphicMode(mode: EQMode) throws {
+        let original: EQProfile = mode == .graphic10 ? .flatGraphic10 : .flatGraphic31
+        let exported = try EQProfileTextExporter.exportEqualizerAPO(original)
 
         let profile = try EQProfileTextImporter.importAutoEQ(exported)
 
-        #expect(profile.mode == .graphic10)
-        #expect(profile.filters.count == GraphicEQBands.tenBand.count)
+        #expect(profile.mode == original.mode)
+        #expect(profile.filters.map(\.frequency) == original.filters.map(\.frequency))
+        #expect(profile.filters.map(\.q) == original.filters.map(\.q))
     }
 
     @Test

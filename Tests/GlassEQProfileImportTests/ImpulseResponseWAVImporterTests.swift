@@ -41,10 +41,55 @@ final class ImpulseResponseWAVImporterTests {
         #expect(sourceFileCount == 1)
     }
 
+    @Test(arguments: ["right.WAV", "right.wave", "right.BWF", "right"])
+    func fileLoaderUsesSelectedWAVTypeForSingleAndPairedImports(filename: String) throws {
+        let leftURL = try writeWAV(channels: [[1]])
+        let rightURL = directory.appendingPathComponent(filename)
+        try FileManager.default.moveItem(at: writeWAV(channels: [[-0.25, 0.5]]), to: rightURL)
+        if rightURL.pathExtension.isEmpty {
+            try FileManager.default.setAttributes([.hfsTypeCode: kAudioFileWAVEType], ofItemAtPath: rightURL.path)
+        }
+
+        let single = try SettingsFileImportLoader.load(from: rightURL)
+        let pair = try SettingsFileImportLoader.loadStereoPair(leftURL: leftURL, rightURL: rightURL)
+        guard case let .impulseResponse(mono, _, _) = single,
+            case let .impulseResponse(stereo, channels, _) = pair
+        else {
+            Issue.record("Expected WAV selections")
+            return
+        }
+        #expect(try requireImpulse(mono.convolution).samples == [-0.25, 0.5])
+        #expect(try requireImpulse(stereo.leftConvolution).samples == [1])
+        #expect(try requireImpulse(stereo.rightConvolution).samples == [-0.25, 0.5])
+        #expect(channels.map(\.filename) == [leftURL.lastPathComponent, filename])
+    }
+
+    @Test(arguments: [("right.wav", "target"), ("right", "target.bwf")])
+    func fileLoaderImportsWAVSymlinksOnTheirOwnOrInPairs(linkName: String, targetName: String) throws {
+        let leftURL = try writeWAV(channels: [[1]])
+        let target = directory.appendingPathComponent(targetName)
+        try FileManager.default.moveItem(at: writeWAV(channels: [[-0.25]]), to: target)
+        let link = directory.appendingPathComponent(linkName)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        guard case let .impulseResponse(mono, _, _) = try SettingsFileImportLoader.load(from: link),
+            case let .impulseResponse(stereo, channels, _) = try SettingsFileImportLoader.loadStereoPair(
+                leftURL: leftURL, rightURL: link)
+        else {
+            Issue.record("Expected WAV selections")
+            return
+        }
+        #expect(try requireImpulse(mono.convolution).samples == [-0.25])
+        #expect(try requireImpulse(stereo.leftConvolution).samples == [1])
+        #expect(try requireImpulse(stereo.rightConvolution).samples == [-0.25])
+        #expect(channels.map(\.filename) == [leftURL.lastPathComponent, linkName])
+    }
+
     @Test
     func fileLoaderPackagesStereoTextSelection() throws {
         let leftURL = try writeText("Preamp: -2 dB")
-        let rightURL = try writeText("Preamp: -4 dB")
+        let rightURL = directory.appendingPathComponent("Right")
+        try FileManager.default.moveItem(at: writeText("Preamp: -4 dB"), to: rightURL)
 
         let selection = try SettingsFileImportLoader.loadStereoPair(
             leftURL: leftURL,
@@ -92,6 +137,75 @@ final class ImpulseResponseWAVImporterTests {
         #expect(source.samples == [1, 0.25, -0.125])
     }
 
+    @Test(arguments: [1, 4])
+    func rejectsAnIncompleteWAVOnItsOwnOrInAStereoPair(missingBytes: Int) throws {
+        let leftURL = try writeWAV(channels: [[1, -0.5, 0.25]])
+        let rightURL = try writeWAV(channels: [[-1, 0.5, -0.25]])
+        let completeFile = try Data(contentsOf: rightURL)
+        try completeFile.dropLast(missingBytes).write(to: rightURL)
+
+        let expected = ImpulseResponseWAVImportError.incompleteFile(rightURL.lastPathComponent)
+        #expect(throws: expected) {
+            try SettingsFileImportLoader.load(from: rightURL)
+        }
+        #expect(throws: expected) {
+            try SettingsFileImportLoader.loadStereoPair(leftURL: leftURL, rightURL: rightURL)
+        }
+    }
+
+    @Test
+    func importsStreamedWAVWithUnspecifiedChunkLengths() throws {
+        let url = try writeWAV(channels: [[1, -0.5, 0.25]])
+        var contents = try Data(contentsOf: url)
+        let dataChunk = try #require(contents.range(of: Data("data".utf8)))
+        let unspecifiedSize = [UInt8](repeating: 0xff, count: 4)
+        contents.replaceSubrange(4..<8, with: unspecifiedSize)
+        contents.replaceSubrange(dataChunk.upperBound..<(dataChunk.upperBound + 4), with: unspecifiedSize)
+        try contents.write(to: url)
+
+        let imported = try ImpulseResponseWAVImporter.load(from: url)
+
+        #expect(try requireImpulse(imported.profile.convolution).samples == [1, -0.5, 0.25])
+    }
+
+    @Test(arguments: [
+        "UklGRiTw/39XQVZFZm10IBAAAAABAAEAgLsAAAB3AQACABAAZGF0YQDw/38AQADgABA=",
+        "UklGRkTw/39XQVZFZm10ICgAAAD+/wIAgLsAAABlBAAGABgAFgAYAAMAAAABAAAAAAAQAIAAAKoA"
+            + "OJtxZmFjdAQAAACqUlUVZGF0Yfzv/38AAEAAAEAAAOAAAOAAABAAABA=",
+    ])
+    func importsSoXStreamsWithWholePCMFrames(fixture: String) throws {
+        // SoX 14.4.2 wrote these 16-bit mono and 24-bit stereo fixtures to a pipe.
+        let contents = try #require(Data(base64Encoded: fixture))
+        let url = directory.appendingPathComponent("stream.wav")
+        try contents.write(to: url)
+        let imported = try ImpulseResponseWAVImporter.load(from: url)
+        #expect(try requireImpulse(imported.profile.leftConvolution).samples == [0.5, -0.25, 0.125])
+        #expect(try requireImpulse(imported.profile.rightConvolution).samples == [0.5, -0.25, 0.125])
+
+        try contents.dropLast().write(to: url)
+        #expect(throws: ImpulseResponseWAVImportError.incompleteFile(url.lastPathComponent)) {
+            try ImpulseResponseWAVImporter.load(from: url)
+        }
+    }
+
+    @Test
+    func checksThe64BitLengthOfRF64BroadcastWAVs() throws {
+        // FFmpeg wrote three signed 16-bit PCM frames with -rf64 always.
+        let contents = try #require(
+            Data(
+                base64Encoded: "UkY2NP////9XQVZFZHM2NBwAAABOAAAAAAAAAAYAAAAAAAAAAwAAAAAAAAAAAAAA"
+                    + "Zm10IBAAAAABAAEAgLsAAAB3AQACABAAZGF0Yf////8AQADgABA="))
+        let url = directory.appendingPathComponent("impulse.bwf")
+        try contents.write(to: url)
+        let imported = try ImpulseResponseWAVImporter.load(from: url)
+        #expect(try requireImpulse(imported.profile.convolution).samples == [0.5, -0.25, 0.125])
+
+        try contents.dropLast(2).write(to: url)
+        #expect(throws: ImpulseResponseWAVImportError.incompleteFile(url.lastPathComponent)) {
+            try SettingsFileImportLoader.load(from: url)
+        }
+    }
+
     @Test
     func importsStereoWAVWithoutCombiningChannels() throws {
         let url = try writeWAV(channels: [
@@ -99,13 +213,22 @@ final class ImpulseResponseWAVImporterTests {
             [-1, -0.5, -0.25],
         ])
 
-        let imported = try ImpulseResponseWAVImporter.load(from: url)
+        var imported = try ImpulseResponseWAVImporter.load(from: url)
 
         #expect(imported.channels.count == 2)
         #expect(imported.sourceFileCount == 1)
         #expect(imported.profile.channelMode == .stereo)
+        #expect(imported.stereoFileChannelNumber(at: 0) == 1)
+        #expect(imported.stereoFileChannelNumber(at: 1) == 2)
         #expect(try requireImpulse(imported.profile.leftConvolution).samples == [1, 0.5, 0.25])
         #expect(try requireImpulse(imported.profile.rightConvolution).samples == [-1, -0.5, -0.25])
+
+        imported.swapStereoChannels()
+
+        #expect(imported.stereoFileChannelNumber(at: 0) == 2)
+        #expect(imported.stereoFileChannelNumber(at: 1) == 1)
+        #expect(try requireImpulse(imported.profile.leftConvolution).samples == [-1, -0.5, -0.25])
+        #expect(try requireImpulse(imported.profile.rightConvolution).samples == [1, 0.5, 0.25])
     }
 
     @Test
@@ -120,6 +243,7 @@ final class ImpulseResponseWAVImporterTests {
 
         #expect(imported.sourceFileCount == 2)
         #expect(imported.channels.count == 2)
+        #expect(imported.stereoFileChannelNumber(at: 0) == nil)
         let leftChannel = imported.channels[0]
         let rightChannel = imported.channels[1]
         #expect(leftChannel.filename == leftURL.lastPathComponent)
@@ -165,6 +289,17 @@ final class ImpulseResponseWAVImporterTests {
         #expect(throws: expected) {
             try ImpulseResponseWAVImporter.loadStereoPair(leftURL: leftURL, rightURL: rightURL)
         }
+    }
+
+    @Test
+    func mismatchedWAVPairReportsBothSampleRates() throws {
+        let leftURL = try writeWAV(channels: [[1]], sampleRate: 47_952)
+        let rightURL = try writeWAV(channels: [[1]], sampleRate: 48_000)
+        let failure = #expect(throws: ImpulseResponseWAVImportError.self) {
+            try ImpulseResponseWAVImporter.loadStereoPair(leftURL: leftURL, rightURL: rightURL)
+        }
+        #expect(failure?.localizedDescription.contains(47.952.formatted()) == true)
+        #expect(failure?.localizedDescription.contains(48.formatted(.number.precision(.fractionLength(1)))) == true)
     }
 
     @Test

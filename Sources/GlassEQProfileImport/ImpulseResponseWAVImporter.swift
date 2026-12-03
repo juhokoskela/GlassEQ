@@ -5,6 +5,7 @@ import GlassEQSettingsIPC
 
 package enum ImpulseResponseWAVImportError: Error, Equatable, LocalizedError {
     case empty
+    case incompleteFile(String)
     case unsupportedChannelCount(Int)
     case tooManyFrames(count: Int, maximum: Int)
     case invalidSampleRate(Double)
@@ -17,6 +18,8 @@ package enum ImpulseResponseWAVImportError: Error, Equatable, LocalizedError {
         switch self {
         case .empty:
             "The WAV file does not contain an impulse response."
+        case .incompleteFile(let filename):
+            "“\(filename)” is incomplete. Copy or export the WAV file again."
         case .unsupportedChannelCount(let count):
             "The WAV file has \(count) channels. GlassEQ currently supports mono and stereo impulse responses."
         case let .tooManyFrames(count, maximum):
@@ -26,7 +29,7 @@ package enum ImpulseResponseWAVImportError: Error, Equatable, LocalizedError {
         case let .separateFilesMustBeMono(leftChannels, rightChannels):
             "Separate left and right imports require two mono WAV files. The selected files have \(leftChannels) and \(rightChannels) channels."
         case let .channelSampleRateMismatch(left, right):
-            "The left and right files use different sample rates: \(ImportedImpulseResponse.sampleRateLabel(left)) and \(ImportedImpulseResponse.sampleRateLabel(right))."
+            "The left and right files use different sample rates: \(ImpulseResponseSource.sampleRateLabel(left)) and \(ImpulseResponseSource.sampleRateLabel(right))."
         case .unreadableSamples:
             "GlassEQ could not read PCM samples from the WAV file."
         case let .nonFiniteSample(channel, frame):
@@ -41,6 +44,7 @@ package struct ImportedImpulseResponse: Equatable, Sendable {
     package var profile: EQProfile
     package private(set) var channels: [Channel]
     package var sourceFileCount: Int
+    private var stereoChannelsSwapped = false
 
     package init?(profile: EQProfile, channels: [Channel], sourceFileCount: Int) {
         guard (1...2).contains(channels.count) else { return nil }
@@ -53,22 +57,16 @@ package struct ImportedImpulseResponse: Equatable, Sendable {
         channels[0].sampleRate
     }
 
+    package func stereoFileChannelNumber(at index: Int) -> Int? {
+        guard sourceFileCount == 1, channels.count == 2 else { return nil }
+        return stereoChannelsSwapped ? 2 - index : index + 1
+    }
+
     package mutating func swapStereoChannels() {
         guard channels.count == 2 else { return }
         profile.swapStereoChannels()
         channels.swapAt(0, 1)
-    }
-
-    package static func sampleRateLabel(_ sampleRate: Double) -> String {
-        let kilohertz = sampleRate >= 1_000
-        return Measurement(
-            value: kilohertz ? sampleRate / 1_000 : sampleRate,
-            unit: kilohertz ? UnitFrequency.kilohertz : .hertz
-        )
-        .formatted(
-            .measurement(
-                width: .abbreviated, usage: .asProvided,
-                numberFormatStyle: .number.precision(.fractionLength(kilohertz ? 1 : 0))))
+        stereoChannelsSwapped.toggle()
     }
 }
 
@@ -81,6 +79,7 @@ package enum ImpulseResponseWAVImporter {
             }
         }
 
+        try checkWAVLength(at: url)
         let file = try AVAudioFile(
             forReading: url,
             commonFormat: .pcmFormatFloat32,
@@ -119,10 +118,10 @@ package enum ImpulseResponseWAVImporter {
             throw ImpulseResponseWAVImportError.unreadableSamples
         }
         try file.read(into: buffer, frameCount: capacity)
-        let frameCount = Int(buffer.frameLength)
-        guard frameCount > 0 else {
-            throw ImpulseResponseWAVImportError.empty
+        guard buffer.frameLength == capacity else {
+            throw ImpulseResponseWAVImportError.incompleteFile(url.lastPathComponent)
         }
+        let frameCount = Int(buffer.frameLength)
         guard let channelData = buffer.floatChannelData else {
             throw ImpulseResponseWAVImportError.unreadableSamples
         }
@@ -160,6 +159,50 @@ package enum ImpulseResponseWAVImporter {
         return imported
     }
 
+    private static func checkWAVLength(at url: URL) throws {
+        // AVAudioFile reports only the available frames when a copy ends partway through its samples.
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard let header = try handle.read(upToCount: 36), header.count >= 12,
+            header[8..<12].elementsEqual("WAVE".utf8)
+        else { return }
+
+        let length = try handle.seekToEnd()
+        if header.starts(with: "RF64".utf8), header.count >= 28,
+            header[12..<16].elementsEqual("ds64".utf8), header.littleEndian(UInt32.self, at: 16) >= 28
+        {
+            let size = header.littleEndian(UInt64.self, at: 20)
+            if size == .max || (length >= 8 && size <= length - 8) { return }
+        } else if header.starts(with: "RIFF".utf8) {
+            let size = header.littleEndian(UInt32.self, at: 4)
+            if size == .max || UInt64(size) + 8 <= length { return }
+            if try isSoXStream(header: header, riffSize: size, length: length, handle: handle) { return }
+        } else {
+            return
+        }
+        throw ImpulseResponseWAVImportError.incompleteFile(url.lastPathComponent)
+    }
+
+    private static func isSoXStream(header: Data, riffSize: UInt32, length: UInt64, handle: FileHandle) throws -> Bool {
+        guard header.count >= 34, header[12..<16].elementsEqual("fmt ".utf8) else { return false }
+        let blockSize = UInt32(header.littleEndian(UInt16.self, at: 32))
+        guard blockSize > 0 else { return false }
+        // SoX writes 0x7ffff000 rounded down to a whole block, then pads the RIFF length to an even byte.
+        let dataSize = 0x7fff_f000 / blockSize * blockSize
+        let paddedSize = dataSize + dataSize % 2
+        guard riffSize >= paddedSize + 36 else { return false }
+        let dataHeaderOffset = UInt64(riffSize - paddedSize)
+        guard dataHeaderOffset + 8 <= length else { return false }
+        try handle.seek(toOffset: dataHeaderOffset)
+        guard let chunk = try handle.read(upToCount: 8), chunk.count == 8,
+            chunk.starts(with: "data".utf8), chunk.littleEndian(UInt32.self, at: 4) == dataSize
+        else { return false }
+        let bytes = length - dataHeaderOffset - 8
+        let block = UInt64(blockSize)
+        return bytes.isMultiple(of: block)
+            || (bytes > 0 && bytes.isMultiple(of: 2) && (bytes - 1).isMultiple(of: block))
+    }
+
     package static func loadStereoPair(
         leftURL: URL,
         rightURL: URL
@@ -190,5 +233,11 @@ package enum ImpulseResponseWAVImporter {
             throw ImpulseResponseWAVImportError.unsupportedChannelCount(2)
         }
         return imported
+    }
+}
+
+private extension Data {
+    func littleEndian<T: FixedWidthInteger>(_ type: T.Type, at offset: Int) -> T {
+        withUnsafeBytes { T(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: type)) }
     }
 }

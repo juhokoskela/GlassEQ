@@ -152,17 +152,24 @@ public enum EQProfileTextImporter {
         var linked = EQChannelSettings(preampDB: 0, filters: [])
         var left = EQChannelSettings(preampDB: 0, filters: [])
         var right = EQChannelSettings(preampDB: 0, filters: [])
+        private var channelMode: EQChannelMode?
 
         mutating func update(
             _ selection: ImportChannel,
             _ body: (inout EQChannelSettings, String) throws -> Void
         ) rethrows {
-            if selection == .linked { try body(&linked, "linked") }
+            if selection == .linked {
+                channelMode = channelMode ?? .linked
+                try body(&linked, "linked")
+            } else {
+                channelMode = .stereo
+            }
             if selection != .right { try body(&left, "left") }
             if selection != .left { try body(&right, "right") }
         }
 
         func profile(name: String) throws -> EQProfile {
+            guard let channelMode else { throw ProfileImportError.noSupportedFilters }
             var left = left
             var right = right
             let mode: EQMode
@@ -175,15 +182,10 @@ public enum EQProfileTextImporter {
                     right.convolution = right.convolution ?? identity
                 }
             } else {
-                guard !left.filters.isEmpty || !right.filters.isEmpty || left.preampDB != 0 || right.preampDB != 0
-                else {
-                    throw ProfileImportError.noSupportedFilters
-                }
                 let leftMode = inferredMode(filters: left.filters)
                 mode = leftMode == inferredMode(filters: right.filters) ? leftMode : .parametric
             }
-            var profile = EQProfile(name: name, mode: mode, filters: [])
-            profile.channelMode = linked == left && linked == right ? .linked : .stereo
+            var profile = EQProfile(name: name, mode: mode, channelMode: channelMode, filters: [])
             profile[channel: .linked] = linked
             profile[channel: .left] = left
             profile[channel: .right] = right
@@ -206,7 +208,7 @@ public enum EQProfileTextImporter {
             let lineNumber = index + 1
             let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty, !line.hasPrefix("#") else { continue }
-            let fields = tokens(in: line)
+            let fields = tokens(in: line, groupingEqualizerAPOFrequency: !isGraphic)
             let command = fields.first
             if command?.caseInsensitiveCompare("Channel") == .orderedSame {
                 selection = try ImportChannel(selectors: fields.dropFirst(), line: lineNumber)
@@ -324,8 +326,16 @@ public enum EQProfileTextImporter {
         case rew = "REW"
     }
 
-    private static func tokens(in line: String) -> [String] {
-        line.replacingOccurrences(of: ":", with: " ").split(whereSeparator: \.isWhitespace).map(String.init)
+    private static func tokens(in line: String, groupingEqualizerAPOFrequency: Bool = false) -> [String] {
+        var normalized = line.replacingOccurrences(of: ":", with: " ")
+        if groupingEqualizerAPOFrequency, normalized.contains("\u{00A0}"),
+            let match = normalized.firstMatch(of: /(?i)\bFc\s*+([-+0-9.,eE\u{00A0}]++)\s*+Hz\b/),
+            match.1.contains("\u{00A0}")
+        {
+            let frequency = match.1.filter { $0 != "\u{00A0}" }
+            normalized.replaceSubrange(match.range, with: "Fc \(frequency) Hz")
+        }
+        return normalized.split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
     private static func parseFilter(
@@ -352,7 +362,8 @@ public enum EQProfileTextImporter {
                 line: line, format: format.rawValue, parameters: parameters)
         }
         let fc =
-            try optionalValue(after: "Fc", in: tokens, field: "frequency", line: line)
+            try optionalValue(
+                after: "Fc", in: tokens, field: "frequency", line: line, equalizerAPOFrequency: format == .equalizerAPO)
             ?? optionalValue(after: "F", in: tokens, field: "frequency", line: line)
         guard
             let frequency = try fc
@@ -365,23 +376,49 @@ public enum EQProfileTextImporter {
         case .equalizerAPO: gain = try optionalValue(after: "Gain", in: tokens, field: "gain", line: line) ?? 0
         }
         try validate(gain, in: limits.gainRange, field: "gain", line: line)
-        let q = try optionalValue(after: "Q", in: tokens, field: "Q", line: line) ?? 0.707_106_781_18
-        try validate(q, in: limits.qRange, field: "Q", line: line)
-        return EQFilter(kind: kind, frequency: frequency, gainDB: gain, q: q)
+        let q = try optionalValue(after: "Q", in: tokens, field: "Q", line: line)
+        var filter = EQFilter(kind: kind, frequency: frequency, gainDB: gain)
+        if let q {
+            filter.q = q
+        } else if ["LSQ", "HSQ"].contains(kindToken.uppercased()) {
+            throw ProfileImportError.missingNumber(line: line, field: "Q")
+        }
+        if format == .equalizerAPO, kind == .lowShelf || kind == .highShelf {
+            normalizeEqualizerAPOShelf(&filter, token: kindToken, explicitQ: q)
+        }
+        try validate(filter.q, in: limits.qRange, field: "Q", line: line)
+        if filter.frequency != frequency {
+            try validate(filter.frequency, in: limits.frequencyRange, field: "frequency", line: line)
+        }
+        return filter
+    }
+
+    private static func normalizeEqualizerAPOShelf(_ filter: inout EQFilter, token: String, explicitQ: Double?) {
+        let amplitude = pow(10, filter.gainDB / 40)
+        let shelfTerm = amplitude + 1 / amplitude
+        if let q = explicitQ {
+            // LS and HS with Q specify a corner. LSC and HSC already specify the center.
+            guard !token.uppercased().hasSuffix("C") else { return }
+            let inverseSlope = 1 + (1 / (q * q) - 2) / shelfTerm
+            let factor = pow(10, abs(filter.gainDB) / 80 * inverseSlope)
+            filter.frequency = filter.kind == .lowShelf ? filter.frequency * factor : filter.frequency / factor
+        } else {
+            // Without Q, all four spellings use the supplied center and RBJ shelf slope 0.9.
+            filter.q = 1 / sqrt(2 + shelfTerm * (1 / 0.9 - 1))
+        }
     }
 
     private static func filterKind(_ token: String, format: FilterFormat) -> FilterKind? {
-        if format == .rew, token.caseInsensitiveCompare("Modal") == .orderedSame { return .peak }
-        switch token.uppercased() {
-        case "PK", "PEQ":
+        switch (token.uppercased(), format) {
+        case ("PK", _), ("PEQ", _), ("MODAL", .rew):
             return .peak
-        case "LS", "LSC":
+        case ("LS", _), ("LSC", _), ("LSQ", .rew):
             return .lowShelf
-        case "HS", "HSC":
+        case ("HS", _), ("HSC", _), ("HSQ", .rew):
             return .highShelf
-        case "HP", "HPQ":
+        case ("HP", _), ("HPQ", _):
             return .highPass
-        case "LP", "LPQ":
+        case ("LP", _), ("LPQ", _):
             return .lowPass
         default:
             return nil
@@ -414,9 +451,9 @@ public enum EQProfileTextImporter {
         return tokens[(kindIndex + 1)..<frequencyIndex].joined(separator: " ")
     }
 
-    private static func optionalValue(after label: String, in tokens: [String], field: String, line: Int) throws
-        -> Double?
-    {
+    private static func optionalValue(
+        after label: String, in tokens: [String], field: String, line: Int, equalizerAPOFrequency: Bool = false
+    ) throws -> Double? {
         guard let index = tokens.firstIndex(where: { $0.caseInsensitiveCompare(label) == .orderedSame }) else {
             return nil
         }
@@ -424,7 +461,9 @@ public enum EQProfileTextImporter {
             throw ProfileImportError.missingNumber(line: line, field: field)
         }
 
-        return try parseNumber(tokens[index + 1], field: field, line: line)
+        let token = tokens[index + 1]
+        let value = try parseNumber(token, field: field, line: line)
+        return equalizerAPOFrequency && isGroupedEqualizerAPOFrequency(token) ? (value * 1_000).rounded() : value
     }
 
     private static func preamp(in tokens: [String], line: Int) throws -> Double {
@@ -556,7 +595,7 @@ public enum EQProfileTextExporter {
             case .left: lines.append("Channel: L")
             case .right: lines.append("Channel: R")
             }
-            lines.append(String(format: "Preamp: %.2f dB", settings.preampDB))
+            lines.append("Preamp: \(settings.preampDB) dB")
             if profile.mode == .convolution {
                 if let line = try graphicEQLine(settings.convolution) { lines.append(line) }
             } else {
@@ -576,39 +615,43 @@ public enum EQProfileTextExporter {
         }
         let declarations = curve.points
             .sorted { $0.frequency < $1.frequency }
-            .map {
-                String(
-                    format: "%.8g %.8g",
-                    locale: Locale(identifier: "en_US_POSIX"),
-                    $0.frequency,
-                    $0.gainDB
-                )
-            }
+            .map { "\($0.frequency) \($0.gainDB)" }
             .joined(separator: "; ")
         return "GraphicEQ: \(declarations)"
     }
 
     private static func filterLines(_ filters: [EQFilter]) -> [String] {
         filters.enumerated().map { index, filter in
-            String(
-                format: "Filter %d: %@ %@ Fc %.1f Hz Gain %.2f dB Q %.2f",
-                index + 1,
-                filter.isEnabled ? "ON" : "OFF",
-                equalizerAPOKind(filter.kind),
-                filter.frequency,
-                filter.gainDB,
-                filter.q
-            )
+            let state = filter.isEnabled ? "ON" : "OFF"
+            let kind = equalizerAPOKind(filter.kind)
+            return "Filter \(index + 1): \(state) \(kind) Fc \(filterFrequency(filter.frequency)) Hz"
+                + " Gain \(filter.gainDB) dB Q \(filter.q)"
         }
+    }
+
+    private static func filterFrequency(_ frequency: Double) -> String {
+        let text = String(frequency)
+        if isGroupedEqualizerAPOFrequency(text) {
+            return text + "0"
+        }
+        return text
     }
 
     private static func equalizerAPOKind(_ kind: FilterKind) -> String {
         switch kind {
         case .peak: "PK"
-        case .lowShelf: "LS"
-        case .highShelf: "HS"
+        case .lowShelf: "LSC"
+        case .highShelf: "HSC"
         case .highPass: "HP"
         case .lowPass: "LP"
         }
     }
+}
+
+// Equalizer APO treats a separator three digits from the end of Fc as a thousands separator.
+private func isGroupedEqualizerAPOFrequency(_ token: String) -> Bool {
+    guard let separator = token.suffix(4).first, separator == "." || separator == ",", token.count >= 5 else {
+        return false
+    }
+    return !token.contains("e") && !token.contains("E")
 }
