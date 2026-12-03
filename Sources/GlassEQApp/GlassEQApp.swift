@@ -2264,7 +2264,7 @@ final class GlassEQAppModel {
     }
 
     private func followDefaultOutput(_ output: AudioOutputDevice) {
-        if !processingIntent.awaitsRetry || lastHandledDefaultOutput?.matchesRenderRoute(output) != true {
+        if !processingIntent.awaitsRetry || output.uid != currentOutputUID {
             activeProfile = profileStore.profile(forOutputUID: output.uid)
             selectedProfileID = activeProfile.id
             draftProfile = activeProfile

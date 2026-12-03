@@ -870,6 +870,40 @@ struct GlassEQAppModelLifecycleTests {
     }
 
     @Test
+    func aFormatChangeWhileAwaitingRetryKeepsTheAppliedProfileAndDraft() async throws {
+        let output = makeOutput(uid: "held-studio", name: "Studio")
+        let other = makeProfile(name: "Other")
+        let applied = makeProfile(name: "Room")
+        let store = ProfileStore(profiles: [other, applied], fallbackProfileID: other.id)
+        let engine = FakeAudioEngine()
+        let lookup = FakeDefaultOutputLookup(.success(output))
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(
+            store: store, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero,
+            renderWatchdogStallThreshold: .milliseconds(50), renderWatchdogPollInterval: .milliseconds(5))
+        defer { model.stop() }
+        let observer = await startOnOutput(output, model: model, engine: engine, observers: observers)
+        _ = try await model.performSettingsCommand(.applyProfile(applied))
+        try #require(await waitUntil { model.retryPlayback == .muted && engine.state == .stopped })
+        model.selectProfile(other.id)
+        var draft = other
+        draft.preampDB = -7.5
+        model.draftProfile = draft
+
+        var changed = output
+        changed.nominalSampleRate = 96_000
+        lookup.result = .success(changed)
+        let attempts = engine.startCalls.count
+        observer.emit(.success(changed), reason: .nominalSampleRate)
+        try #require(await waitUntil { model.currentOutputSampleRate == 96_000 })
+        #expect(model.activeProfile == applied)
+        #expect(model.selectedProfileID == other.id)
+        #expect(model.draftProfile == draft)
+        #expect(model.retryPlayback == .muted)
+        #expect(engine.startCalls.count == attempts)
+    }
+
+    @Test
     func repeatedRenderStallKeepsOutputMutedAndRetryAvailable() async throws {
         let output = makeOutput(uid: "watchdog-stop", name: "Watchdog Stop")
         let destination = makeOutput(uid: "after-stall", name: "Changed output")
