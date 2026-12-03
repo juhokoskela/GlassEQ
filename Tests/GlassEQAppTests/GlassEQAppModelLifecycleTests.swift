@@ -3954,6 +3954,28 @@ struct GlassEQAppModelLifecycleTests {
     }
 
     @Test
+    func playingWithoutEQRestoresObservationAfterRegistrationFailed() async throws {
+        let output = makeOutput()
+        let engine = FakeAudioEngine()
+        let lookup = FakeDefaultOutputLookup(.success(output))
+        let observers = FakeDefaultOutputObserverFactory(startError: TestAudioError.startFailed)
+        let model = makeModel(engine: engine, lookup: lookup, observers: observers, outputDelay: .zero)
+        defer { model.stop() }
+        model.start()
+        try #require(await waitUntil { model.needsMenuRecovery })
+        let observer = try #require(observers.observers.first)
+        observer.clearStartError()
+
+        _ = try await model.performSettingsCommand(.playWithoutEQ)
+        try #require(await waitUntil { model.defaultOutputListenerIsRegistered })
+        #expect(observer.startCalls == [true, true])
+        observer.emit(.success(output), reason: .initial)
+        try #require(await waitUntil { model.settingsSnapshot().currentOutputUID == output.uid })
+        #expect(model.settingsSnapshot().equalizer == .off)
+        #expect(engine.startCalls.isEmpty)
+    }
+
+    @Test
     func onboardingAudioStateReportsDefaultOutputFailure() async {
         let observers = FakeDefaultOutputObserverFactory()
         let model = makeModel(
@@ -3979,6 +4001,42 @@ struct GlassEQAppModelLifecycleTests {
         #expect(message.contains("Default output unavailable"))
         #expect(model.onboardingCompletionMessage == message)
         #expect(model.needsMenuRecovery)
+    }
+
+    @Test(arguments: [false, true])
+    func permissionRetryKeepsTheAppliedProfileOnlyOnTheSameOutput(switchOutput: Bool) async throws {
+        let speakers = makeOutput(uid: "speakers", name: "Speakers")
+        let headset = makeOutput(uid: "headset", name: "Headphones", id: 401)
+        let fallback = makeProfile(name: "Fallback")
+        let headsetProfile = makeProfile(name: "Headphones")
+        var store = makeMappedStore(fallback: fallback, assigning: headsetProfile, to: headset)
+        var requested = makeProfile(name: "Room")
+        store.profiles.append(requested)
+        let (model, engine, lookup, observers) = makeRouteModel(output: speakers, store: store)
+        defer { model.stop() }
+        engine.startAcquiresMute = false
+        engine.startError = CoreAudioError(
+            operation: "AudioHardwareCreateProcessTap(processing mute)", status: kAudioDevicePermissionsError)
+        model.start()
+        let observer = try #require(observers.observers.first)
+        observer.emit(.success(speakers))
+        try #require(
+            await waitUntil { model.onboardingAudioCaptureState.isFailure && model.defaultOutputListenerIsRegistered })
+        requested.preampDB = -7.5
+        _ = try await model.performSettingsCommand(.applyProfile(requested))
+        try #require(await waitUntil { engine.startCalls.count == 2 && model.onboardingAudioCaptureState.isFailure })
+        try #require(!engine.holdsProcessingMute && model.activeProfile == requested)
+
+        engine.startError = nil
+        engine.startAcquiresMute = true
+        let destination = switchOutput ? headset : speakers
+        lookup.result = .success(destination)
+        _ = try await model.performSettingsCommand(.retryAudioEngine)
+        try #require(await waitUntil { model.isRunning })
+        #expect(observer.startCalls.count(where: { $0 }) == 1)
+        #expect(engine.startCalls.last?.output == destination)
+        #expect(engine.startCalls.last?.profile == (switchOutput ? headsetProfile : requested))
+        #expect(model.activeProfile == (switchOutput ? headsetProfile : requested))
     }
 
     @Test(arguments: [false, true])
@@ -5715,6 +5773,7 @@ private final class FakeAudioEngine: AudioEngineControlling {
     struct Storage {
         var state: AudioEngineState = .stopped
         var startError: Error?
+        var startAcquiresMute = true
         var startErrorProfileID: UUID?
         var startErrorPreservesRunningState = false
         var updateError: Error?
@@ -5805,7 +5864,7 @@ private final class FakeAudioEngine: AudioEngineControlling {
 
     func start(output: AudioOutputDevice, profile: EQProfile) throws {
         let startControl = storage.withLock { stored in
-            stored.holdsProcessingMute = true
+            if stored.startAcquiresMute { stored.holdsProcessingMute = true }
             stored.events.append("start:\(output.uid)")
             stored.startCalls.append(
                 StartCall(

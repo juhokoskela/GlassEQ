@@ -1714,7 +1714,7 @@ final class GlassEQAppModel {
             } else {
                 disableActiveProfileProcessing(updateMetrics: true, onboardingState: .bypassed)
             }
-            if wasWaking || observer == nil { startObserver(sendInitialValue: true) }
+            if wasWaking || !defaultOutputListenerIsRegistered { startObserver(sendInitialValue: true) }
         } else if needsInitialOutput || waitingForOutput {
             onboardingAudioCaptureState = .pending
             statusMessage = localized("Reconnecting audio output...")
@@ -3377,7 +3377,9 @@ final class GlassEQAppModel {
             blockProcessingForLicense()
             return
         }
-        if processingIntent.awaitsRetry || needsMenuRecovery {
+        let needsOutputObservation =
+            needsMenuRecovery && (!defaultOutputListenerIsRegistered || confirmedDefaultOutput == nil)
+        if processingIntent.awaitsRetry || retryPlayback != nil || needsOutputObservation {
             renderWatchdog.reset()
             start()
             return
