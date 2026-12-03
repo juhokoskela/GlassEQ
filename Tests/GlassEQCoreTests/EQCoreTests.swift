@@ -1433,7 +1433,7 @@ struct EQCoreTests {
 
         for _ in 0..<40 { _ = observe(quiet) }
         #expect(matcher.isReady)
-        let readiness = [observe(spike)] + (0..<8).map { _ in observe(quiet) }
+        let readiness = [observe(spike)] + (0..<35).map { _ in observe(quiet) }
         #expect(readiness.allSatisfy { $0 })
         #expect(matcher.gains == ProgrammeLoudnessGains())
     }
