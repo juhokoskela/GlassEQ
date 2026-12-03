@@ -36,6 +36,7 @@ final class SettingsController {
     let model: GlassEQSettingsViewModel
     var draftProfile: EQProfile {
         didSet {
+            if let submitted = pendingDraftSaves[editorRevision], draftProfile == submitted { return }
             editorRevision &+= 1
             lastLocalEdit = editorRevision
             updateDirtyState()
@@ -56,7 +57,12 @@ final class SettingsController {
     // The stored copy of the selected profile as of the last reconciled snapshot. Comparing the
     // draft against it separates local edits from stored changes that arrived from the app.
     private var storedProfile: EQProfile { didSet { updateDirtyState() } }
-    private(set) var hasUnsavedDraft = false
+    private var draftDiffersFromStore = false
+    var hasUnsavedDraft: Bool {
+        if draftDiffersFromStore { return true }
+        guard let unconfirmed = model.unconfirmedDraft else { return false }
+        return draftProfile == unconfirmed
+    }
     @ObservationIgnored private var editorRevision = 0
     @ObservationIgnored private var lastLocalEdit: Int?
     @ObservationIgnored private var latestDraftSaveRevision = 0
@@ -92,7 +98,7 @@ final class SettingsController {
         } else {
             dirty = draftProfile != storedProfile
         }
-        if hasUnsavedDraft != dirty { hasUnsavedDraft = dirty }
+        if draftDiffersFromStore != dirty { draftDiffersFromStore = dirty }
     }
 
     var canAssignDraftToOutput: Bool {
@@ -235,7 +241,7 @@ final class SettingsController {
 
     func revertDraft() {
         guard !isComparisonInProgress else { return }
-        model.retainUnconfirmedDraft(nil)
+        model.trackDraftSave(nil)
         draftProfile = storedProfile
         draftEditGeneration &+= 1
     }
@@ -393,14 +399,14 @@ final class SettingsController {
             adoptSnapshotSelection()
             return
         }
-        // A successful activation clears legacy per-profile bypass. Only that saved version can acknowledge a draft.
-        var savedSubmission = submitted
-        savedSubmission?.isBypassed = false
+        let confirmed = model.takeConfirmedDraft()
+        let draftWasSaved =
+            draftProfile == confirmed || (draftProfile == submitted && latestStored == submitted?.afterActivation)
+        if draftWasSaved { lastLocalEdit = nil }
         // The app may publish a library edit and then roll it back before the renderer replies.
         // Keep the submitted draft and any newer edit until the save finishes.
         if draftProfile != latestStored,
-            (draftProfile == submitted && latestStored == savedSubmission)
-                || (!hasUnsavedDraft && !shouldPreserveDraftDuringSave)
+            draftWasSaved || (!draftDiffersFromStore && !shouldPreserveDraftDuringSave)
         {
             loadDraft(latestStored)
         } else {
@@ -418,7 +424,7 @@ final class SettingsController {
     }
 
     private func loadDraft(_ profile: EQProfile) {
-        model.retainUnconfirmedDraft(nil)
+        model.trackDraftSave(nil)
         draftProfile = profile
         lastLocalEdit = nil
     }
@@ -450,6 +456,7 @@ final class SettingsController {
             editorRevision &+= 1
             latestDraftSaveRevision = editorRevision
             pendingDraftSaves[editorRevision] = profile
+            if profile.id == selectedProfileID { model.trackDraftSave(hasUnsavedDraft ? profile : nil) }
             return editorRevision
         default:
             return nil
@@ -463,8 +470,8 @@ final class SettingsController {
         if let saveRevision {
             let pending = pendingDraftSaves[saveRevision]
             let submitted = response != nil && saveRevision == editorRevision ? pending : nil
-            if saveRevision == latestDraftSaveRevision, lastLocalEdit != nil, let pending, draftProfile == pending {
-                model.retainUnconfirmedDraft(response == nil ? pending : nil)
+            if response != nil, saveRevision == latestDraftSaveRevision, model.unconfirmedDraft != nil {
+                model.trackDraftSave(nil)
             }
             reconcileWithSnapshot(accepting: submitted)
             pendingDraftSaves[saveRevision] = nil

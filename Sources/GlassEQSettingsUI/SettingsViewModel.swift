@@ -8,6 +8,15 @@ public protocol SettingsCommanding: AnyObject {
     func perform(_ command: SettingsCommand) async throws -> SettingsCommandResponse
 }
 
+extension EQProfile {
+    // Applying a profile clears its legacy per-profile bypass in the host.
+    var afterActivation: Self {
+        var activated = self
+        activated.isBypassed = false
+        return activated
+    }
+}
+
 @MainActor
 @Observable
 public final class GlassEQSettingsViewModel {
@@ -17,8 +26,16 @@ public final class GlassEQSettingsViewModel {
     public var commandErrorMessage: String?
 
     private var client: (any SettingsCommanding)?
-    // A reply can time out before the renderer commits or rolls back its optimistic library edit.
-    @ObservationIgnored private(set) var unconfirmedDraft: EQProfile?
+    private enum DraftSave {
+        case pending(EQProfile)
+        case confirmed(EQProfile)
+    }
+
+    private var draftSave: DraftSave?
+    var unconfirmedDraft: EQProfile? {
+        guard case .pending(let draft) = draftSave else { return nil }
+        return draft
+    }
     private var fileImportTask: Task<SettingsCommandResponse, Error>?
 
     public init(snapshot: SettingsSnapshotDTO = .disconnected, client: (any SettingsCommanding)? = nil) {
@@ -28,7 +45,7 @@ public final class GlassEQSettingsViewModel {
 
     public func attach(client: any SettingsCommanding, snapshot: SettingsSnapshotDTO) {
         self.client = client
-        unconfirmedDraft = nil
+        draftSave = nil
         isConnected = true
         accept(snapshot: snapshot)
         commandErrorMessage = nil
@@ -36,35 +53,44 @@ public final class GlassEQSettingsViewModel {
 
     public func disconnect() {
         client = nil
-        unconfirmedDraft = nil
+        draftSave = nil
         isConnected = false
         fileImportTask?.cancel()
     }
 
     public func accept(snapshot: SettingsSnapshotDTO) {
         self.snapshot = snapshot
-        clearConfirmedDraft()
+        confirmDraftIfApplied()
         profileSnapshotRevision += 1
     }
 
     public func accept(runtimeState: SettingsRuntimeStateDTO, draftProfile: EQProfile? = nil) {
         snapshot.runtime = runtimeState
-        clearConfirmedDraft()
+        if confirmDraftIfApplied() { profileSnapshotRevision += 1 }
         if let draftProfile {
             snapshot.draftProfile = draftProfile
         }
     }
 
-    func retainUnconfirmedDraft(_ draft: EQProfile?) {
-        unconfirmedDraft = draft
-        clearConfirmedDraft()
+    func trackDraftSave(_ draft: EQProfile?) {
+        draftSave = draft.map(DraftSave.pending)
+        confirmDraftIfApplied()
     }
 
-    private func clearConfirmedDraft() {
-        guard let unconfirmedDraft, snapshot.activeProfileMatchesLibrary,
-            snapshot.activeProfileID == unconfirmedDraft.id, snapshot.profiles.contains(unconfirmedDraft)
-        else { return }
-        self.unconfirmedDraft = nil
+    func takeConfirmedDraft() -> EQProfile? {
+        guard case .confirmed(let draft) = draftSave else { return nil }
+        draftSave = nil
+        return draft
+    }
+
+    @discardableResult
+    private func confirmDraftIfApplied() -> Bool {
+        guard let draft = unconfirmedDraft, snapshot.activeProfileMatchesLibrary,
+            snapshot.activeProfileID == draft.id, snapshot.profiles.contains(draft.afterActivation)
+        else { return false }
+        // The helper may receive another library change before the view handles this confirmation.
+        draftSave = .confirmed(draft)
+        return true
     }
 
     public func accept(metrics: SettingsAudioMetricsDTO) {

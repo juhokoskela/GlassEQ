@@ -853,7 +853,98 @@ struct SettingsIPCTests {
 
     @Test(arguments: [false, true])
     @MainActor
-    func timedOutSaveFollowsTheRendererOutcome(applied: Bool) async {
+    func timedOutLegacySaveAdoptsTheActivatedProfileUnlessEdited(editAgain: Bool) async {
+        var original = EQProfile.flatParametric
+        original.isBypassed = true
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: profileSnapshot([original], selected: original))
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        var saved = submitted
+        saved.isBypassed = false
+        client.onPerform = {
+            model.accept(snapshot: profileSnapshot([saved], selected: saved))
+            controller.reconcileWithSnapshot()
+            throw SettingsCommandFailure(message: "Settings IPC request timed out.")
+        }
+        #expect(await controller.dispatch(.applyProfile(submitted)) == nil)
+        if editAgain { controller.draftProfile.preampDB = -10 }
+        var runtime = model.snapshot.runtime
+        runtime.activeProfileID = saved.id
+        runtime.activeProfileMatchesLibrary = true
+        let revision = model.profileSnapshotRevision
+        model.accept(runtimeState: runtime)
+        #expect(model.profileSnapshotRevision > revision)
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile.preampDB == (editAgain ? -10 : saved.preampDB))
+        #expect(controller.hasUnsavedDraft == editAgain)
+        if !editAgain { #expect(controller.draftProfile == saved) }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func optimisticSaveKeepsTheDiscardPromptUntilConfirmation(discard: Bool) async {
+        let original = EQProfile.flatParametric
+        let other = EQProfile.flatGraphic31
+        let initial = profileSnapshot([original, other], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let edited = controller.draftProfile
+        let save = Task { await controller.dispatch(.applyProfile(edited)) }
+        let reply = await client.waitForNextCommand()
+        model.accept(snapshot: profileSnapshot([edited, other], selected: edited))
+        controller.reconcileWithSnapshot()
+        #expect(controller.hasUnsavedDraft)
+        #expect(!controller.canApplyDraft)
+        controller.requestSelection(other.id)
+        #expect(controller.isDiscardSelectionPresented)
+        #expect(controller.selectedProfileID == original.id)
+        if discard { controller.selectProfile(other.id) }
+        controller.isDiscardSelectionPresented = false
+        reply.resume(throwing: SettingsCommandFailure(message: "Settings IPC request timed out."))
+        #expect(await save.value == nil)
+        #expect(controller.hasUnsavedDraft == !discard)
+        model.accept(snapshot: initial)
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile == (discard ? other : edited))
+        #expect(controller.hasUnsavedDraft == !discard)
+    }
+
+    @Test
+    @MainActor
+    func unchangedEditorWritesDuringApplyKeepTheOriginalRequest() async {
+        var original = EQProfile.flatParametric
+        original.isBypassed = true
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: profileSnapshot([original], selected: original))
+        let controller = SettingsController(model: model)
+        controller.draftName = "Studio"
+        let submission = controller.draftProfile
+        let save = Task { await controller.dispatch(.applyProfile(submission)) }
+        let reply = await client.waitForNextCommand()
+        let bindings = Bindable(controller)
+        bindings.draftName.wrappedValue = bindings.draftName.wrappedValue
+        #expect(!controller.canApplyDraft)
+        let channel = bindings.draftProfile[channel: .linked]
+        channel.wrappedValue = channel.wrappedValue
+        #expect(!controller.canApplyDraft)
+        controller.draftProfile = submission
+        #expect(!controller.canApplyDraft)
+        var saved = submission
+        saved.isBypassed = false
+        model.accept(snapshot: profileSnapshot([saved], selected: saved))
+        reply.resume()
+        #expect(await save.value != nil)
+        #expect(controller.draftProfile == saved)
+        #expect(!controller.hasUnsavedDraft)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor
+    func timedOutSaveFollowsTheRendererOutcome(applied: Bool, editAfterTimeout: Bool) async {
         let original = EQProfile.flatParametric
         let initial = profileSnapshot([original, .flatGraphic31], selected: original)
         let client = ScriptedSettingsCommandClient()
@@ -865,10 +956,11 @@ struct SettingsIPCTests {
             model.accept(snapshot: profileSnapshot([submitted, .flatGraphic31], selected: submitted))
             controller.reconcileWithSnapshot()
             controller.draftProfile.preampDB = -10
-            controller.draftProfile.preampDB = submitted.preampDB
+            if !editAfterTimeout { controller.draftProfile.preampDB = submitted.preampDB }
             throw SettingsCommandFailure(message: "Settings IPC request timed out.")
         }
         #expect(await controller.dispatch(.applyProfile(submitted)) == nil)
+        if editAfterTimeout { controller.draftProfile.preampDB = submitted.preampDB }
 
         if applied {
             var runtime = model.snapshot.runtime
@@ -889,6 +981,66 @@ struct SettingsIPCTests {
             controller.revertDraft()
             #expect(controller.draftProfile == original)
         }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func discardingAnEditDoesNotReclaimAnEarlierTimedOutSave(reselect: Bool) async {
+        let original = EQProfile.flatParametric
+        let other = EQProfile.flatGraphic31
+        let initial = profileSnapshot([original, other], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        client.onPerform = {
+            model.accept(snapshot: profileSnapshot([submitted, other], selected: submitted))
+            controller.reconcileWithSnapshot()
+            controller.draftProfile.preampDB = -10
+            if reselect {
+                controller.selectProfile(other.id)
+                controller.selectProfile(original.id)
+            } else {
+                controller.revertDraft()
+            }
+            throw SettingsCommandFailure(message: "Settings IPC request timed out.")
+        }
+        #expect(await controller.dispatch(.applyProfile(submitted)) == nil)
+        model.accept(snapshot: initial)
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile == original)
+        #expect(!controller.hasUnsavedDraft)
+    }
+
+    @Test
+    @MainActor
+    func timingOutACleanReactivationDoesNotReclaimAnEarlierEdit() async {
+        let original = EQProfile.flatParametric
+        let other = EQProfile.flatGraphic31
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: profileSnapshot([original, other], selected: original))
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        client.onPerform = {
+            model.accept(snapshot: profileSnapshot([submitted, other], selected: submitted))
+            controller.reconcileWithSnapshot()
+        }
+        #expect(await controller.dispatch(.applyProfile(submitted)) != nil)
+
+        var runtime = model.snapshot.runtime
+        runtime.activeProfileID = other.id
+        model.accept(runtimeState: runtime)
+        client.onPerform = { throw SettingsCommandFailure(message: "Settings IPC request timed out.") }
+        #expect(await controller.dispatch(.applyProfile(submitted)) == nil)
+        #expect(!controller.hasUnsavedDraft)
+        var renamed = submitted
+        renamed.name = "Renamed in the library"
+        model.accept(snapshot: profileSnapshot([renamed, other], selected: other))
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile == renamed)
+        #expect(!controller.hasUnsavedDraft)
     }
 
     @Test
