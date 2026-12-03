@@ -161,9 +161,10 @@ struct SettingsIPCTests {
 
     @Test
     func editableValueCancellationRestoresTheValueFromTheStartOfEditing() {
+        let context = EditableValueContext()
         var session = EditableValueEditSession()
-        session.begin(value: -3)
-        session.recordTextDrivenValue(-6)
+        session.begin(value: -3, context: context)
+        #expect(session.update(text: "-6", in: ProfilePersistence.gainRange, context: context) == -6)
 
         let textChangeWasExternal = session.valueChanged(-6)
         let restoredValue = session.cancel()
@@ -173,27 +174,25 @@ struct SettingsIPCTests {
     }
 
     @Test
-    func editableValueInvalidCommitRestoresTheValueFromTheStartOfEditing() {
+    func editableValuePublishesTheCurrentTextForApplyBeforeTheFieldLosesFocus() {
+        let context = EditableValueContext()
         var session = EditableValueEditSession()
-        session.begin(value: 10)
-        session.recordTextDrivenValue(2)
-        _ = session.valueChanged(2)
+        session.begin(value: 1_000, context: context)
 
-        let finalValue: Double?
-        if let parsed = clampedEditableNumber("", range: 0...20) {
-            finalValue = parsed
-        } else {
-            finalValue = session.cancel()
+        for (text, expected) in [("4410", 4_410.0), ("44100", 24_000), ("44100x", 1_000), ("20", 20)] {
+            #expect(session.update(text: text, in: ProfilePersistence.frequencyRange, context: context) == expected)
+            let externalChange = session.valueChanged(expected)
+            #expect(!externalChange)
         }
-
-        #expect(finalValue == 10)
+        #expect(session.isEditing)
     }
 
     @Test
     func editableValueExternalChangesResetTheActiveSession() {
+        let context = EditableValueContext()
         var session = EditableValueEditSession()
-        session.begin(value: -3)
-        session.recordTextDrivenValue(-6)
+        session.begin(value: -3, context: context)
+        #expect(session.update(text: "-6", in: ProfilePersistence.preampRange, context: context) == -6)
 
         let textChangeWasExternal = session.valueChanged(-6)
         let headroomChangeWasExternal = session.valueChanged(-12)
@@ -223,6 +222,7 @@ struct SettingsIPCTests {
             EditableValueContext(editor: editor, valueID: UUID()),
         ] {
             #expect(!session.isActive(in: changed))
+            #expect(session.update(text: "6", in: ProfilePersistence.gainRange, context: changed) == nil)
         }
         session.finish()
         #expect(!session.isActive(in: original))
@@ -649,9 +649,9 @@ struct SettingsIPCTests {
         #expect(!controller.hasUnsavedDraft)
     }
 
-    @Test
+    @Test(arguments: [false, true])
     @MainActor
-    func commandSnapshotPreservesEditsMadeWhileCommandWasPending() async {
+    func applyingPreservesSelectionChangedAfterTheClick(beforeDispatch: Bool) async {
         let first = EQProfile(name: "First", mode: .parametric, filters: [])
         let second = EQProfile(name: "Second", mode: .parametric, filters: [])
         let dispatched = profileSnapshot([first, second], selected: first)
@@ -660,8 +660,10 @@ struct SettingsIPCTests {
         let client = ScriptedSettingsCommandClient(publishing: latest)
         let model = client.makeModel(snapshot: dispatched)
         let controller = SettingsController(model: model)
-        client.onPerform = {
+        if beforeDispatch {
             controller.selectProfile(second.id)
+        } else {
+            client.onPerform = { controller.selectProfile(second.id) }
         }
 
         await controller.dispatch(.applyProfile(first))
@@ -669,6 +671,190 @@ struct SettingsIPCTests {
         #expect(controller.selectedProfileID == second.id)
         #expect(controller.draftProfile == second)
         #expect(controller.snapshot.statusMessage == "Command completed")
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor
+    func revertingWhileSavingPreservesTheNewerDraft(assignToOutput: Bool, reconcileBeforeReply: Bool) async {
+        let original = EQProfile.flatParametric
+        let initial = profileSnapshot([original], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -4
+        let submitted = controller.draftProfile
+        let committed = profileSnapshot([submitted], selected: submitted)
+        client.onPerform = {
+            controller.revertDraft()
+            model.accept(snapshot: committed)
+            if reconcileBeforeReply { controller.reconcileWithSnapshot() }
+        }
+
+        await controller.dispatch(
+            assignToOutput ? .useProfileForCurrentOutput(submitted, outputUID: "speakers") : .applyProfile(submitted))
+        controller.reconcileWithSnapshot()
+
+        #expect(controller.draftProfile == original)
+        #expect(controller.hasUnsavedDraft)
+        controller.revertDraft()
+        #expect(controller.draftProfile == submitted)
+        #expect(!controller.hasUnsavedDraft)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor
+    func reselectingAPendingSaveFollowsTheLibraryUntilEdited(editAfterReselect: Bool, reconcileBeforeReply: Bool) async
+    {
+        let original = EQProfile.flatParametric
+        let other = EQProfile.flatGraphic10
+        let initial = profileSnapshot([original, other], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -4
+        let submitted = controller.draftProfile
+        client.onPerform = {
+            controller.requestSelection(other.id)
+            #expect(controller.pendingSelection == other.id)
+            controller.selectProfile(other.id)
+            controller.isDiscardSelectionPresented = false
+            controller.requestSelection(original.id)
+            if editAfterReselect {
+                controller.draftProfile.preampDB = -7
+                controller.draftProfile.preampDB = original.preampDB
+            }
+            model.accept(snapshot: profileSnapshot([original, other, .flatGraphic31], selected: original))
+            controller.reconcileWithSnapshot()
+            var renamed = original
+            renamed.name = "Renamed in the library"
+            model.accept(snapshot: profileSnapshot([renamed, other, .flatGraphic31], selected: renamed))
+            controller.reconcileWithSnapshot()
+            model.accept(snapshot: profileSnapshot([submitted, other, .flatGraphic31], selected: submitted))
+            if reconcileBeforeReply { controller.reconcileWithSnapshot() }
+        }
+
+        await controller.dispatch(.applyProfile(submitted))
+        controller.reconcileWithSnapshot()
+
+        #expect(controller.draftProfile == (editAfterReselect ? original : submitted))
+        #expect(controller.hasUnsavedDraft == editAfterReselect)
+    }
+
+    @Test
+    @MainActor
+    func supersededAssignmentLeavesAnIdenticalPendingSaveTracked() async {
+        let original = EQProfile.flatParametric
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: profileSnapshot([original], selected: original))
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -4
+        let submitted = controller.draftProfile
+        let command = SettingsCommand.useProfileForCurrentOutput(submitted, outputUID: "speakers")
+        let first = Task { await controller.dispatch(command) }
+        let firstReply = await client.waitForNextCommand()
+        let second = Task { await controller.dispatch(command) }
+        let secondReply = await client.waitForNextCommand()
+
+        controller.revertDraft()
+        firstReply.resume(throwing: SettingsCommandFailure(message: "Superseded"))
+        #expect(await first.value == nil)
+        #expect(!controller.hasUnsavedDraft)
+        model.accept(snapshot: profileSnapshot([submitted], selected: submitted))
+        controller.reconcileWithSnapshot()
+        secondReply.resume()
+        #expect(await second.value != nil)
+
+        #expect(controller.draftProfile == original)
+        #expect(controller.hasUnsavedDraft)
+    }
+
+    enum OverlappingAssignmentEdit: CaseIterable { case same, keepNewer, returnToFirst }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true], OverlappingAssignmentEdit.allCases)
+    @MainActor
+    func aRejectedAssignmentDoesNotHideTheOutcomeOfASupersededApply(
+        succeeds: Bool, edit: OverlappingAssignmentEdit
+    ) async throws {
+        let original = EQProfile.flatParametric
+        let newer = EQProfile.flatGraphic31
+        let initial = profileSnapshot([original, newer], selected: original)
+        let harness = try await PipeClientHarness(label: "com.glasseq.tests.rejected-assignment")
+        defer { harness.tearDown() }
+        let model = harness.model
+        model.attach(client: harness.client, snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        let apply = Task { await controller.dispatch(.applyProfile(submitted)) }
+        guard case let .request(token, applyID, .command, _) = try await harness.nextMessage() else {
+            Issue.record("Expected Apply")
+            return
+        }
+        var provisional = profileSnapshot([submitted, newer], selected: submitted)
+        provisional.activatingProfileID = submitted.id
+        model.accept(snapshot: provisional)
+        controller.reconcileWithSnapshot()
+
+        if edit != .same { controller.draftProfile.preampDB = -10 }
+        let proposed = controller.draftProfile
+        let assignment = Task { await controller.dispatch(.useProfileForCurrentOutput(proposed, outputUID: "old")) }
+        guard case let .request(_, assignID, .command, _) = try await harness.nextMessage() else {
+            Issue.record("Expected Save and Assign")
+            return
+        }
+        harness.client.handlePipeMessages([
+            .response(
+                sessionToken: token, id: assignID, response: nil,
+                error: "The output changed.")
+        ])
+        #expect(await assignment.value == nil)
+        if edit == .returnToFirst { controller.draftProfile.preampDB = submitted.preampDB }
+        harness.client.handlePipeMessages([
+            .response(
+                sessionToken: token, id: applyID,
+                response: .init(profileActivation: .superseded), error: nil)
+        ])
+        #expect(await apply.value?.profileActivation == .superseded)
+        #expect(controller.hasUnsavedDraft)
+
+        var settled = succeeds ? provisional : initial
+        settled.activatingProfileID = nil
+        settled.activeProfileID = newer.id
+        model.accept(snapshot: settled)
+        #expect(controller.hasUnsavedDraft == (!succeeds || edit == .keepNewer))
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile == (edit == .keepNewer ? proposed : submitted))
+        #expect(controller.hasUnsavedDraft == (!succeeds || edit == .keepNewer))
+    }
+
+    @Test
+    @MainActor
+    func coalescedRepliesPreserveAnEditBackToAnEarlierSubmittedValue() async {
+        let original = EQProfile.flatParametric
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: profileSnapshot([original], selected: original))
+        let controller = SettingsController(model: model)
+
+        controller.draftProfile.preampDB = -4
+        let first = controller.draftProfile
+        let firstSave = Task { await controller.dispatch(.applyProfile(first)) }
+        let firstReply = await client.waitForNextCommand()
+        controller.draftProfile.preampDB = -7
+        let second = controller.draftProfile
+        let secondSave = Task { await controller.dispatch(.applyProfile(second)) }
+        let secondReply = await client.waitForNextCommand()
+        controller.draftProfile.preampDB = -4
+
+        model.accept(snapshot: profileSnapshot([first], selected: first))
+        firstReply.resume()
+        model.accept(snapshot: profileSnapshot([second], selected: second))
+        secondReply.resume()
+        controller.reconcileWithSnapshot()
+        #expect(await firstSave.value != nil)
+        #expect(await secondSave.value != nil)
+
+        #expect(controller.draftProfile == first)
+        #expect(controller.hasUnsavedDraft)
     }
 
     @Test
@@ -686,6 +872,385 @@ struct SettingsIPCTests {
         #expect(response?.snapshot == nil)
         #expect(controller.draftProfile.preampDB == -4.5)
         #expect(controller.hasUnsavedDraft)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor
+    func rendererRejectionPreservesTheDraftForRetry(editAgain: Bool, reconcileBeforeReply: Bool) async {
+        let original = EQProfile.flatParametric
+        let initial = profileSnapshot([original], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        client.onPerform = {
+            model.accept(snapshot: profileSnapshot([submitted], selected: submitted))
+            controller.reconcileWithSnapshot()
+            #expect(!controller.canApplyDraft)
+            if editAgain { controller.draftProfile.preampDB = -10 }
+            model.accept(snapshot: initial)
+            if reconcileBeforeReply { controller.reconcileWithSnapshot() }
+            throw SettingsCommandFailure(message: "The renderer kept the previous profile.")
+        }
+        #expect(await controller.dispatch(.applyProfile(submitted)) == nil)
+        #expect(model.commandErrorMessage != nil)
+        #expect(controller.draftProfile.preampDB == (editAgain ? -10 : -7.5))
+        #expect(controller.hasUnsavedDraft)
+        #expect(controller.canApplyDraft)
+        controller.revertDraft()
+        #expect(controller.draftProfile == original)
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func aSaveReplyOnlyAcceptsTheSubmittedProfile(saved: Bool) async {
+        var original = EQProfile.flatParametric
+        original.isBypassed = true
+        let initial = profileSnapshot([original], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        var activated = submitted
+        activated.isBypassed = false
+        client.onPerform = {
+            model.accept(snapshot: profileSnapshot([activated], selected: activated))
+            controller.reconcileWithSnapshot()
+            if !saved { model.accept(snapshot: initial) }
+        }
+        #expect(await controller.dispatch(.applyProfile(submitted)) != nil)
+        #expect(controller.draftProfile == (saved ? activated : submitted))
+        #expect(controller.hasUnsavedDraft == !saved)
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func timedOutLegacySaveAdoptsTheActivatedProfileUnlessEdited(editAgain: Bool) async {
+        var original = EQProfile.flatParametric
+        original.isBypassed = true
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: profileSnapshot([original], selected: original))
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        var saved = submitted
+        saved.isBypassed = false
+        client.onPerform = {
+            model.accept(snapshot: profileSnapshot([saved], selected: saved))
+            controller.reconcileWithSnapshot()
+            throw SettingsCommandFailure(message: "Settings IPC request timed out.")
+        }
+        #expect(await controller.dispatch(.applyProfile(submitted)) == nil)
+        if editAgain { controller.draftProfile.preampDB = -10 }
+        var runtime = model.snapshot.runtime
+        runtime.activeProfileID = saved.id
+        runtime.activeProfileMatchesLibrary = true
+        let revision = model.profileSnapshotRevision
+        model.accept(runtimeState: runtime)
+        #expect(model.profileSnapshotRevision > revision)
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile.preampDB == (editAgain ? -10 : saved.preampDB))
+        #expect(controller.hasUnsavedDraft == editAgain)
+        if !editAgain { #expect(controller.draftProfile == saved) }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func optimisticSaveKeepsTheDiscardPromptUntilConfirmation(discard: Bool) async {
+        let original = EQProfile.flatParametric
+        let other = EQProfile.flatGraphic31
+        let initial = profileSnapshot([original, other], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let edited = controller.draftProfile
+        let save = Task { await controller.dispatch(.applyProfile(edited)) }
+        let reply = await client.waitForNextCommand()
+        model.accept(snapshot: profileSnapshot([edited, other], selected: edited))
+        controller.reconcileWithSnapshot()
+        #expect(controller.hasUnsavedDraft)
+        #expect(!controller.canApplyDraft)
+        controller.requestSelection(other.id)
+        #expect(controller.isDiscardSelectionPresented)
+        #expect(controller.selectedProfileID == original.id)
+        if discard { controller.selectProfile(other.id) }
+        controller.isDiscardSelectionPresented = false
+        reply.resume(throwing: SettingsCommandFailure(message: "Settings IPC request timed out."))
+        #expect(await save.value == nil)
+        #expect(controller.hasUnsavedDraft == !discard)
+        model.accept(snapshot: initial)
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile == (discard ? other : edited))
+        #expect(controller.hasUnsavedDraft == !discard)
+    }
+
+    enum RollbackDelivery: CaseIterable { case beforeReply, beforeReplyAndReconcile, afterReply }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor
+    func linkedDraftStaysProtectedAcrossChannelInspectionUntilItsSaveSettles(
+        timedOut: Bool, applied: Bool
+    ) async {
+        let original = EQProfile.flatParametric
+        let initial = profileSnapshot([original], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        let save = Task { await controller.dispatch(.applyProfile(submitted)) }
+        let reply = await client.waitForNextCommand()
+        var provisional = profileSnapshot([submitted], selected: submitted)
+        provisional.activatingProfileID = submitted.id
+        model.accept(snapshot: provisional)
+        controller.reconcileWithSnapshot()
+        if timedOut {
+            reply.resume(throwing: SettingsCommandFailure(message: "Settings IPC request timed out."))
+            #expect(await save.value == nil)
+        }
+        controller.draftChannelMode = .stereo
+        controller.draftChannelMode = .linked
+        #expect(controller.draftProfile.leftPreampDB != submitted.leftPreampDB)
+        #expect(controller.hasUnsavedDraft)
+
+        if applied {
+            var runtime = provisional.runtime
+            runtime.activatingProfileID = nil
+            runtime.activeProfileID = submitted.id
+            runtime.activeProfileMatchesLibrary = true
+            model.accept(runtimeState: runtime)
+        } else {
+            model.accept(snapshot: initial)
+        }
+        controller.reconcileWithSnapshot()
+        if !timedOut {
+            if applied {
+                reply.resume()
+            } else {
+                reply.resume(throwing: SettingsCommandFailure(message: "The renderer kept the previous profile."))
+            }
+            _ = await save.value
+        }
+        #expect(controller.draftProfile.preampDB == submitted.preampDB)
+        #expect(controller.hasUnsavedDraft == !applied)
+    }
+
+    enum AfterProvisionalRevert: CaseIterable { case keep, edit, editAndRevert, inspectChannels }
+
+    @Test(arguments: RollbackDelivery.allCases, AfterProvisionalRevert.allCases)
+    @MainActor
+    func revertingAnUnconfirmedSaveFollowsRollbackAndKeepsLaterEdits(
+        delivery: RollbackDelivery, action: AfterProvisionalRevert
+    ) async {
+        let original = EQProfile.flatParametric
+        let initial = profileSnapshot([original], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        let save = Task { await controller.dispatch(.applyProfile(submitted)) }
+        let reply = await client.waitForNextCommand()
+        var provisional = profileSnapshot([submitted], selected: submitted)
+        provisional.activatingProfileID = submitted.id
+        model.accept(snapshot: provisional)
+        controller.reconcileWithSnapshot()
+        #expect(controller.hasUnsavedDraft)
+
+        if action == .editAndRevert || action == .inspectChannels { controller.draftProfile.preampDB = -12 }
+        controller.revertDraft()
+        #expect(!controller.hasUnsavedDraft)
+        switch action {
+        case .keep: break
+        case .edit: controller.draftProfile.preampDB = -10
+        case .editAndRevert:
+            controller.draftProfile.preampDB = -10
+            controller.revertDraft()
+        case .inspectChannels:
+            controller.draftChannelMode = .stereo
+            controller.draftChannelMode = .linked
+        }
+        if delivery != .afterReply { model.accept(snapshot: initial) }
+        if delivery == .beforeReplyAndReconcile { controller.reconcileWithSnapshot() }
+        reply.resume(throwing: SettingsCommandFailure(message: "The renderer kept the previous profile."))
+        #expect(await save.value == nil)
+        if delivery == .afterReply {
+            model.accept(snapshot: initial)
+            controller.reconcileWithSnapshot()
+        }
+        #expect(controller.draftProfile.preampDB == (action == .edit ? -10 : original.preampDB))
+        #expect(controller.hasUnsavedDraft == (action == .edit))
+    }
+
+    @Test
+    @MainActor
+    func unchangedEditorWritesDuringApplyKeepTheOriginalRequest() async {
+        var original = EQProfile.flatParametric
+        original.isBypassed = true
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: profileSnapshot([original], selected: original))
+        let controller = SettingsController(model: model)
+        controller.draftName = "Studio"
+        let submission = controller.draftProfile
+        let save = Task { await controller.dispatch(.applyProfile(submission)) }
+        let reply = await client.waitForNextCommand()
+        let bindings = Bindable(controller)
+        bindings.draftName.wrappedValue = bindings.draftName.wrappedValue
+        #expect(!controller.canApplyDraft)
+        let channel = bindings.draftProfile[channel: .linked]
+        channel.wrappedValue = channel.wrappedValue
+        #expect(!controller.canApplyDraft)
+        controller.draftProfile = submission
+        #expect(!controller.canApplyDraft)
+        var saved = submission
+        saved.isBypassed = false
+        model.accept(snapshot: profileSnapshot([saved], selected: saved))
+        reply.resume()
+        #expect(await save.value != nil)
+        #expect(controller.draftProfile == saved)
+        #expect(!controller.hasUnsavedDraft)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor
+    func timedOutSaveFollowsTheRendererOutcome(applied: Bool, editAfterTimeout: Bool) async {
+        let original = EQProfile.flatParametric
+        let initial = profileSnapshot([original, .flatGraphic31], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        client.onPerform = {
+            model.accept(snapshot: profileSnapshot([submitted, .flatGraphic31], selected: submitted))
+            controller.reconcileWithSnapshot()
+            controller.draftProfile.preampDB = -10
+            if !editAfterTimeout { controller.draftProfile.preampDB = submitted.preampDB }
+            throw SettingsCommandFailure(message: "Settings IPC request timed out.")
+        }
+        #expect(await controller.dispatch(.applyProfile(submitted)) == nil)
+        if editAfterTimeout { controller.draftProfile.preampDB = submitted.preampDB }
+
+        if applied {
+            var runtime = model.snapshot.runtime
+            runtime.activeProfileID = submitted.id
+            runtime.activeProfileMatchesLibrary = true
+            model.accept(runtimeState: runtime)
+            var remote = submitted
+            remote.preampDB = -2
+            model.accept(snapshot: profileSnapshot([remote, .flatGraphic31], selected: remote))
+            controller.reconcileWithSnapshot()
+            #expect(controller.draftProfile == remote)
+            #expect(!controller.hasUnsavedDraft)
+        } else {
+            model.accept(snapshot: initial)
+            controller.reconcileWithSnapshot()
+            #expect(controller.draftProfile == submitted)
+            #expect(controller.hasUnsavedDraft)
+            controller.revertDraft()
+            #expect(controller.draftProfile == original)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func discardingAnEditDoesNotReclaimAnEarlierTimedOutSave(reselect: Bool) async {
+        let original = EQProfile.flatParametric
+        let other = EQProfile.flatGraphic31
+        let initial = profileSnapshot([original, other], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        client.onPerform = {
+            model.accept(snapshot: profileSnapshot([submitted, other], selected: submitted))
+            controller.reconcileWithSnapshot()
+            controller.draftProfile.preampDB = -10
+            if reselect {
+                controller.selectProfile(other.id)
+                controller.selectProfile(original.id)
+            } else {
+                controller.revertDraft()
+            }
+            throw SettingsCommandFailure(message: "Settings IPC request timed out.")
+        }
+        #expect(await controller.dispatch(.applyProfile(submitted)) == nil)
+        model.accept(snapshot: initial)
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile == original)
+        #expect(!controller.hasUnsavedDraft)
+    }
+
+    @Test
+    @MainActor
+    func timingOutACleanReactivationDoesNotReclaimAnEarlierEdit() async {
+        let original = EQProfile.flatParametric
+        let other = EQProfile.flatGraphic31
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: profileSnapshot([original, other], selected: original))
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        client.onPerform = {
+            model.accept(snapshot: profileSnapshot([submitted, other], selected: submitted))
+            controller.reconcileWithSnapshot()
+        }
+        #expect(await controller.dispatch(.applyProfile(submitted)) != nil)
+
+        var runtime = model.snapshot.runtime
+        runtime.activeProfileID = other.id
+        model.accept(runtimeState: runtime)
+        client.onPerform = { throw SettingsCommandFailure(message: "Settings IPC request timed out.") }
+        #expect(await controller.dispatch(.applyProfile(submitted)) == nil)
+        #expect(!controller.hasUnsavedDraft)
+        var renamed = submitted
+        renamed.name = "Renamed in the library"
+        model.accept(snapshot: profileSnapshot([renamed, other], selected: other))
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile == renamed)
+        #expect(!controller.hasUnsavedDraft)
+    }
+
+    @Test
+    @MainActor
+    func anOlderFailedCommandCannotReclaimAnAlreadyConfirmedNewerSave() async {
+        let original = EQProfile.flatParametric
+        let other = EQProfile.flatGraphic31
+        let initial = profileSnapshot([original, other], selected: original)
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        let first = Task { await controller.dispatch(.applyProfile(submitted)) }
+        let firstReply = await client.waitForNextCommand()
+        controller.draftProfile.preampDB = -10
+        controller.draftProfile.preampDB = submitted.preampDB
+        let second = Task { await controller.dispatch(.applyProfile(submitted)) }
+        let secondReply = await client.waitForNextCommand()
+        var saved = profileSnapshot([submitted, other], selected: submitted)
+        saved.activeProfileID = submitted.id
+        saved.activeProfileMatchesLibrary = true
+        model.accept(snapshot: saved)
+        controller.reconcileWithSnapshot()
+        secondReply.resume()
+        #expect(await second.value != nil)
+        var runtime = saved.runtime
+        runtime.activeProfileID = other.id
+        model.accept(runtimeState: runtime)
+        firstReply.resume(throwing: SettingsCommandFailure(message: "No reply"))
+        #expect(await first.value == nil)
+
+        var updated = submitted
+        updated.preampDB = -2
+        model.accept(snapshot: profileSnapshot([updated, other], selected: updated))
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile == updated)
+        #expect(!controller.hasUnsavedDraft)
     }
 
     @Test
@@ -865,6 +1430,54 @@ struct SettingsIPCTests {
         #expect(response.fileImportSelection == selection)
         #expect(harness.model.snapshot.profiles == saved.profiles)
         #expect(harness.model.snapshot.programmeComparison == comparison)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true], [false, true])
+    @MainActor
+    func aTimedOutApplyFollowsTheReplacementRenderer(succeeds: Bool, receivesStartEvent: Bool) async throws {
+        let harness = try await PipeClientHarness(
+            label: "com.glasseq.tests.timeout-replacement", requestTimeout: .milliseconds(500))
+        defer { harness.tearDown() }
+        let original = EQProfile.flatParametric
+        let replacement = EQProfile.flatGraphic31
+        var initial = profileSnapshot([original, replacement], selected: original)
+        // The user can also choose the profile that was already playing before Apply.
+        initial.activeProfileID = replacement.id
+        harness.model.attach(client: harness.client, snapshot: initial)
+        let controller = SettingsController(model: harness.model)
+        controller.draftProfile.preampDB = -7.5
+        let edited = controller.draftProfile
+        let pending = Task { await controller.dispatch(.applyProfile(edited)) }
+        guard case let .request(token, id, .command, _) = try await harness.nextMessage() else {
+            Issue.record("Expected Apply")
+            return
+        }
+
+        var provisional = initial
+        provisional.profiles = [edited, replacement]
+        provisional.draftProfile = edited
+        provisional.activatingProfileID = edited.id
+        harness.client.handlePipeMessages([.event(sessionToken: token, event: .snapshotChanged(provisional))])
+        controller.reconcileWithSnapshot()
+        #expect(await pending.value == nil)
+        #expect(
+            try await harness.nextMessage()
+                == .request(sessionToken: token, id: id, kind: .cancel, command: nil))
+        #expect(controller.hasUnsavedDraft)
+
+        if receivesStartEvent {
+            var starting = provisional.runtime
+            starting.activatingProfileID = replacement.id
+            harness.client.handlePipeMessages([.event(sessionToken: token, event: .runtimeStateChanged(starting))])
+            controller.reconcileWithSnapshot()
+            #expect(controller.hasUnsavedDraft)
+        }
+        var settled = succeeds ? provisional : initial
+        settled.activatingProfileID = nil
+        harness.client.handlePipeMessages([.event(sessionToken: token, event: .snapshotChanged(settled))])
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile == edited)
+        #expect(controller.hasUnsavedDraft == !succeeds)
     }
 
     @Test(.timeLimit(.minutes(1))) @MainActor
@@ -1553,6 +2166,44 @@ struct SettingsIPCTests {
         #expect(model.commandErrorMessage == nil)
     }
 
+    @Test(arguments: [false, true])
+    @MainActor
+    func overlappingCommandCompletionPreservesAssignmentError(cancelled: Bool) async {
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: .disconnected)
+        let profile = model.snapshot.draftProfile
+        let assign = Task { await model.perform(.useProfileForCurrentOutput(profile, outputUID: "speakers")) }
+        let assignmentReply = await client.waitForNextCommand()
+        let apply = Task { await model.perform(.applyProfile(profile)) }
+        let applyReply = await client.waitForNextCommand()
+
+        let failure = SettingsCommandFailure(message: "The output changed.")
+        assignmentReply.resume(throwing: failure)
+        #expect(await assign.value == nil)
+        if cancelled {
+            applyReply.resume(throwing: CancellationError())
+        } else {
+            applyReply.resume()
+        }
+        #expect((await apply.value == nil) == cancelled)
+        #expect(model.commandErrorMessage == failure.message)
+
+        client.onPerform = {}
+        #expect(await model.perform(.applyProfile(profile)) != nil)
+        #expect(model.commandErrorMessage == nil)
+    }
+
+    @Test(arguments: [SettingsCommand.startMetricsPolling, .stopMetricsPolling, .cancelLibraryImport])
+    @MainActor
+    func backgroundCommandPreservesDisplayedError(_ command: SettingsCommand) async {
+        let client = ScriptedSettingsCommandClient()
+        let model = client.makeModel(snapshot: .disconnected)
+        model.commandErrorMessage = "The output changed."
+
+        #expect(await model.perform(command) != nil)
+        #expect(model.commandErrorMessage == "The output changed.")
+    }
+
     @Test
     func settingsHostValidationChecksProcessParentAndBundleID() throws {
         let launch = try #require(SettingsLaunchInfo(commandLineArguments: launchArguments()))
@@ -1660,7 +2311,7 @@ private final class PipeClientHarness {
     let model = GlassEQSettingsViewModel()
     let client: SettingsPipeClient
 
-    init(label: String) async throws {
+    init(label: String, requestTimeout: Duration = .seconds(30)) async throws {
         let incoming = requests.continuation
         readPump = SettingsPipeReadPump(
             label: label,
@@ -1680,7 +2331,8 @@ private final class PipeClientHarness {
                 exists: true, bundleIdentifier: SettingsBundleIdentity.host, parentProcessIdentifier: pid)
         }
         client = SettingsPipeClient(
-            host: host, model: model, input: input.fileHandleForReading, output: pipe.fileHandleForWriting)
+            host: host, model: model, input: input.fileHandleForReading, output: pipe.fileHandleForWriting,
+            requestTimeout: requestTimeout)
         readPump.install(on: pipe.fileHandleForReading)
         async let snapshot = { @MainActor in
             do {
@@ -1764,6 +2416,14 @@ private final class ScriptedSettingsCommandClient: SettingsCommanding {
         let model = GlassEQSettingsViewModel(snapshot: snapshot, client: self)
         self.model = model
         return model
+    }
+
+    func waitForNextCommand() async -> CheckedContinuation<Void, any Error> {
+        await withCheckedContinuation { entered in
+            onPerform = {
+                try await withCheckedThrowingContinuation { reply in entered.resume(returning: reply) }
+            }
+        }
     }
 
     func perform(_ command: SettingsCommand) async throws -> SettingsCommandResponse {

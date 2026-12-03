@@ -37,6 +37,80 @@ struct EditorProfileConversionTests {
         #expect(fromLeft.preampDB == -1)
     }
 
+    @Test(arguments: EQMode.allCases)
+    @MainActor
+    func returningToLinkedChannelsKeepsTheSavedProfileClean(_ mode: EQMode) {
+        var saved: EQProfile =
+            switch mode {
+            case .parametric: .flatParametric
+            case .graphic10: .flatGraphic10
+            case .graphic31: .flatGraphic31
+            case .convolution: .flatConvolution
+            }
+        saved.preampDB = -4
+        let other = EQProfile(name: "Other", mode: .parametric, filters: [])
+        var initial = profileSnapshot([saved, other], selected: saved)
+        initial.activeProfileID = saved.id
+        initial.activeProfileMatchesLibrary = true
+        let controller = SettingsController(model: GlassEQSettingsViewModel(snapshot: initial))
+
+        controller.draftChannelMode = .stereo
+        #expect(controller.hasUnsavedDraft)
+        controller.draftChannelMode = .linked
+
+        #expect(controller.draftProfile[channel: .linked] == saved[channel: .linked])
+        #expect(!controller.hasUnsavedDraft)
+        #expect(!controller.canApplyDraft)
+        controller.requestSelection(other.id)
+        #expect(controller.selectedProfileID == other.id)
+    }
+
+    @Test
+    @MainActor
+    func returningToLinkedChannelsKeepsOtherDraftEditsAndTheChosenChannel() {
+        var saved = EQProfile.flatParametric
+        saved.filters = [EQFilter(kind: .highShelf, frequency: 2_500, gainDB: -2)]
+        let controller = SettingsController(
+            model: GlassEQSettingsViewModel(
+                snapshot: profileSnapshot([saved], selected: saved)))
+        controller.draftName = "Evening"
+        controller.draftProfile.preampDB = -3
+        controller.draftChannelMode = .stereo
+        controller.draftProfile.leftFilters.removeAll()
+        controller.editChannel = .right
+        controller.draftProfile.rightFilters[0].gainDB = -6
+        let chosenChannel = controller.draftProfile[channel: .right]
+        controller.draftChannelMode = .linked
+
+        #expect(controller.draftProfile.name == "Evening")
+        #expect(controller.draftProfile[channel: .linked] == chosenChannel)
+        #expect(controller.hasUnsavedDraft)
+        controller.revertDraft()
+        #expect(controller.draftProfile == saved)
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor
+    func aRolledBackStereoSaveKeepsOnlyLaterLinkedEdits(editAfterRelinking: Bool) {
+        var saved = EQProfile.flatParametric
+        saved.preampDB = -4
+        let initial = profileSnapshot([saved], selected: saved)
+        let model = GlassEQSettingsViewModel(snapshot: initial)
+        let controller = SettingsController(model: model)
+
+        controller.draftChannelMode = .stereo
+        let stereo = controller.draftProfile
+        model.accept(snapshot: profileSnapshot([stereo], selected: stereo))
+        controller.reconcileWithSnapshot()
+        controller.draftChannelMode = .linked
+        if editAfterRelinking { controller.draftProfile.preampDB = -5 }
+        model.accept(snapshot: initial)
+        controller.reconcileWithSnapshot()
+
+        #expect(controller.draftProfile.preampDB == (editAfterRelinking ? -5 : -4))
+        #expect(controller.hasUnsavedDraft == editAfterRelinking)
+    }
+
     @Test(arguments: [FilterKind.highPass, .lowPass])
     func enabledCutoffFiltersAreNotNeutral(_ kind: FilterKind) {
         var profile = EQProfile.flatParametric

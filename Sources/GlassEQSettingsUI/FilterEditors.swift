@@ -1,6 +1,26 @@
 import GlassEQCore
 import SwiftUI
 
+extension Binding {
+    // A native control can finish editing after its row moves or disappears.
+    func binding<Row: Identifiable & Sendable>(to displayed: Row, at index: Int) -> Binding<Row> where Value == [Row] {
+        @Sendable func currentIndex(in rows: [Row]) -> Int? {
+            if rows.indices.contains(index), rows[index].id == displayed.id { return index }
+            return rows.firstIndex { $0.id == displayed.id }
+        }
+        return Binding<Row>(
+            get: {
+                let rows = wrappedValue
+                return currentIndex(in: rows).map { rows[$0] } ?? displayed
+            },
+            set: { row in
+                guard let index = currentIndex(in: wrappedValue) else { return }
+                wrappedValue[index] = row
+            }
+        )
+    }
+}
+
 struct MagnitudeCurveEditor: View {
     @Binding var points: [EQMagnitudePoint]
     @State private var isExpanded = false
@@ -10,39 +30,39 @@ struct MagnitudeCurveEditor: View {
             DisclosureGroup(isExpanded: $isExpanded) {
                 if isExpanded {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach($points) { $point in
+                        ForEach(points.enumerated(), id: \.element.id) { index, point in
+                            let row = $points.binding(to: point, at: index)
                             HStack(spacing: 10) {
                                 EditableValueText(
                                     title: localized("Frequency"),
-                                    value: $point.frequency,
+                                    value: row.frequency,
                                     range: ProfilePersistence.frequencyRange,
                                     display: point.frequency.frequencyLabel
                                 )
-                                Slider(value: $point.gainDB[quantizedTo: 0.1], in: -24...12)
+                                Slider(value: row.gainDB[quantizedTo: 0.1], in: -24...12)
                                     .accessibilityLabel(Text(localized("Gain at \(point.frequency.frequencyLabel)")))
                                     .accessibilityValue(Text(point.gainDB.dbLabel))
                                 EditableValueText(
                                     title: localized("Gain"),
-                                    value: $point.gainDB,
+                                    value: row.gainDB,
                                     range: ProfilePersistence.gainRange,
                                     display: point.gainDB.dbLabel
                                 )
-                                Button(role: .destructive) {
-                                    points.removeAll { $0.id == point.id }
+                                Button(role: .destructive) { [id = point.id] in
+                                    removePoint(id)
                                 } label: {
                                     IconButtonLabel(systemImage: "trash", size: 24)
                                 }
                                 .buttonStyle(.borderless)
-                                .disabled(points.count <= 2)
+                                .disabled(!canRemovePoint)
                                 .accessibilityLabel(Text(localized("Delete response point")))
                                 .accessibilityHint(Text(localized("Removes this magnitude point")))
                             }
                             .accessibilityElement(children: .contain)
                         }
-                        Button(localized("Add Point"), systemImage: "plus") {
-                            addPoint()
-                        }
-                        .accessibilityHint(Text(localized("Adds a magnitude point in the largest frequency gap")))
+                        Button(localized("Add Point"), systemImage: "plus", action: addPoint)
+                            .disabled(!canAddPoint)
+                            .accessibilityHint(Text(localized("Adds a magnitude point in the largest frequency gap")))
                     }
                 }
             } label: {
@@ -58,7 +78,17 @@ struct MagnitudeCurveEditor: View {
         }
     }
 
-    private func addPoint() {
+    private var canAddPoint: Bool { points.count < ProfilePersistence.magnitudePointCountRange.upperBound }
+
+    private var canRemovePoint: Bool { points.count > ProfilePersistence.magnitudePointCountRange.lowerBound }
+
+    func removePoint(_ id: UUID) {
+        guard canRemovePoint, let index = points.firstIndex(where: { $0.id == id }) else { return }
+        points.remove(at: index)
+    }
+
+    func addPoint() {
+        guard canAddPoint else { return }
         let sorted = points.sorted { $0.frequency < $1.frequency }
         let candidates = Set([20.0, 20_000.0] + sorted.map(\.frequency))
             .filter { ProfilePersistence.frequencyRange.contains($0) }
@@ -104,8 +134,8 @@ struct GraphicFilterEditor: View {
         Section(localized("Bands")) {
             // Graphic bands are fixed slots; switching profiles only replaces their values.
             LazyVStack(spacing: 12) {
-                ForEach(filters.indices, id: \.self) { index in
-                    GraphicFilterRow(filter: $filters[index])
+                ForEach(filters.enumerated(), id: \.offset) { index, displayed in
+                    GraphicFilterRow(filter: $filters.binding(to: displayed, at: index))
                 }
             }
         }
@@ -177,8 +207,11 @@ struct ParametricFilterEditor: View {
                 .frame(minWidth: 260, idealWidth: 320, maxWidth: 420)
 
                 if let index = selectedFilterIndex {
+                    let displayed = filters[index]
                     ParametricFilterInspector(
-                        filter: $filters[index],
+                        filter: $filters.binding(to: displayed, at: index),
+                        isEnabled: enabledBinding(for: displayed),
+                        selection: selectionBinding(for: displayed),
                         onDelete: deleteSelectedFilter
                     )
                     .frame(minWidth: 260, maxWidth: .infinity, alignment: .topLeading)
@@ -198,20 +231,52 @@ struct ParametricFilterEditor: View {
             HStack {
                 Text(localized("Filters"))
                 Spacer()
-                Button(localized("Add Filter"), systemImage: "plus") {
-                    let filter = EQFilter(kind: .peak, frequency: 1_000, gainDB: 0, q: 1)
-                    filters.append(filter)
-                    selectedFilterID = filter.id
-                }
-                .accessibilityHint(Text(localized("Adds a new parametric filter and selects it")))
+                Button(localized("Add Filter"), systemImage: "plus", action: addFilter)
+                    .disabled(!canAddFilter)
+                    .accessibilityHint(Text(localized("Adds a new parametric filter and selects it")))
             }
         }
     }
 
-    private func deleteSelectedFilter() {
+    private var canAddFilter: Bool { filters.count < ProfilePersistence.maxFiltersPerChannel }
+
+    func addFilter() {
+        guard canAddFilter else { return }
+        let filter = EQFilter(kind: .peak, frequency: 1_000, gainDB: 0, q: 1)
+        filters.append(filter)
+        selectedFilterID = filter.id
+    }
+
+    func deleteSelectedFilter() {
         guard let index = selectedFilterIndex else { return }
         filters.remove(at: index)
         selectedFilterID = filters.isEmpty ? nil : filters[min(index, filters.count - 1)].id
+    }
+
+    func enabledBinding(for displayed: EQFilter) -> Binding<Bool> {
+        Binding(
+            get: { selectedFilterIndex.map { filters[$0].isEnabled } ?? displayed.isEnabled },
+            set: { enabled in
+                guard let index = selectedFilterIndex else { return }
+                let current = filters[index]
+                // NSSwitch sends the inverse of its last rendered state, even after the table selection changes.
+                filters[index].isEnabled = current.id == displayed.id ? enabled : !current.isEnabled
+            }
+        )
+    }
+
+    func selectionBinding(for displayed: EQFilter) -> Binding<EQFilter> {
+        Binding(
+            get: { selectedFilterIndex.map { filters[$0] } ?? displayed },
+            set: { filter in
+                guard let index = selectedFilterIndex else { return }
+                let current = filters[index]
+                guard current.id == filter.id else { return }
+                // A gain slider can still send an action as the table switches to a cutoff filter.
+                guard current.kind.usesGain || current.gainDB == filter.gainDB else { return }
+                filters[index] = filter
+            }
+        )
     }
 
     private var effectiveSelectedFilterID: UUID? {
@@ -225,6 +290,8 @@ struct ParametricFilterEditor: View {
 
 struct ParametricFilterInspector: View {
     @Binding var filter: EQFilter
+    @Binding var isEnabled: Bool
+    @Binding var selection: EQFilter
     var onDelete: () -> Void
 
     var body: some View {
@@ -236,11 +303,11 @@ struct ParametricFilterInspector: View {
                 Text(localized("Enabled"))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Toggle(localized("Enabled"), isOn: $filter.isEnabled)
+                Toggle(localized("Enabled"), isOn: $isEnabled)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .accessibilityLabel(Text(localized("Filter enabled")))
-                    .accessibilityValue(Text(filter.isEnabled ? localized("On") : localized("Off")))
+                    .accessibilityValue(Text(isEnabled ? localized("On") : localized("Off")))
                     .accessibilityHint(Text(localized("Includes or bypasses this filter")))
                 Button(role: .destructive) {
                     onDelete()
@@ -254,20 +321,21 @@ struct ParametricFilterInspector: View {
             .frame(height: 28)
 
             LabeledContent(localized("Type")) {
-                Picker(localized("Type"), selection: $filter.kind) {
+                Picker(localized("Type"), selection: $selection.kind) {
                     ForEach(FilterKind.allCases, id: \.self) { kind in
                         Text(kind.title).tag(kind)
                     }
                 }
                 .labelsHidden()
                 .accessibilityLabel(Text(localized("Filter type")))
-                .accessibilityValue(Text(filter.kind.title))
+                .accessibilityValue(Text(selection.kind.title))
                 .accessibilityHint(Text(localized("Changes the selected filter type")))
             }
 
             SliderRow(
                 title: localized("Frequency"),
-                value: $filter.frequency,
+                value: $selection.frequency,
+                textValue: $filter.frequency,
                 range: 20...20_000,
                 validationRange: ProfilePersistence.frequencyRange,
                 step: 1,
@@ -277,17 +345,19 @@ struct ParametricFilterInspector: View {
             )
             SliderRow(
                 title: localized("Gain"),
-                value: $filter.gainDB,
+                value: $selection.gainDB,
+                textValue: $filter.gainDB,
                 range: -24...24,
                 validationRange: ProfilePersistence.gainRange,
                 step: 0.1,
                 suffix: "dB",
                 valueID: filter.id
             )
-            .disabled(!filter.kind.usesGain)
+            .disabled(!selection.kind.usesGain)
             SliderRow(
                 title: localized("Q"),
-                value: $filter.q,
+                value: $selection.q,
+                textValue: $filter.q,
                 range: 0.1...10,
                 validationRange: ProfilePersistence.qRange,
                 step: 0.01,
