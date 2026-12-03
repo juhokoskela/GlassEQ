@@ -94,13 +94,13 @@ struct ApplyBar: View {
         let processingRate = ImpulseResponseSource.sampleRateLabel(controller.snapshot.currentProcessingSampleRate)
         switch channel {
         case .linked:
-            return localized("This impulse response requires \(source). GlassEQ is processing at \(processingRate).")
+            return localized("This impulse response is \(source). This output needs \(processingRate).")
         case .left:
             return localized(
-                "The left impulse response requires \(source). GlassEQ is processing at \(processingRate).")
+                "The left impulse response is \(source). This output needs \(processingRate).")
         case .right:
             return localized(
-                "The right impulse response requires \(source). GlassEQ is processing at \(processingRate).")
+                "The right impulse response is \(source). This output needs \(processingRate).")
         }
     }
 }

@@ -79,7 +79,7 @@ package enum ImpulseResponseWAVImporter {
             }
         }
 
-        try checkRIFFLength(at: url)
+        try checkWAVLength(at: url)
         let file = try AVAudioFile(
             forReading: url,
             commonFormat: .pcmFormatFloat32,
@@ -159,20 +159,48 @@ package enum ImpulseResponseWAVImporter {
         return imported
     }
 
-    private static func checkRIFFLength(at url: URL) throws {
+    private static func checkWAVLength(at url: URL) throws {
         // AVAudioFile reports only the available frames when a copy ends partway through its samples.
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        guard let header = try handle.read(upToCount: 12), header.count == 12,
-            header.starts(with: "RIFF".utf8), header.suffix(4).elementsEqual("WAVE".utf8)
+        guard let header = try handle.read(upToCount: 36), header.count >= 12,
+            header[8..<12].elementsEqual("WAVE".utf8)
         else { return }
 
-        let size = header.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)) }
-        // Streamed WAV files can leave the RIFF size unspecified.
-        guard size != .max else { return }
-        guard try handle.seekToEnd() >= UInt64(size) + 8 else {
-            throw ImpulseResponseWAVImportError.incompleteFile(url.lastPathComponent)
+        let length = try handle.seekToEnd()
+        if header.starts(with: "RF64".utf8), header.count >= 28,
+            header[12..<16].elementsEqual("ds64".utf8), header.littleEndian(UInt32.self, at: 16) >= 28
+        {
+            let size = header.littleEndian(UInt64.self, at: 20)
+            if size == .max || (length >= 8 && size <= length - 8) { return }
+        } else if header.starts(with: "RIFF".utf8) {
+            let size = header.littleEndian(UInt32.self, at: 4)
+            if size == .max || UInt64(size) + 8 <= length { return }
+            if try isSoXStream(header: header, riffSize: size, length: length, handle: handle) { return }
+        } else {
+            return
         }
+        throw ImpulseResponseWAVImportError.incompleteFile(url.lastPathComponent)
+    }
+
+    private static func isSoXStream(header: Data, riffSize: UInt32, length: UInt64, handle: FileHandle) throws -> Bool {
+        guard header.count >= 34, header[12..<16].elementsEqual("fmt ".utf8) else { return false }
+        let blockSize = UInt32(header.littleEndian(UInt16.self, at: 32))
+        guard blockSize > 0 else { return false }
+        // SoX writes 0x7ffff000 rounded down to a whole block, then pads the RIFF length to an even byte.
+        let dataSize = 0x7fff_f000 / blockSize * blockSize
+        let paddedSize = dataSize + dataSize % 2
+        guard riffSize >= paddedSize + 36 else { return false }
+        let dataHeaderOffset = UInt64(riffSize - paddedSize)
+        guard dataHeaderOffset + 8 <= length else { return false }
+        try handle.seek(toOffset: dataHeaderOffset)
+        guard let chunk = try handle.read(upToCount: 8), chunk.count == 8,
+            chunk.starts(with: "data".utf8), chunk.littleEndian(UInt32.self, at: 4) == dataSize
+        else { return false }
+        let bytes = length - dataHeaderOffset - 8
+        let block = UInt64(blockSize)
+        return bytes.isMultiple(of: block)
+            || (bytes > 0 && bytes.isMultiple(of: 2) && (bytes - 1).isMultiple(of: block))
     }
 
     package static func loadStereoPair(
@@ -205,5 +233,11 @@ package enum ImpulseResponseWAVImporter {
             throw ImpulseResponseWAVImportError.unsupportedChannelCount(2)
         }
         return imported
+    }
+}
+
+private extension Data {
+    func littleEndian<T: FixedWidthInteger>(_ type: T.Type, at offset: Int) -> T {
+        withUnsafeBytes { T(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: type)) }
     }
 }
