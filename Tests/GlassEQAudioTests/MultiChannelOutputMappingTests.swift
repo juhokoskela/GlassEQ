@@ -483,19 +483,19 @@ struct MultiChannelOutputMappingTests {
 
         var adoptedReturn: DSPTransitionProgress.Target?
         if let framesIntoSavedReturn {
-            let first = runtime.publishPendingDSPConfig(try comparison(-12), startsComparison: true)
+            let first = runtime.publishPendingDSPConfig(try comparison(-12), for: .compare)
             _ = render(1_024)
             #expect(runtime.dspTransitionProgress().hasCompleted(first))
             runtime.setProgrammeComparisonSelection(.reference)
             _ = render(160)
-            let savedTarget = runtime.publishPendingDSPConfig(saved)
+            let savedTarget = runtime.publishPendingDSPConfig(saved, for: .restore)
             if framesIntoSavedReturn > 0 {
                 _ = render(framesIntoSavedReturn)
                 adoptedReturn = savedTarget
             }
         }
 
-        let newest = runtime.publishPendingDSPConfig(try comparison(-6), startsComparison: true)
+        let newest = runtime.publishPendingDSPConfig(try comparison(-6), for: .compare)
         runtime.setProgrammeComparisonSelection(.reference)
         var settled = render(1_024)
         if let adoptedReturn {
@@ -525,10 +525,10 @@ struct MultiChannelOutputMappingTests {
 
         func render(_ count: Int) -> [Float] { renderProgrammeAndAlerts(count, runtime: runtime) }
         try #require(render(1_024).last == 0.25)
-        let unheard = runtime.publishPendingDSPConfig(prepared, startsComparison: true)
+        let unheard = runtime.publishPendingDSPConfig(prepared, for: .compare)
         #expect(render(framesBeforeClose).allSatisfy { $0 == 0.25 })
         #expect(!runtime.dspTransitionProgress().hasCompleted(unheard))
-        let restore = runtime.publishPendingDSPConfig(saved)
+        let restore = runtime.publishPendingDSPConfig(saved, for: .restore)
         #expect(render(1_440).allSatisfy { $0 == 0.25 })
         #expect(runtime.dspTransitionProgress().hasCompleted(restore))
         #expect(!runtime.snapshotProgrammeComparison().isActive)
@@ -536,8 +536,79 @@ struct MultiChannelOutputMappingTests {
         #expect(render(16).allSatisfy { $0 == 0.25 })
     }
 
+    enum FiltersOffExit: CaseIterable { case done, doneAfterEarlierApply, applySaved, applyDraft }
+
+    @Test(
+        arguments: FiltersOffExit.allCases,
+        [2_560, 16_383 + 240, 16_383 + 479].flatMap { frames in
+            [[16], [17, 255, 1, 257, 480]].map { (frames, $0) }
+        })
+    func leavingFiltersOffDuringEntryUsesTheRequestedBank(
+        exit: FiltersOffExit, schedule: (Int, [Int])
+    ) throws {
+        let (entryFrames, chunks) = schedule
+        let rate = 48_000.0
+        let draft = try EQRenderConfiguration.prepare(
+            profile: EQProfile(
+                name: "Gain IR", mode: .convolution, filters: [],
+                convolution: .impulseResponse(.init(sampleRate: rate, samples: [0.25]))),
+            sampleRate: rate, channelCount: 2)
+        let flat = try EQRenderConfiguration.prepare(profile: .flatParametric, sampleRate: rate, channelCount: 2)
+        let restoring = exit == .done || exit == .doneAfterEarlierApply
+        let saved = exit == .applyDraft ? flat : draft
+        let runtime = SystemTapAudioEngine.AudioRuntime(
+            renderConfiguration: saved, inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
+            expectedCallbackFrames: 128, maxCallbackFrames: 480)
+        runtime.setOutputMuted(false)
+        func render(_ count: Int) -> [Float] { renderProgrammeAndAlerts(count, runtime: runtime, chunks: chunks) }
+        let equalized: Float = 0.125 * 0.25 + 0.125
+        let filtersOff: Float = 0.25
+        let savedLevel = exit == .applyDraft ? filtersOff : equalized
+        try #require(render(1_024).last == savedLevel)
+        if exit == .doneAfterEarlierApply {
+            runtime.publishPendingDSPConfig(draft, for: .compare)
+            _ = render(1)
+            runtime.publishPendingDSPConfig(draft)
+        }
+        runtime.publishPendingDSPConfig(draft, for: .compare)
+        runtime.setProgrammeComparisonSelection(.reference)
+        _ = render(entryFrames)
+        let target = runtime.publishPendingDSPConfig(draft, for: restoring ? .restore : .activate)
+
+        let warmup = 16_383
+        let fade = 480
+        let fadeStart = entryFrames - warmup
+        let heard = fadeStart > 1
+        let framesToApply = max(-fadeStart, 0) + fade
+        let rendered = render(framesToApply)
+        var maximumError: Float = 0
+        for frame in 0..<framesToApply {
+            let bankWeight: Float
+            let branchWeight: Float
+            if restoring {
+                bankWeight = heard ? EQTransitionRenderResult.blendWeight(frame: fadeStart - 1 - frame, count: fade) : 0
+                branchWeight = 1
+            } else {
+                bankWeight = EQTransitionRenderResult.blendWeight(frame: fadeStart + frame, count: fade)
+                branchWeight = heard ? 1 - EQTransitionRenderResult.blendWeight(frame: frame, count: fade) : 0
+            }
+            let incoming = equalized + (filtersOff - equalized) * branchWeight
+            let expected = savedLevel + (incoming - savedLevel) * bankWeight
+            for sample in rendered[frame * 2..<frame * 2 + 2] {
+                maximumError = max(maximumError, abs(sample - expected))
+            }
+        }
+        #expect(maximumError < 0.000_001)
+        if !restoring { #expect(runtime.dspTransitionProgress().hasCompleted(target)) }
+        // Cover the whole former second warm-up, during which a cancelled Filters off could play.
+        #expect(render(warmup + 2 * fade).allSatisfy { $0 == equalized })
+        #expect(runtime.dspTransitionProgress().hasCompleted(target))
+        #expect(!runtime.snapshotProgrammeComparison().isActive)
+    }
+
     enum AuditionReplacement: CaseIterable {
-        case saved, differentProfile, apply, applyThroughQueuedComparison, applyAfterDone, applyAfterQueuedComparison
+        case saved, differentProfile, apply, applyThroughQueuedComparison, restoreAfterQueuedComparison
+        case applyAfterDone, applyAfterQueuedComparison
     }
 
     @Test(arguments: AuditionReplacement.allCases)
@@ -564,26 +635,29 @@ struct MultiChannelOutputMappingTests {
             0.25 + 0.5 * EQTransitionRenderResult.blendWeight(frame: frame, count: 480)
         }
         try #require(render(1_024).last == 0.25)
-        let entering = runtime.publishPendingDSPConfig(audition, startsComparison: true)
+        let entering = runtime.publishPendingDSPConfig(audition, for: .compare)
         let before = try #require(render(16_383 + 240).last)
         try #require(abs(before - audible(239)) < 0.000_001)
-        let appliesForward = replacement == .apply || replacement == .applyThroughQueuedComparison
+        let appliesForward =
+            replacement == .apply || replacement == .applyThroughQueuedComparison
+            || replacement == .restoreAfterQueuedComparison
         func queueDiscardedComparison() {
-            _ = runtime.publishPendingDSPConfig(other, startsComparison: true)
+            _ = runtime.publishPendingDSPConfig(other, for: .compare)
             runtime.setProgrammeComparisonSelection(.reference)
             runtime.drainDSPConfigBoxes()
         }
         let applied = try impulse(gain: 6.020_599_913, tap: 2)
         let destination =
             switch replacement {
-            case .apply, .applyThroughQueuedComparison: applied
+            case .apply, .applyThroughQueuedComparison, .restoreAfterQueuedComparison: applied
             case .differentProfile: other
             case .saved, .applyAfterDone, .applyAfterQueuedComparison: saved
             }
         var target = runtime.publishPendingDSPConfig(destination)
-        if replacement == .applyThroughQueuedComparison {
+        if replacement == .applyThroughQueuedComparison || replacement == .restoreAfterQueuedComparison {
             queueDiscardedComparison()
-            target = runtime.publishPendingDSPConfig(applied)
+            target = runtime.publishPendingDSPConfig(
+                applied, for: replacement == .restoreAfterQueuedComparison ? .restore : .activate)
         }
         let first = render(120)
         if replacement == .applyAfterQueuedComparison {
@@ -599,7 +673,7 @@ struct MultiChannelOutputMappingTests {
             let firstFrame = appliesForward ? 240 + frame : 239 - frame
             let secondFrame: Int
             switch replacement {
-            case .apply, .applyThroughQueuedComparison: secondFrame = 360 + frame
+            case .apply, .applyThroughQueuedComparison, .restoreAfterQueuedComparison: secondFrame = 360 + frame
             case .applyAfterDone: secondFrame = 120 + frame
             case .applyAfterQueuedComparison: secondFrame = 119 + frame
             case .saved, .differentProfile: secondFrame = 119 - frame
@@ -607,13 +681,16 @@ struct MultiChannelOutputMappingTests {
             #expect(abs(first[i] - audible(firstFrame)) < 0.000_001)
             #expect(abs(second[i] - audible(secondFrame)) < 0.000_001)
         }
-        #expect(runtime.dspTransitionProgress().hasCompleted(entering) == appliesForward)
+        #expect(!runtime.dspTransitionProgress().hasCompleted(entering))
+        #expect(runtime.dspTransitionProgress().hasCompleted(target) == appliesForward)
         let settled = try #require(render(18_000).last)
         let expected: Float =
             switch replacement {
             case .saved: 0.25
             case .differentProfile: 0.09375
-            case .apply, .applyThroughQueuedComparison, .applyAfterDone, .applyAfterQueuedComparison: 0.75
+            case .apply, .applyThroughQueuedComparison, .restoreAfterQueuedComparison, .applyAfterDone,
+                .applyAfterQueuedComparison:
+                0.75
             }
         #expect(abs(settled - expected) < 0.000_001)
         #expect(runtime.dspTransitionProgress().hasCompleted(target))
@@ -623,9 +700,10 @@ struct MultiChannelOutputMappingTests {
 
     // MARK: - Helpers
 
-    private func renderProgrammeAndAlerts(_ total: Int, runtime: SystemTapAudioEngine.AudioRuntime) -> [Float] {
+    private func renderProgrammeAndAlerts(
+        _ total: Int, runtime: SystemTapAudioEngine.AudioRuntime, chunks: [Int] = [17, 255, 1, 257, 480]
+    ) -> [Float] {
         var samples: [Float] = []
-        let chunks = [17, 255, 1, 257, 480]
         var block = 0
         var remaining = total
         while remaining > 0 {
@@ -772,6 +850,15 @@ struct MultiChannelOutputMappingTests {
             }
         }
         return (samples, saturated)
+    }
+}
+
+private extension SystemTapAudioEngine.AudioRuntime {
+    @discardableResult
+    func publishPendingDSPConfig(
+        _ config: EQRenderConfiguration, for purpose: SystemTapAudioEngine.DSPPublication = .activate
+    ) -> DSPTransitionProgress.Target {
+        publishPendingDSPConfig(EQProcessor(renderConfiguration: config), for: purpose)
     }
 }
 

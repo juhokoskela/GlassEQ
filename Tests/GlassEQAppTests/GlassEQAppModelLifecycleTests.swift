@@ -1297,7 +1297,7 @@ struct GlassEQAppModelLifecycleTests {
         model.stopProgrammeComparison()
 
         #expect(engine.programmeComparisonSelections.last == .reference)
-        #expect(engine.updateDSPCalls.last == active)
+        #expect(engine.programmeComparisonRestorations == [active])
         #expect(!model.settingsSnapshot().programmeComparison.isActive)
         #expect(model.activeProfile == active)
     }
@@ -1328,6 +1328,7 @@ struct GlassEQAppModelLifecycleTests {
         #expect(!model.settingsSnapshot().programmeComparison.isActive)
         #expect(engine.programmeComparisonSelections.last == .reference)
         #expect(engine.updateDSPCalls.last == draft)
+        #expect(engine.programmeComparisonRestorations.isEmpty)
         #expect(model.activeProfile == draft)
     }
 
@@ -5346,6 +5347,7 @@ private final class FakeAudioEngine: AudioEngineControlling {
         var updateCalls: [EQProfile] = []
         var updateDSPCalls: [EQProfile] = []
         var programmeComparisonCalls: [EQProfile] = []
+        var programmeComparisonRestorations: [EQProfile] = []
         var programmeComparisonSelections: [EQProgrammeComparisonSelection] = []
         var programmeComparisonSnapshot = EQProgrammeComparisonSnapshot()
         var snapshotProgrammeComparisonCallCount = 0
@@ -5531,6 +5533,11 @@ private final class FakeAudioEngine: AudioEngineControlling {
                 stored.dspTransitionProgress.completed = stored.pendingDSPTransitionIDs.removeFirst()
             }
         }
+    }
+
+    func endProgrammeComparison(restoring profile: EQProfile) -> DSPTransitionProgress.Target? {
+        storage.withLock { $0.programmeComparisonRestorations.append(profile) }
+        return updateDSP(profile: profile)
     }
 
     func beginProgrammeComparison(profile: EQProfile) -> Bool {

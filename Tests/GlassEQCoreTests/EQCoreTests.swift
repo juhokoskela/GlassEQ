@@ -1527,7 +1527,7 @@ struct EQCoreTests {
         let restarted = transition.beginProgrammeComparison(equalizedProcessor: &second)
         try #require(restarted)
         _ = render(warmup + fade / 2)
-        transition.reverseComparisonEntry(true)
+        transition.reverseComparisonEntry()
         let crossing = render(128)
         #expect(crossing.dropFirst(fade / 2).allSatisfy { abs($0 - held) < 0.000_001 })
         #expect(render(16).allSatisfy { abs($0 - held) < 0.000_001 })

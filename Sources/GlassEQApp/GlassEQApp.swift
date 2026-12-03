@@ -202,6 +202,7 @@ protocol AudioEngineControlling: AnyObject, Sendable {
     func update(profile: EQProfile) throws
     @discardableResult func updateDSP(profile: EQProfile) -> DSPTransitionProgress.Target?
     @discardableResult func beginProgrammeComparison(profile: EQProfile) -> Bool
+    @discardableResult func endProgrammeComparison(restoring profile: EQProfile) -> DSPTransitionProgress.Target?
     func setProgrammeComparisonSelection(_ selection: EQProgrammeComparisonSelection)
     func snapshotProgrammeComparison() -> EQProgrammeComparisonSnapshot
     func dspTransitionProgress() -> DSPTransitionProgress
@@ -1783,7 +1784,7 @@ final class GlassEQAppModel {
         if isRunning,
             engineStartTask == nil
         {
-            if engine.updateDSP(profile: activeProfile) != nil {
+            if engine.endProgrammeComparison(restoring: activeProfile) != nil {
                 statusMessage = processingStatus(outputName: currentOutputName)
             } else {
                 restartEngineWithActiveProfile()

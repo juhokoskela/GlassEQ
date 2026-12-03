@@ -55,6 +55,8 @@ private struct ComparisonBranchFade {
 
     var usesReference: Bool { weight != 0 || selection == .reference }
 
+    func remainingFadeFrames(outOf count: Int) -> Int { nextFadeFrame.map { count - $0 } ?? 0 }
+
     mutating func select(_ selection: EQProgrammeComparisonSelection, immediately: Bool = false) {
         guard selection != self.selection else { return }
         self.selection = selection
@@ -107,7 +109,8 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
     private let blendFrameCount: Int
     private var warmupFramesRemaining = 0
     private var blendedFrames = 0
-    private var reversingComparisonEntry = false
+    private enum EntryDestination { case comparison, incumbent, appliedProfile }
+    private var entryDestination = EntryDestination.comparison
     private var programmeLoudnessMatcher: RealtimeProgrammeLoudnessMatcher
 
     public init(
@@ -146,15 +149,27 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
         incomingProcessor != nil
     }
 
-    package var isEnteringComparison: Bool { incomingComparison != nil }
+    package var isEnteringComparison: Bool { incomingComparison != nil && entryDestination != .appliedProfile }
 
-    package mutating func reverseComparisonEntry(_ reverse: Bool) {
-        reversingComparisonEntry = reverse
+    package mutating func reverseComparisonEntry() {
+        precondition(isEnteringComparison && !canWithdrawIncomingComparison && blendedFrames > 0)
+        // Keep the incumbent's mix frozen until the queued replacement owns the next transition.
+        entryDestination = .incumbent
+    }
+
+    package mutating func applyIncomingComparison() {
+        precondition(isEnteringComparison)
+        entryDestination = .appliedProfile
+        if blendedFrames <= 1 || incomingComparison?.usesReference == false {
+            incomingComparison = nil
+        } else {
+            incomingComparison?.select(.equalized)
+        }
     }
 
     package var canWithdrawIncomingComparison: Bool {
         // The first blend sample still has zero incoming weight.
-        incomingComparison != nil && !reversingComparisonEntry && blendedFrames <= 1
+        incomingComparison != nil && entryDestination == .comparison && blendedFrames <= 1
     }
 
     /// Returns the unheard bank to its publication slot for off-thread reclamation.
@@ -179,7 +194,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             return false
         }
         swap(&incomingProcessor, &processor)
-        reversingComparisonEntry = false
+        entryDestination = .comparison
         warmupFramesRemaining = max(warmupFrameCount, incomingProcessor?.requiredWarmupFrames ?? 0)
         blendedFrames = 0
         return true
@@ -200,7 +215,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
     public mutating func setProgrammeComparisonSelection(
         _ selection: EQProgrammeComparisonSelection
     ) {
-        guard !reversingComparisonEntry else { return }
+        guard entryDestination == .comparison else { return }
         if var incoming = incomingComparison {
             incoming.select(selection, immediately: canWithdrawIncomingComparison)
             incomingComparison = incoming
@@ -254,7 +269,15 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
         _ samples: UnsafeMutableBufferPointer<Float>, frameCount: Int, channelCount: Int
     ) -> EQTransitionRenderResult {
         let warmup = min(warmupFramesRemaining, frameCount)
-        let fadeFrames = reversingComparisonEntry ? blendedFrames : blendFrameCount - blendedFrames
+        let fadeFrames: Int
+        switch entryDestination {
+        case .incumbent: fadeFrames = blendedFrames
+        case .comparison: fadeFrames = blendFrameCount - blendedFrames
+        case .appliedProfile:
+            // An audible Filters off branch can still be fading to EQ when the bank reaches full weight.
+            fadeFrames = max(
+                blendFrameCount - blendedFrames, incomingComparison?.remainingFadeFrames(outOf: blendFrameCount) ?? 0)
+        }
         let prefix = warmup + min(frameCount - warmup, fadeFrames)
         var result = processStandardTransition(samples, frameCount: prefix, channelCount: channelCount)
         guard prefix < frameCount else { return result }
@@ -316,7 +339,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             if mixIncomingReference {
                 var branch = incomingComparison!
                 for frame in warmupFrames..<frameCount {
-                    if !reversingComparisonEntry { branch.advance(fadeFrames: blendFrameCount) }
+                    if entryDestination != .incumbent { branch.advance(fadeFrames: blendFrameCount) }
                     for index in (frame * channelCount)..<((frame + 1) * channelCount) {
                         alternate[index] = branch.mix(
                             equalized: alternate[index], reference: reference[index - fadeSampleStart], gains: .init())
@@ -354,8 +377,9 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
                     frameCount: frameCount - warmupFrames, channelCount: channelCount)
             }
 
-            let step = reversingComparisonEntry ? -1 : 1
-            let renderedBlendStartFrame = reversingComparisonEntry ? blendedFrames - 1 : blendedFrames - warmupFrames
+            let step = entryDestination == .incumbent ? -1 : 1
+            let renderedBlendStartFrame =
+                entryDestination == .incumbent ? blendedFrames - 1 : blendedFrames - warmupFrames
             var sampleIndex = warmupFrames * channelCount
             for frame in warmupFrames..<frameCount {
                 let incomingWeight = EQTransitionRenderResult.blendWeight(
@@ -383,30 +407,37 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
                 saturatedSamples: saturated, blendStartFrame: renderedBlendStartFrame,
                 blendFrameCount: blendFrameCount, workTiming: workTiming)
             result.blendStep = step
-            if reversingComparisonEntry {
-                if blendedFrames == 0 {
-                    incomingComparison = nil
-                    result.retiredProcessor = incomingProcessor.take()
-                }
-                return
-            }
-            guard blendedFrames >= blendFrameCount else { return }
-            var retiredProcessor = incomingProcessor.take()!
-            swap(&activeProcessor, &retiredProcessor)
-            blendedFrames = 0
-            result.completedTransition = true
-            result.retiredProcessor = consume retiredProcessor
         }
-        if result.completedTransition {
-            comparesActiveProcessor = incomingComparison != nil
-            if let incomingComparison {
-                comparison = incomingComparison
-                self.incomingComparison = nil
-                programmeLoudnessMatcher.reset()
-            }
-        }
+        finishRenderedBlend(into: &result)
         result.programmeComparison = programmeComparisonSnapshot
         return result
+    }
+
+    private mutating func finishRenderedBlend(into result: inout EQTransitionRenderResult) {
+        if entryDestination == .incumbent {
+            if blendedFrames == 0 {
+                incomingComparison = nil
+                result.retiredProcessor = incomingProcessor.take()
+            }
+            return
+        }
+        guard blendedFrames >= blendFrameCount else { return }
+        if entryDestination == .appliedProfile {
+            guard incomingComparison?.usesReference != true else { return }
+            incomingComparison = nil
+        }
+        var retired = incomingProcessor.take()!
+        swap(&activeProcessor, &retired)
+        result.retiredProcessor = consume retired
+        result.completedTransition = true
+        blendedFrames = 0
+        entryDestination = .comparison
+        comparesActiveProcessor = incomingComparison != nil
+        if let incomingComparison {
+            comparison = incomingComparison
+            self.incomingComparison = nil
+            programmeLoudnessMatcher.reset()
+        }
     }
 
     private mutating func processProgrammeComparison(
@@ -431,7 +462,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             )
             let equalized = UnsafeBufferPointer(samples)
             let reference = UnsafeBufferPointer(alternate)
-            if reversingComparisonEntry {
+            if entryDestination == .incumbent {
                 // A rewind finished inside this buffer. Keep the incumbent's branch and gains
                 // frozen through the suffix and any callback before the replacement is adopted.
                 let match = programmeLoudnessMatcher.gains
