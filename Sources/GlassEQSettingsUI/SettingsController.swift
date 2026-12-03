@@ -65,7 +65,7 @@ final class SettingsController {
         switch draftState {
         case .clean: false
         case .edited: true
-        case .awaitingConfirmation: model.unconfirmedDraft != nil
+        case .awaitingConfirmation: model.hasUnconfirmedDraft { draftProfile.matchesEditorDraft($0) }
         }
     }
     @ObservationIgnored private var editorRevision = 0
@@ -96,7 +96,7 @@ final class SettingsController {
         let state: DraftState
         if !draftProfile.matchesEditorDraft(storedProfile) {
             state = .edited
-        } else if draftProfile.matchesEditorDraft(model.unconfirmedDraft) {
+        } else if model.hasUnconfirmedDraft(where: { draftProfile.matchesEditorDraft($0) }) {
             state = .awaitingConfirmation
         } else {
             state = .clean
@@ -246,12 +246,14 @@ final class SettingsController {
 
     func revertDraft() {
         guard !isComparisonInProgress else { return }
-        let revertingToUnconfirmedSave = storedProfile.matchesEditorDraft(model.unconfirmedDraft?.afterActivation)
+        let revertingToUnconfirmedSave = model.hasUnconfirmedDraft {
+            storedProfile.matchesEditorDraft($0.afterActivation)
+        }
         model.trackDraftSave(nil)
         draftProfile = storedProfile
         if revertingToUnconfirmedSave {
             // Revert to a provisional save follows the host if that save rolls back.
-            pendingDraftSaves[editorRevision] = nil
+            pendingDraftSaves = pendingDraftSaves.filter { $0.value.id != selectedProfileID }
             lastLocalEdit = nil
         }
         draftEditGeneration &+= 1

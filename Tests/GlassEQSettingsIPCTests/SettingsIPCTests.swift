@@ -768,6 +768,64 @@ struct SettingsIPCTests {
         #expect(controller.hasUnsavedDraft)
     }
 
+    enum OverlappingAssignmentEdit: CaseIterable { case same, keepNewer, returnToFirst }
+
+    @Test(arguments: [false, true], OverlappingAssignmentEdit.allCases)
+    @MainActor
+    func aRejectedAssignmentDoesNotHideTheOutcomeOfASupersededApply(
+        succeeds: Bool, edit: OverlappingAssignmentEdit
+    ) async throws {
+        let original = EQProfile.flatParametric
+        let newer = EQProfile.flatGraphic31
+        let initial = profileSnapshot([original, newer], selected: original)
+        let harness = try await PipeClientHarness(label: "com.glasseq.tests.rejected-assignment")
+        defer { harness.tearDown() }
+        let model = harness.model
+        model.attach(client: harness.client, snapshot: initial)
+        let controller = SettingsController(model: model)
+        controller.draftProfile.preampDB = -7.5
+        let submitted = controller.draftProfile
+        let apply = Task { await controller.dispatch(.applyProfile(submitted)) }
+        guard case let .request(token, applyID, .command, _) = try await harness.awaitMessage(at: 1) else {
+            Issue.record("Expected Apply")
+            return
+        }
+        var provisional = profileSnapshot([submitted, newer], selected: submitted)
+        provisional.activatingProfileID = submitted.id
+        model.accept(snapshot: provisional)
+        controller.reconcileWithSnapshot()
+
+        if edit != .same { controller.draftProfile.preampDB = -10 }
+        let proposed = controller.draftProfile
+        let assignment = Task { await controller.dispatch(.useProfileForCurrentOutput(proposed, outputUID: "old")) }
+        guard case let .request(_, assignID, .command, _) = try await harness.awaitMessage(at: 2) else {
+            Issue.record("Expected Save and Assign")
+            return
+        }
+        harness.client.handlePipeMessages([
+            .response(
+                sessionToken: token, id: assignID, response: nil,
+                error: "The output changed.")
+        ])
+        #expect(await assignment.value == nil)
+        if edit == .returnToFirst { controller.draftProfile.preampDB = submitted.preampDB }
+        harness.client.handlePipeMessages([
+            .response(
+                sessionToken: token, id: applyID,
+                response: .init(profileActivation: .superseded), error: nil)
+        ])
+        #expect(await apply.value?.profileActivation == .superseded)
+        #expect(controller.hasUnsavedDraft)
+
+        var settled = succeeds ? provisional : initial
+        settled.activatingProfileID = nil
+        settled.activeProfileID = newer.id
+        model.accept(snapshot: settled)
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile == (edit == .keepNewer ? proposed : submitted))
+        #expect(controller.hasUnsavedDraft == (!succeeds || edit == .keepNewer))
+    }
+
     @Test
     @MainActor
     func coalescedRepliesPreserveAnEditBackToAnEarlierSubmittedValue() async {
@@ -979,10 +1037,12 @@ struct SettingsIPCTests {
         #expect(controller.hasUnsavedDraft == !applied)
     }
 
-    @Test(arguments: RollbackDelivery.allCases, [false, true])
+    enum AfterProvisionalRevert: CaseIterable { case keep, edit, editAndRevert, inspectChannels }
+
+    @Test(arguments: RollbackDelivery.allCases, AfterProvisionalRevert.allCases)
     @MainActor
     func revertingAnUnconfirmedSaveFollowsRollbackAndKeepsLaterEdits(
-        delivery: RollbackDelivery, editAfterRevert: Bool
+        delivery: RollbackDelivery, action: AfterProvisionalRevert
     ) async {
         let original = EQProfile.flatParametric
         let initial = profileSnapshot([original], selected: original)
@@ -999,9 +1059,19 @@ struct SettingsIPCTests {
         controller.reconcileWithSnapshot()
         #expect(controller.hasUnsavedDraft)
 
+        if action == .editAndRevert || action == .inspectChannels { controller.draftProfile.preampDB = -12 }
         controller.revertDraft()
         #expect(!controller.hasUnsavedDraft)
-        if editAfterRevert { controller.draftProfile.preampDB = -10 }
+        switch action {
+        case .keep: break
+        case .edit: controller.draftProfile.preampDB = -10
+        case .editAndRevert:
+            controller.draftProfile.preampDB = -10
+            controller.revertDraft()
+        case .inspectChannels:
+            controller.draftChannelMode = .stereo
+            controller.draftChannelMode = .linked
+        }
         if delivery != .afterReply { model.accept(snapshot: initial) }
         if delivery == .beforeReplyAndReconcile { controller.reconcileWithSnapshot() }
         reply.resume(throwing: SettingsCommandFailure(message: "The renderer kept the previous profile."))
@@ -1010,8 +1080,8 @@ struct SettingsIPCTests {
             model.accept(snapshot: initial)
             controller.reconcileWithSnapshot()
         }
-        #expect(controller.draftProfile.preampDB == (editAfterRevert ? -10 : original.preampDB))
-        #expect(controller.hasUnsavedDraft == editAfterRevert)
+        #expect(controller.draftProfile.preampDB == (action == .edit ? -10 : original.preampDB))
+        #expect(controller.hasUnsavedDraft == (action == .edit))
     }
 
     @Test
@@ -1359,6 +1429,54 @@ struct SettingsIPCTests {
         #expect(response.fileImportSelection == selection)
         #expect(harness.model.snapshot.profiles == saved.profiles)
         #expect(harness.model.snapshot.programmeComparison == comparison)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor
+    func aTimedOutApplyFollowsTheReplacementRenderer(succeeds: Bool, receivesStartEvent: Bool) async throws {
+        let harness = try await PipeClientHarness(
+            label: "com.glasseq.tests.timeout-replacement", requestTimeout: .milliseconds(500))
+        defer { harness.tearDown() }
+        let original = EQProfile.flatParametric
+        let replacement = EQProfile.flatGraphic31
+        var initial = profileSnapshot([original, replacement], selected: original)
+        // The user can also choose the profile that was already playing before Apply.
+        initial.activeProfileID = replacement.id
+        harness.model.attach(client: harness.client, snapshot: initial)
+        let controller = SettingsController(model: harness.model)
+        controller.draftProfile.preampDB = -7.5
+        let edited = controller.draftProfile
+        let pending = Task { await controller.dispatch(.applyProfile(edited)) }
+        guard case let .request(token, id, .command, _) = try await harness.awaitMessage(at: 1) else {
+            Issue.record("Expected Apply")
+            return
+        }
+
+        var provisional = initial
+        provisional.profiles = [edited, replacement]
+        provisional.draftProfile = edited
+        provisional.activatingProfileID = edited.id
+        harness.client.handlePipeMessages([.event(sessionToken: token, event: .snapshotChanged(provisional))])
+        controller.reconcileWithSnapshot()
+        #expect(await pending.value == nil)
+        #expect(
+            try await harness.awaitMessage(at: 2)
+                == .request(sessionToken: token, id: id, kind: .cancel, command: nil))
+        #expect(controller.hasUnsavedDraft)
+
+        if receivesStartEvent {
+            var starting = provisional.runtime
+            starting.activatingProfileID = replacement.id
+            harness.client.handlePipeMessages([.event(sessionToken: token, event: .runtimeStateChanged(starting))])
+            controller.reconcileWithSnapshot()
+            #expect(controller.hasUnsavedDraft)
+        }
+        var settled = succeeds ? provisional : initial
+        settled.activatingProfileID = nil
+        harness.client.handlePipeMessages([.event(sessionToken: token, event: .snapshotChanged(settled))])
+        controller.reconcileWithSnapshot()
+        #expect(controller.draftProfile == edited)
+        #expect(controller.hasUnsavedDraft == !succeeds)
     }
 
     @Test @MainActor
@@ -2189,7 +2307,7 @@ private final class PipeClientHarness {
     let model = GlassEQSettingsViewModel()
     let client: SettingsPipeClient
 
-    init(label: String) async throws {
+    init(label: String, requestTimeout: Duration = .seconds(30)) async throws {
         readPump = SettingsPipeReadPump(label: label, onMessages: recorder.recordMessages, onEndOfFile: {})
         let launch = try #require(SettingsLaunchInfo(commandLineArguments: launchArguments()))
         let host = try ValidatedSettingsHost(launchInfo: launch) { pid in
@@ -2197,7 +2315,8 @@ private final class PipeClientHarness {
                 exists: true, bundleIdentifier: SettingsBundleIdentity.host, parentProcessIdentifier: pid)
         }
         client = SettingsPipeClient(
-            host: host, model: model, input: input.fileHandleForReading, output: pipe.fileHandleForWriting)
+            host: host, model: model, input: input.fileHandleForReading, output: pipe.fileHandleForWriting,
+            requestTimeout: requestTimeout)
         readPump.install(on: pipe.fileHandleForReading)
         async let snapshot = { @MainActor in
             try Task.checkCancellation()

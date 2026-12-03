@@ -36,19 +36,23 @@ public final class GlassEQSettingsViewModel {
     public var commandErrorMessage: String?
 
     private var client: (any SettingsCommanding)?
-    private enum DraftSave {
-        case pending(EQProfile)
-        case superseded(EQProfile)
+    private enum PublishedDraft {
+        case provisional(EQProfile)
         case confirmed(EQProfile)
     }
 
-    private var draftSave: DraftSave?
-    var unconfirmedDraft: EQProfile? {
-        switch draftSave {
-        case .pending(let draft), .superseded(let draft): draft
-        case .confirmed, nil: nil
-        }
+    // Another save can be awaiting validation while the host still renders an earlier edit.
+    private var submittedDraft: EQProfile?
+    private var publishedDraft: PublishedDraft?
+    private var provisionalDraft: EQProfile? {
+        guard case .provisional(let draft) = publishedDraft else { return nil }
+        return draft
     }
+
+    func hasUnconfirmedDraft(where matches: (EQProfile) -> Bool) -> Bool {
+        submittedDraft.map(matches) == true || provisionalDraft.map(matches) == true
+    }
+
     private var fileImportTask: Task<SettingsCommandResponse, Error>?
 
     public init(snapshot: SettingsSnapshotDTO = .disconnected, client: (any SettingsCommanding)? = nil) {
@@ -58,7 +62,7 @@ public final class GlassEQSettingsViewModel {
 
     public func attach(client: any SettingsCommanding, snapshot: SettingsSnapshotDTO) {
         self.client = client
-        draftSave = nil
+        trackDraftSave(nil)
         isConnected = true
         accept(snapshot: snapshot)
         commandErrorMessage = nil
@@ -66,7 +70,7 @@ public final class GlassEQSettingsViewModel {
 
     public func disconnect() {
         client = nil
-        draftSave = nil
+        trackDraftSave(nil)
         isConnected = false
         fileImportTask?.cancel()
     }
@@ -86,37 +90,53 @@ public final class GlassEQSettingsViewModel {
     }
 
     func trackDraftSave(_ draft: EQProfile?) {
-        draftSave = draft.map(DraftSave.pending)
+        submittedDraft = draft
+        if draft == nil { publishedDraft = nil }
         confirmDraftIfSaved()
     }
 
     func finishDraftSave(activation: SettingsProfileActivationOutcome?) {
-        guard let draft = unconfirmedDraft else { return }
         if activation == .superseded {
-            draftSave = .superseded(draft)
+            if let submittedDraft {
+                publishedDraft = .provisional(submittedDraft)
+                self.submittedDraft = nil
+            }
             confirmDraftIfSaved()
         } else {
-            draftSave = nil
+            submittedDraft = nil
+            if case .provisional = publishedDraft { publishedDraft = nil }
         }
     }
 
     func takeConfirmedDraft() -> EQProfile? {
-        guard case .confirmed(let draft) = draftSave else { return nil }
-        draftSave = nil
+        guard case .confirmed(let draft) = publishedDraft else { return nil }
+        publishedDraft = nil
         return draft
     }
 
     @discardableResult
     private func confirmDraftIfSaved() -> Bool {
-        guard snapshot.activatingProfileID == nil, let draft = unconfirmedDraft else { return false }
-        if case .pending = draftSave, !(snapshot.activeProfileMatchesLibrary && snapshot.activeProfileID == draft.id) {
+        guard let tracked = submittedDraft ?? provisionalDraft else { return false }
+        let stored = snapshot.profiles.first { $0.id == tracked.id }
+        let activating = snapshot.activatingProfileID
+        let target = activating ?? (snapshot.activeProfileMatchesLibrary ? snapshot.activeProfileID : nil)
+        let draft: EQProfile
+        if let submittedDraft, target == submittedDraft.id, submittedDraft.afterActivation.matchesEditorDraft(stored) {
+            self.submittedDraft = nil
+            draft = submittedDraft
+        } else if activating == nil, let provisionalDraft, provisionalDraft.afterActivation.matchesEditorDraft(stored) {
+            draft = provisionalDraft
+        } else {
             return false
         }
-        // A superseded edit can stay in the library after another profile starts playing.
-        let stored = snapshot.profiles.first { $0.id == draft.id }
-        guard draft.afterActivation.matchesEditorDraft(stored) else { return false }
+        if activating != nil {
+            // A timed-out request may never receive a supersession reply. The library stays
+            // provisional until the current renderer or its replacement finishes.
+            publishedDraft = .provisional(draft)
+            return false
+        }
         // The helper may receive another library change before the view handles this confirmation.
-        draftSave = .confirmed(draft)
+        publishedDraft = .confirmed(draft)
         return true
     }
 
