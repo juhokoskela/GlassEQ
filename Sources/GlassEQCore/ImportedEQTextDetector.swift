@@ -7,8 +7,11 @@ public enum ImportedEQTextDetector {
     public static func format(for text: String) -> ImportedEQTextFormat {
         var inferred = ImportedEQTextFormat.autoEQ
         var hasEqualizerAPOCommand = false
-        for line in text.lowercased().split(whereSeparator: \.isNewline) {
-            let content = line.drop(while: \.isWhitespace)
+        var remaining = text[...]
+        while !remaining.isEmpty {
+            let end = remaining.firstIndex(where: \.isNewline) ?? remaining.endIndex
+            let content = remaining[..<end].lowercased().drop(while: \.isWhitespace)
+            remaining = remaining[end...].dropFirst()
             let fields = content.drop(while: { $0 == "#" || $0 == "*" || $0.isWhitespace })
                 .split(maxSplits: 4) { $0 == ":" || $0.isWhitespace }
             let header = isREWHeader(fields)
