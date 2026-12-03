@@ -611,20 +611,24 @@ public struct SettingsPipeLineBuffer: Sendable {
         var lines: [Data] = []
         var start = chunk.startIndex
         while let newlineIndex = chunk[start...].firstIndex(of: 0x0A) {
-            buffer.append(chunk[start..<newlineIndex])
-            guard buffer.count + 1 <= maximumLineBytes else {
-                throw SettingsPipeError.frameTooLarge(byteCount: buffer.count + 1, maximum: maximumLineBytes)
+            let segment = chunk[start..<newlineIndex]
+            let lineBytes = buffer.count + segment.count + 1
+            guard lineBytes <= maximumLineBytes else {
+                throw SettingsPipeError.frameTooLarge(byteCount: lineBytes, maximum: maximumLineBytes)
             }
+            buffer.append(segment)
             if !buffer.isEmpty {
                 lines.append(buffer)
                 buffer = Data()
             }
             start = chunk.index(after: newlineIndex)
         }
-        buffer.append(chunk[start...])
-        guard bufferedByteCount <= maximumLineBytes else {
-            throw SettingsPipeError.frameTooLarge(byteCount: bufferedByteCount, maximum: maximumLineBytes)
+        let tail = chunk[start...]
+        let tailBytes = buffer.count + tail.count
+        guard tailBytes <= maximumLineBytes else {
+            throw SettingsPipeError.frameTooLarge(byteCount: tailBytes, maximum: maximumLineBytes)
         }
+        buffer.append(tail)
 
         return lines
     }

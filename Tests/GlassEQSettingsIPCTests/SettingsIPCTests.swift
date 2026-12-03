@@ -1232,6 +1232,16 @@ struct SettingsIPCTests {
         }
     }
 
+    @Test(arguments: ["3456", "345\n"])
+    func oversizedSegmentLeavesTheBufferedPrefixIntact(_ chunk: String) throws {
+        var buffer = SettingsPipeLineBuffer(maximumLineBytes: 4)
+        #expect(try buffer.append(Data("12".utf8)).isEmpty)
+        #expect(throws: SettingsPipeError.frameTooLarge(byteCount: 6, maximum: 4)) {
+            _ = try buffer.append(Data(chunk.utf8))
+        }
+        #expect(buffer.bufferedByteCount == 2)
+    }
+
     @Test
     func pipeReadPumpPreservesChunkOrder() throws {
         let first = SettingsPipeMessage.bootstrap(sessionToken: "token")
