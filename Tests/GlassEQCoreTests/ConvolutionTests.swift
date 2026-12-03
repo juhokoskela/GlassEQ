@@ -53,6 +53,22 @@ struct ConvolutionTests {
         }
     }
 
+    @Test(arguments: [46.875, 750.0, 18_000.0])
+    func curveCompilerInterpolatesDistinctNearbyFrequencies(_ frequency: Double) throws {
+        let points = [
+            EQMagnitudePoint(frequency: 1, gainDB: 0),
+            EQMagnitudePoint(frequency: frequency, gainDB: -6),
+            EQMagnitudePoint(frequency: frequency.nextUp.nextUp, gainDB: 6),
+            EQMagnitudePoint(frequency: 24_000, gainDB: 0),
+        ]
+        let midpointGain = MinimumPhaseFIRCompiler.interpolatedGainDB(frequency: frequency.nextUp, points: points)
+        #expect(abs(midpointGain) < 1e-10)
+
+        let impulse = try MinimumPhaseFIRCompiler.compile(points: points, sampleRate: 48_000)
+        let measuredGain = impulseMagnitudeDB(samples: impulse, frequency: frequency, sampleRate: 48_000)
+        #expect(abs(measuredGain + 6) < 0.001)
+    }
+
     @Test
     func curveCompilerUsesIdentityAboveRouteCeilingRegardlessOfPointOrder() throws {
         let sortedPoints = [
@@ -165,6 +181,20 @@ struct ConvolutionTests {
         }
     }
 
+    @Test
+    func packedRealPeakIncludesDCAndNyquist() throws {
+        let samples: [Float] = (0..<257).map { $0.isMultiple(of: 7) ? -0.5 : 1 }
+        let shifted = samples.enumerated().map { $0.offset.isMultiple(of: 2) ? $0.element : -$0.element }
+        let dc = try MinimumPhaseFIRCompiler.certifiedPeakMagnitudeDB(impulseResponse: samples, cancellationCheck: {})
+        let nyquist = try MinimumPhaseFIRCompiler.certifiedPeakMagnitudeDB(
+            impulseResponse: shifted, cancellationCheck: {})
+
+        let endpointGain = 20 * log10(Double(samples.reduce(0, +)))
+        #expect(dc >= endpointGain)
+        #expect(dc < endpointGain + 0.2)
+        #expect(abs(dc - nyquist) < 1e-10)
+    }
+
     private func expectCancelled(
         after limit: Int,
         sourceLocation: SourceLocation = #_sourceLocation,
@@ -240,6 +270,38 @@ struct ConvolutionTests {
         for index in samples.indices {
             #expect(abs(samples[index] - (index < impulse.count ? impulse[index] : 0)) < 0.000_01)
         }
+    }
+
+    @Test(arguments: [
+        (0, 1, 0), (1, 1, 0), (511, 511, 0), (512, 512, 0),
+        (513, 512, 1), (768, 512, 1), (769, 512, 2), (3_000, 512, 10), (16_384, 512, 62),
+    ])
+    func preparedKernelOmitsOnlyTrailingZeros(taps: Int, directCount: Int, tailPartitions: Int) throws {
+        var impulse = [Float](repeating: 0, count: PreparedConvolutionKernel.tapCount)
+        if taps > 0 { impulse[taps - 1] = .leastNormalMagnitude }
+        let kernel = try PreparedConvolutionKernel(impulseResponse: impulse)
+        #expect(kernel.directCoefficientsReversed.count == directCount)
+        #expect(kernel.tailPartitionCount == tailPartitions)
+        #expect(kernel.tailSpectrumReal.count == tailPartitions * PreparedConvolutionKernel.packedBinCount)
+        #expect(kernel.tailSpectrumImaginary.count == kernel.tailSpectrumReal.count)
+    }
+
+    @Test
+    func directOnlyKernelRepairsInvalidInputWithoutSchedulingTailWork() throws {
+        let kernel = try PreparedConvolutionKernel(impulseResponse: [0, 0.5])
+        var convolver = RealtimeHybridConvolver(kernel: kernel)
+        var samples = [Float](repeating: 0, count: 1_025)
+        samples[510] = .nan
+        samples[511] = 0.5
+        let diagnostics = samples.withUnsafeMutableBufferPointer {
+            convolver.processInterleavedChannel(
+                $0, frameCount: $0.count, channel: 0, channelCount: 1, preampLinearGain: 1)
+        }
+        #expect(diagnostics.nonFiniteSamples == 1)
+        #expect(diagnostics.workTiming.tailCompletionObservations == 0)
+        #expect(diagnostics.workTiming.tailScheduledWorkHostTicks == 0)
+        #expect(samples[512] == 0.25)
+        #expect(samples.enumerated().allSatisfy { $0 == 512 || $1 == 0 })
     }
 
     @Test

@@ -32,9 +32,15 @@ func runDSPBenchmark(curvePath: String?, maximumCallbackBudgetPercent: Double?) 
         return false
     }
 
+    var graphic = EQProfile.flatGraphic31
+    graphic.name = "Three adjusted bands"
+    graphic.filters[1].gainDB = 3
+    graphic.filters[8].gainDB = -4
+    graphic.filters[16].gainDB = -3
     var cases = [
         DSPBenchmarkCase(profile: .flatParametric, sampleRate: 48_000),
         DSPBenchmarkCase(profile: complexStereoProfile(), sampleRate: 48_000),
+        DSPBenchmarkCase(profile: graphic, sampleRate: 48_000),
     ]
     for rate in [48_000.0, 96_000, 192_000] {
         for profile in [EQProfile.flatGraphic31, convolutionProfile] {

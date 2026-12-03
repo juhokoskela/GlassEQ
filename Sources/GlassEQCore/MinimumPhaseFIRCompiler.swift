@@ -34,8 +34,8 @@ public enum MinimumPhaseFIRCompiler {
             nyquistFrequency: nyquist
         )
         try cancellationCheck()
-        let forward = try complexTransform(length: tapCount, direction: .forward)
-        let inverse = try complexTransform(length: tapCount, direction: .inverse, previous: forward)
+        let forward = try fourierTransform(length: tapCount, direction: .forward)
+        let inverse = try fourierTransform(length: tapCount, direction: .inverse, previous: forward)
         let halfCount = tapCount / 2
         var logMagnitudeReal = [Double](repeating: 0, count: tapCount)
         let zeroImaginary = [Double](repeating: 0, count: tapCount)
@@ -165,28 +165,21 @@ public enum MinimumPhaseFIRCompiler {
         while sampleCount < minimumSampleCount {
             sampleCount *= 2
         }
-        let transform = try complexTransform(length: sampleCount, direction: .forward)
+        let transform = try fourierTransform(length: sampleCount, direction: .forward, type: .complexReal)
         guard
-            let spectrum = try impulseSpectrum(
+            let peak = try sampledImpulsePeak(
                 impulseResponse, length: sampleCount, transform: transform, cancellationCheck: cancellationCheck
             )
         else { return .infinity }
-        var sampledPeak = 0.0
-        for index in spectrum.real.indices {
-            if index.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            sampledPeak = max(sampledPeak, hypot(spectrum.real[index], spectrum.imaginary[index]))
-        }
 
         // Bernstein's inequality bounds the unsampled response of this finite
         // trigonometric polynomial from its nearest oversampled FFT bin.
-        let l1BoundDB = 20 * log10(max(spectrum.l1Norm, .leastNonzeroMagnitude))
+        let l1BoundDB = 20 * log10(max(peak.l1Norm, .leastNonzeroMagnitude))
         let samplingCorrection = cos(Double.pi * Double(impulseResponse.count - 1) / Double(sampleCount))
         guard samplingCorrection.isFinite, samplingCorrection > 0 else {
             return l1BoundDB
         }
-        let sampledUpperBoundDB = 20 * log10(max(sampledPeak / samplingCorrection, .leastNonzeroMagnitude))
+        let sampledUpperBoundDB = 20 * log10(max(peak.magnitude / samplingCorrection, .leastNonzeroMagnitude))
         return min(sampledUpperBoundDB, l1BoundDB)
     }
 
@@ -235,9 +228,17 @@ public enum MinimumPhaseFIRCompiler {
 
         let lower = points[lowerIndex]
         let upper = points[upperIndex]
-        let lowerLog = log(lower.frequency)
-        let upperLog = log(upper.frequency)
-        let fraction = (log(frequency) - lowerLog) / (upperLog - lowerLog)
+        let width = upper.frequency - lower.frequency
+        let fraction: Double
+        if width <= lower.frequency * Double.ulpOfOne.squareRoot() {
+            // Subtracting rounded logarithms can erase the spacing between nearby frequencies.
+            fraction =
+                log1p((frequency - lower.frequency) / lower.frequency)
+                / log1p(width / lower.frequency)
+        } else {
+            let lowerLog = log(lower.frequency)
+            fraction = (log(frequency) - lowerLog) / (log(upper.frequency) - lowerLog)
+        }
         return lower.gainDB + (upper.gainDB - lower.gainDB) * fraction
     }
 
@@ -265,82 +266,51 @@ public enum MinimumPhaseFIRCompiler {
     }
 }
 
-struct ImpulseResponseSpectrum: Sendable {
-    private let sampleRate: Double
-    private let transformLength: Int
-    private let magnitudes: [Double]
-
-    init?(
-        impulseResponse: [Float],
-        sampleRate: Double,
-        cancellationCheck: @Sendable () throws -> Void
-    ) rethrows {
-        let transformLength = MinimumPhaseFIRCompiler.tapCount
-        guard sampleRate.isFinite, sampleRate > 0, !impulseResponse.isEmpty,
-            impulseResponse.count <= transformLength
-        else { return nil }
-
-        try cancellationCheck()
-        guard let transform = try? complexTransform(length: transformLength, direction: .forward),
-            let spectrum = try impulseSpectrum(
-                impulseResponse, length: transformLength, transform: transform, cancellationCheck: cancellationCheck
-            )
-        else { return nil }
-        var magnitudes = [Double](repeating: 0, count: transformLength / 2 + 1)
-        for index in magnitudes.indices {
-            if index.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            magnitudes[index] = hypot(spectrum.real[index], spectrum.imaginary[index])
-        }
-
-        self.sampleRate = sampleRate
-        self.transformLength = transformLength
-        self.magnitudes = magnitudes
-    }
-
-    func magnitudeDB(at frequency: Double) -> Double {
-        guard frequency.isFinite else {
-            return .nan
-        }
-        let boundedFrequency = min(max(frequency, 0), sampleRate / 2)
-        let bin = boundedFrequency * Double(transformLength) / sampleRate
-        let lowerIndex = min(Int(bin.rounded(.down)), magnitudes.count - 1)
-        let upperIndex = min(lowerIndex + 1, magnitudes.count - 1)
-        let fraction = bin - Double(lowerIndex)
-        let magnitude =
-            magnitudes[lowerIndex]
-            + (magnitudes[upperIndex] - magnitudes[lowerIndex]) * fraction
-        return 20 * log10(max(magnitude, .leastNonzeroMagnitude))
-    }
-}
-
-private func impulseSpectrum(
+private func sampledImpulsePeak(
     _ impulse: [Float], length: Int, transform: vDSP.DiscreteFourierTransform<Double>,
     cancellationCheck: @Sendable () throws -> Void
-) rethrows -> (real: [Double], imaginary: [Double], l1Norm: Double)? {
-    var real = [Double](repeating: 0, count: length)
+) rethrows -> (magnitude: Double, l1Norm: Double)? {
+    // vDSP's real transform takes alternating time samples in its split input.
+    var even = [Double](repeating: 0, count: length / 2)
+    var odd = even
     var l1Norm = 0.0
     for index in impulse.indices {
         if index.isMultiple(of: 256) { try cancellationCheck() }
         let sample = Double(impulse[index])
         guard sample.isFinite else { return nil }
-        real[index] = sample
+        if index.isMultiple(of: 2) {
+            even[index / 2] = sample
+        } else {
+            odd[index / 2] = sample
+        }
         l1Norm += abs(sample)
     }
     try cancellationCheck()
-    let spectrum = transform.transform(real: real, imaginary: [Double](repeating: 0, count: length))
+    let spectrum = transform.transform(real: even, imaginary: odd)
     try cancellationCheck()
-    return (spectrum.real, spectrum.imaginary, l1Norm)
+
+    // The real forward transform returns twice the DFT. Its first split pair
+    // holds the separate real DC and Nyquist bins.
+    let dc = spectrum.real[0]
+    let nyquist = spectrum.imaginary[0]
+    var peakPower = max(dc * dc, nyquist * nyquist)
+    for index in 1..<spectrum.real.count {
+        if index.isMultiple(of: 256) { try cancellationCheck() }
+        let real = spectrum.real[index]
+        let imaginary = spectrum.imaginary[index]
+        peakPower = max(peakPower, real * real + imaginary * imaginary)
+    }
+    return (peakPower.squareRoot() * 0.5, l1Norm)
 }
 
-private func complexTransform(
+private func fourierTransform(
     length: Int, direction: vDSP.FourierTransformDirection,
+    type: vDSP.DFTTransformType = .complexComplex,
     previous: vDSP.DiscreteFourierTransform<Double>? = nil
 ) throws -> vDSP.DiscreteFourierTransform<Double> {
     do {
         return try vDSP.DiscreteFourierTransform(
-            previousDFT: previous, count: length, direction: direction, transformType: .complexComplex,
+            previousDFT: previous, count: length, direction: direction, transformType: type,
             ofType: Double.self
         )
     } catch {

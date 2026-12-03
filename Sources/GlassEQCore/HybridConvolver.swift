@@ -13,12 +13,13 @@ struct PreparedConvolutionKernel: Sendable {
     static let tailPartitionFrames = 256
     static let transformFrames = tailPartitionFrames * 2
     static let packedBinCount = transformFrames / 2
-    static let tailPartitionCount = (tapCount - directTapCount) / tailPartitionFrames
 
+    let tailPartitionCount: Int
     let directCoefficientsReversed: [Float]
     let tailSpectrumReal: [Float]
     let tailSpectrumImaginary: [Float]
-    fileprivate let transform: RealFloatDFTSetup
+    // Only kernels with a tail collect input blocks and start FFT jobs.
+    fileprivate let transform: RealFloatDFTSetup?
 
     init(impulseResponse: [Float]) throws {
         guard !impulseResponse.isEmpty,
@@ -28,17 +29,25 @@ struct PreparedConvolutionKernel: Sendable {
             throw HybridConvolverError.invalidImpulseResponse
         }
 
-        var padded = [Float](repeating: 0, count: Self.tapCount)
-        padded.replaceSubrange(0..<impulseResponse.count, with: impulseResponse)
-        self.directCoefficientsReversed = Array(
-            padded[0..<Self.directTapCount].reversed()
-        )
+        let tapCount = (impulseResponse.lastIndex { $0 != 0 } ?? 0) + 1
+        let directCount = min(tapCount, Self.directTapCount)
+        self.directCoefficientsReversed = Array(impulseResponse.prefix(directCount).reversed())
+        let tailFrames = tapCount - directCount
+        self.tailPartitionCount = (tailFrames + Self.tailPartitionFrames - 1) / Self.tailPartitionFrames
+        guard tailPartitionCount > 0 else {
+            self.transform = nil
+            self.tailSpectrumReal = []
+            self.tailSpectrumImaginary = []
+            return
+        }
 
+        var padded = [Float](repeating: 0, count: directCount + tailPartitionCount * Self.tailPartitionFrames)
+        padded.replaceSubrange(0..<tapCount, with: impulseResponse.prefix(tapCount))
         let setup = try RealFloatDFTSetup()
         self.transform = setup
         var spectrumReal = [Float](
             repeating: 0,
-            count: Self.tailPartitionCount * Self.packedBinCount
+            count: tailPartitionCount * Self.packedBinCount
         )
         var spectrumImaginary = spectrumReal
         var inputEven = [Float](repeating: 0, count: Self.packedBinCount)
@@ -46,7 +55,7 @@ struct PreparedConvolutionKernel: Sendable {
         var outputReal = inputEven
         var outputImaginary = inputEven
 
-        for partition in 0..<Self.tailPartitionCount {
+        for partition in 0..<tailPartitionCount {
             let sourceStart = Self.directTapCount + partition * Self.tailPartitionFrames
             let destinationStart = partition * Self.packedBinCount
             padded.withUnsafeBufferPointer { source in
@@ -87,7 +96,7 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
         - inverseGuardFrames
 
     private let kernel: PreparedConvolutionKernel
-    private var scratch = ConvolutionScratch()
+    private var scratch: ConvolutionScratch
     private var directHistory: InlineArray<1024, Float> = .init(repeating: 0)
     private var directWriteIndex = 0
     private var tailInputBlock: InlineArray<256, Float> = .init(repeating: 0)
@@ -103,6 +112,7 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
 
     init(kernel: PreparedConvolutionKernel, prewarm: Bool = true) {
         self.kernel = kernel
+        self.scratch = ConvolutionScratch(partitionCount: kernel.tailPartitionCount)
         precondition(directHistory.count == PreparedConvolutionKernel.directTapCount * 2)
         precondition(tailInputBlock.count == PreparedConvolutionKernel.tailPartitionFrames)
         precondition(tailOverlap.count == PreparedConvolutionKernel.tailPartitionFrames)
@@ -133,7 +143,8 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
 
         directHistory[directWriteIndex] = input
         directHistory[directWriteIndex + PreparedConvolutionKernel.directTapCount] = input
-        let historyStart = directWriteIndex + 1
+        let directCount = kernel.directCoefficientsReversed.count
+        let historyStart = directWriteIndex + 1 + (PreparedConvolutionKernel.directTapCount - directCount)
         var directOutput: Float = 0
         kernel.directCoefficientsReversed.withUnsafeBufferPointer { coefficients in
             directHistory.span.withUnsafeBufferPointer { history in
@@ -143,7 +154,7 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
                     history.baseAddress! + historyStart,
                     1,
                     &directOutput,
-                    vDSP_Length(PreparedConvolutionKernel.directTapCount)
+                    vDSP_Length(directCount)
                 )
             }
         }
@@ -151,8 +162,10 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
             (directWriteIndex + 1)
             & (PreparedConvolutionKernel.directTapCount - 1)
 
-        tailInputBlock[tailInputCount] = input
-        tailInputCount += 1
+        if kernel.tailPartitionCount > 0 {
+            tailInputBlock[tailInputCount] = input
+            tailInputCount += 1
+        }
         let output = directOutput + tailOutput
         return (output.isFinite ? output : 0, encounteredNonFinite || !output.isFinite)
     }
@@ -226,7 +239,8 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
     }
 
     private mutating func prewarmAndReset() {
-        for _ in 0..<(PreparedConvolutionKernel.tailPartitionFrames * 3) {
+        let frames = kernel.tailPartitionCount == 0 ? 1 : PreparedConvolutionKernel.tailPartitionFrames * 3
+        for _ in 0..<frames {
             _ = processSample(0)
         }
         reset()
@@ -240,10 +254,10 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
             return false
         }
 
-        jobWorkNumerator += PreparedConvolutionKernel.tailPartitionCount * frameCount
+        jobWorkNumerator += kernel.tailPartitionCount * frameCount
         var didWork = false
         while jobWorkNumerator >= Self.partitionWorkFrames,
-            jobNextPartition < PreparedConvolutionKernel.tailPartitionCount
+            jobNextPartition < kernel.tailPartitionCount
         {
             jobWorkNumerator -= Self.partitionWorkFrames
             accumulateTailPartition(jobNextPartition)
@@ -251,7 +265,7 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
             didWork = true
         }
 
-        if jobNextPartition == PreparedConvolutionKernel.tailPartitionCount {
+        if jobNextPartition == kernel.tailPartitionCount {
             finishTailJob()
             let slackFrames = jobDueFrame - (absoluteFrame + Int64(frameCount))
             timing.merge(
@@ -268,14 +282,13 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
     private mutating func beginTailJob() {
         precondition(!jobActive)
         tailInputCount = 0
-        inputSpectrumWriteIndex =
-            (inputSpectrumWriteIndex + 1)
-            % PreparedConvolutionKernel.tailPartitionCount
+        inputSpectrumWriteIndex += 1
+        if inputSpectrumWriteIndex == kernel.tailPartitionCount { inputSpectrumWriteIndex = 0 }
         let destinationStart =
             inputSpectrumWriteIndex
             * PreparedConvolutionKernel.packedBinCount
         tailInputBlock.span.withUnsafeBufferPointer { source in
-            kernel.transform.forwardHalfPadded(
+            kernel.transform!.forwardHalfPadded(
                 source: source,
                 even: scratch.fftInputEven, odd: scratch.fftInputOdd,
                 tempReal: scratch.fftOutputReal, tempImaginary: scratch.fftOutputImaginary,
@@ -293,8 +306,8 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
     }
 
     private mutating func accumulateTailPartition(_ partition: Int) {
-        let partitionCount = PreparedConvolutionKernel.tailPartitionCount
-        let spectrumIndex = (inputSpectrumWriteIndex - partition + partitionCount) % partitionCount
+        let offset = inputSpectrumWriteIndex - partition
+        let spectrumIndex = offset >= 0 ? offset : offset + kernel.tailPartitionCount
         let inputStart = spectrumIndex * PreparedConvolutionKernel.packedBinCount
         let kernelStart = partition * PreparedConvolutionKernel.packedBinCount
 
@@ -327,7 +340,7 @@ struct RealtimeHybridConvolver: ~Copyable, Sendable {
     }
 
     private mutating func finishTailJob() {
-        kernel.transform.inverse(
+        kernel.transform!.inverse(
             real: UnsafeBufferPointer(scratch.accumulatorReal),
             imaginary: UnsafeBufferPointer(scratch.accumulatorImaginary),
             outputEven: scratch.inverseOutputEven,
@@ -446,9 +459,9 @@ struct ConvolutionScratch: ~Copyable, @unchecked Sendable {
     let inverseOutputEven: UnsafeMutableBufferPointer<Float>
     let inverseOutputOdd: UnsafeMutableBufferPointer<Float>
 
-    init() {
-        let bins = PreparedConvolutionKernel.packedBinCount
-        let spectrumBins = PreparedConvolutionKernel.tailPartitionCount * bins
+    init(partitionCount: Int) {
+        let bins = partitionCount > 0 ? PreparedConvolutionKernel.packedBinCount : 0
+        let spectrumBins = partitionCount * bins
         let storage = UnsafeMutableBufferPointer<Float>.allocate(capacity: 8 * bins + 2 * spectrumBins)
         storage.initialize(repeating: 0)
         var offset = 0

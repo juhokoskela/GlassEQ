@@ -69,12 +69,12 @@ public struct EQConfiguration: Equatable, Sendable {
 
 private struct RenderChannel: Sendable {
     let gain: Float
-    let filters: Range<Int>
+    let filterIndices: [Int]
 }
 
 public struct EQRenderConfiguration: Sendable {
     public let configuration: EQConfiguration
-    fileprivate let coefficients: [RenderBiquadCoefficients]
+    fileprivate let coefficients: [BiquadCoefficients]
     fileprivate let channels: [RenderChannel]
     let convolutionKernels: [PreparedConvolutionKernel]
 
@@ -120,11 +120,16 @@ public struct EQRenderConfiguration: Sendable {
     private init(configuration: EQConfiguration, kernels: [PreparedConvolutionKernel]) {
         self.configuration = configuration
         self.convolutionKernels = kernels
-        var coefficients: [RenderBiquadCoefficients] = []
+        var coefficients: [BiquadCoefficients] = []
         self.channels = configuration.channelConfigurations.map { channel in
             let start = coefficients.count
-            coefficients.append(contentsOf: channel.coefficients.map(RenderBiquadCoefficients.init))
-            return RenderChannel(gain: channel.preampLinearGain, filters: start..<coefficients.count)
+            coefficients.append(contentsOf: channel.coefficients)
+            // The first section also flushes tiny and nonfinite input. Later identity sections
+            // receive an already flushed sample. State slots stay aligned across profile edits.
+            let indices = channel.coefficients.indices.compactMap { index in
+                index == 0 || channel.coefficients[index] != .identity ? start + index : nil
+            }
+            return RenderChannel(gain: channel.preampLinearGain, filterIndices: indices)
         }
         self.coefficients = coefficients
     }
@@ -242,7 +247,7 @@ struct EQLinearRenderDiagnostics: Equatable, Sendable {
 public struct EQProcessor: ~Copyable, Sendable {
     public var configuration: EQConfiguration { prepared.configuration }
     private var prepared: EQRenderConfiguration
-    private var states: [BiquadState]
+    private var states: [RenderBiquadState]
     private var convolvers: ConvolverBank
 
     public var requiredWarmupFrames: Int {
@@ -258,7 +263,7 @@ public struct EQProcessor: ~Copyable, Sendable {
     /// Allocates and prewarms exclusive mutable state; call outside the render callback.
     public init(renderConfiguration: EQRenderConfiguration) {
         self.prepared = renderConfiguration
-        self.states = Array(repeating: BiquadState(), count: renderConfiguration.coefficients.count)
+        self.states = Array(repeating: RenderBiquadState(), count: renderConfiguration.coefficients.count)
         self.convolvers = ConvolverBank(kernels: renderConfiguration.convolutionKernels)
     }
 
@@ -270,12 +275,14 @@ public struct EQProcessor: ~Copyable, Sendable {
     public mutating func applyPreparedConfiguration(_ renderConfiguration: EQRenderConfiguration) {
         if configuration.channelCount != renderConfiguration.configuration.channelCount
             || configuration.sampleRate != renderConfiguration.configuration.sampleRate
-            || !prepared.channels.elementsEqual(renderConfiguration.channels, by: { $0.filters == $1.filters })
+            || !configuration.channelConfigurations.elementsEqual(
+                renderConfiguration.configuration.channelConfigurations,
+                by: { $0.coefficients.count == $1.coefficients.count })
         {
-            states = Array(repeating: BiquadState(), count: renderConfiguration.coefficients.count)
+            states = Array(repeating: RenderBiquadState(), count: renderConfiguration.coefficients.count)
         } else {
             for index in states.indices where prepared.coefficients[index] != renderConfiguration.coefficients[index] {
-                states[index] = BiquadState()
+                states[index] = RenderBiquadState()
             }
         }
         prepared = renderConfiguration
@@ -460,34 +467,60 @@ public struct EQProcessor: ~Copyable, Sendable {
     private static func processBiquadChannel(
         _ samples: UnsafeMutableBufferPointer<Float>, frameCount: Int, offset: Int, stride: Int,
         channel: RenderChannel,
-        coefficients: UnsafeBufferPointer<RenderBiquadCoefficients>,
-        states: UnsafeMutableBufferPointer<BiquadState>,
+        coefficients: UnsafeBufferPointer<BiquadCoefficients>,
+        states: UnsafeMutableBufferPointer<RenderBiquadState>,
         protectOutput: Bool
     ) -> UInt64 {
+        // Reuse each section's coefficients and state across four consecutive frames in sample order.
+        @inline(__always) func renderBlock(at start: Int, frames: Int) -> UInt64 {
+            var values = InlineArray<4, Float>(repeating: 0)
+            var nonFinite = InlineArray<4, Bool>(repeating: false)
+            for frame in 0..<frames {
+                let value = samples[start + frame * stride] * channel.gain
+                if !protectOutput, !value.isFinite {
+                    nonFinite[frame] = true
+                } else {
+                    values[frame] = value
+                }
+            }
+            for filter in channel.filterIndices {
+                let sectionCoefficients = coefficients[filter]
+                var state = states[filter]
+                for frame in 0..<frames {
+                    if protectOutput {
+                        values[frame] = state.process(values[frame], coefficients: sectionCoefficients)
+                    } else {
+                        let result = state.processWithDiagnostics(values[frame], coefficients: sectionCoefficients)
+                        values[frame] = result.sample
+                        nonFinite[frame] = nonFinite[frame] || result.encounteredNonFinite
+                    }
+                }
+                states[filter] = state
+            }
+            var count: UInt64 = 0
+            for frame in 0..<frames {
+                if protectOutput {
+                    let result = saturate(values[frame])
+                    values[frame] = result.sample
+                    if result.saturated { count += 1 }
+                } else if nonFinite[frame] {
+                    count += 1
+                }
+                samples[start + frame * stride] = values[frame]
+            }
+            return count
+        }
+
         var count: UInt64 = 0
         var index = offset
-        for _ in 0..<frameCount {
-            var value = samples[index] * channel.gain
-            if protectOutput {
-                for filter in channel.filters {
-                    value = states[filter].process(value, coefficients: coefficients[filter])
-                }
-                let protected = Self.saturate(value)
-                value = protected.sample
-                if protected.saturated { count += 1 }
-            } else {
-                var nonFinite = !value.isFinite
-                if nonFinite { value = 0 }
-                for filter in channel.filters {
-                    let result = states[filter].processWithDiagnostics(
-                        value, coefficients: coefficients[filter])
-                    value = result.sample
-                    nonFinite = nonFinite || result.encounteredNonFinite
-                }
-                if nonFinite { count += 1 }
-            }
-            samples[index] = value
-            index += stride
+        var remaining = frameCount
+        while remaining >= 4 {
+            count += renderBlock(at: index, frames: 4)
+            index += 4 * stride
+            remaining -= 4
+        }
+        if remaining > 0 {
+            count += renderBlock(at: index, frames: remaining)
         }
         return count
     }
