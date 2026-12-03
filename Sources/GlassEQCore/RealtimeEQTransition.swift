@@ -159,6 +159,11 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
 
     package mutating func applyIncomingComparison() {
         precondition(isEnteringComparison)
+        if entryDestination == .incumbent, blendedFrames == 1, incomingComparison?.usesReference == true {
+            // The rewind's next sample has zero incoming weight. Resume from that endpoint
+            // so changing from Filters off to EQ cannot step or fade the cancelled branch back in.
+            blendedFrames = 0
+        }
         entryDestination = .appliedProfile
         if blendedFrames <= 1 || incomingComparison?.usesReference == false {
             incomingComparison = nil

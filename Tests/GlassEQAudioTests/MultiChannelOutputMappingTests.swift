@@ -656,6 +656,46 @@ struct MultiChannelOutputMappingTests {
         #expect(!runtime.snapshotProgrammeComparison().isActive)
     }
 
+    @Test(arguments: [8_000.0, 48_000.0], [false, true])
+    func applyingOnTheLastRewindFrameCompletesTheReferenceFadeAtZero(
+        rate: Double, savedMatchesDraft: Bool
+    ) throws {
+        let draft = try EQRenderConfiguration.prepare(
+            profile: EQProfile(
+                name: "Gain IR", mode: .convolution, filters: [],
+                convolution: .impulseResponse(.init(sampleRate: rate, samples: [0.25]))),
+            sampleRate: rate, channelCount: 2)
+        let flat = try EQRenderConfiguration.prepare(profile: .flatParametric, sampleRate: rate, channelCount: 2)
+        let saved = savedMatchesDraft ? draft : flat
+        let runtime = SystemTapAudioEngine.AudioRuntime(
+            renderConfiguration: saved, inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
+            expectedCallbackFrames: 128, maxCallbackFrames: 480)
+        runtime.setOutputMuted(false)
+        func render(_ count: Int) -> [Float] { renderProgrammeAndAlerts(count, runtime: runtime) }
+        let equalized: Float = 0.125 * 0.25 + 0.125
+        let reference: Float = 0.25
+        let incumbent = savedMatchesDraft ? equalized : reference
+        try #require(render(1_024).last == incumbent)
+        runtime.publishPendingDSPConfig(draft, for: .compare)
+        runtime.setProgrammeComparisonSelection(.reference)
+        _ = render(16_383 + 8)
+        runtime.publishPendingDSPConfig(saved, for: .restore)
+        let last = try #require(render(7).last)
+        let fade = Int(rate / 100)
+        let lastWeight = EQTransitionRenderResult.blendWeight(frame: 1, count: fade)
+        try #require(abs(last - (incumbent + (reference - incumbent) * lastWeight)) < 0.000_001)
+        let applied = runtime.publishPendingDSPConfig(draft)
+        let samples = render(fade)
+        var maximumError: Float = 0
+        for frame in 0..<fade {
+            let weight = EQTransitionRenderResult.blendWeight(frame: frame, count: fade)
+            let expected = incumbent + (equalized - incumbent) * weight
+            maximumError = max(maximumError, abs(samples[2 * frame] - expected))
+        }
+        #expect(maximumError < 0.000_001)
+        #expect(runtime.dspTransitionProgress().hasCompleted(applied))
+    }
+
     enum AuditionReplacement: CaseIterable {
         case saved, differentProfile, apply, applyThroughQueuedComparison, restoreAfterQueuedComparison
         case applyAfterDone, applyAfterQueuedComparison
