@@ -1438,16 +1438,20 @@ struct SettingsIPCTests {
         #expect(enqueueCompletion.events.first?.isClosedPipePumpFailure == true)
     }
 
-    @Test
-    func orderedMainActorDeliveryPreservesCallbackOrder() {
+    @Test @MainActor
+    func orderedMainActorDeliveryPreservesCallbackOrder() async {
         let delivery = SettingsPipeOrderedMainActorDelivery()
-        let recorder = RecordedEvents<String>()
         let events = ["messages-1", "failure", "messages-2", "eof"]
+        var received: [String] = []
         for event in events {
-            delivery.enqueue { recorder.record(event) }
+            delivery.enqueue { received.append(event) }
         }
-        #expect(recorder.wait(for: events.count, timeout: .now() + 2))
-        #expect(recorder.events == events)
+        await withCheckedContinuation { drained in
+            DispatchQueue.main.async { drained.resume() }
+        }
+        withExtendedLifetime(delivery) {
+            #expect(received == events)
+        }
     }
 
     @Test @MainActor
