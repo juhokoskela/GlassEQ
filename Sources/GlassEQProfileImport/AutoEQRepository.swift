@@ -1,4 +1,5 @@
 import Foundation
+import GlassEQCore
 
 package struct AutoEQCatalogueEntry: Hashable, Identifiable, Sendable {
     package let name: String
@@ -17,6 +18,27 @@ package struct AutoEQCatalogueEntry: Hashable, Identifiable, Sendable {
 
     package var detail: String {
         form.map { "\(source) · \($0)" } ?? source
+    }
+
+    package static func matching(_ query: String, in entries: [Self]) -> [Self] {
+        guard !query.isEmpty else { return [] }
+        // Localized search can distinguish canonically equivalent spellings. NSString keeps them separate.
+        let sources = Set(entries.lazy.map { $0.source as NSString })
+        let matchingSources = sources.filter { $0.localizedStandardContains(query) }
+        let matchesModelNumber = headphoneModelNumberMatcher(
+            for: query, maximumUTF8Bytes: AutoEQCatalogueParser.maximumNameUTF8Bytes)
+        var directMatches: [Self] = []
+        var alternateMatches: [Self] = []
+        for entry in entries {
+            if (!matchingSources.isEmpty && matchingSources.contains(entry.source as NSString))
+                || entry.name.localizedStandardContains(query)
+            {
+                directMatches.append(entry)
+            } else if matchesModelNumber?(entry.name) == true {
+                alternateMatches.append(entry)
+            }
+        }
+        return directMatches + alternateMatches
     }
 }
 
@@ -53,7 +75,7 @@ package enum AutoEQRepositoryError: Error, LocalizedError, Equatable {
 
 package enum AutoEQCatalogueParser {
     package static let maximumEntryCount = 10_000
-    private static let maximumNameUTF8Bytes = 512
+    fileprivate static let maximumNameUTF8Bytes = 512
     private static let maximumPathUTF8Bytes = 2_048
     private static let maximumPathComponentUTF8Bytes = 512
 
@@ -109,11 +131,12 @@ package enum AutoEQCatalogueParser {
         for raw in path.split(separator: "/", omittingEmptySubsequences: false) {
             directoryName = raw.removingPercentEncoding
             let component = directoryName ?? String(raw)
-            let hasForbiddenCharacter =
-                raw.contains("?") || raw.contains("#")
-                || component.contains("/") || component.contains("\\")
-                || component.contains("?") || component.contains("#")
-                || component.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+            let hasForbiddenCharacter = component.unicodeScalars.contains { scalar in
+                switch scalar {
+                case "/", "\\", "?", "#": true
+                default: scalar.value < 0x20 || scalar.value == 0x7F
+                }
+            }
             guard !component.isEmpty, component.utf8.count <= maximumPathComponentUTF8Bytes,
                 component != ".", component != "..", !hasForbiddenCharacter
             else { return nil }

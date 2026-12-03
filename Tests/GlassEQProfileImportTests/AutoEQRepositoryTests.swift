@@ -6,6 +6,48 @@ import Testing
 @Suite
 struct AutoEQRepositoryTests {
     @Test
+    func catalogueSearchPreservesLocalizedSourceSpellingAndOrder() {
+        let sources = ["ガレージ", "ガレージ".decomposedStringWithCanonicalMapping]
+        let entries = sources.enumerated().map { index, source in
+            AutoEQCatalogueEntry(name: "Model", encodedResultPath: "source/model-\(index)", source: source, form: nil)
+        }
+        for catalogue in [entries, Array(entries.reversed())] {
+            let expected = catalogue.filter { $0.source.localizedStandardContains("カ") }
+            #expect(AutoEQCatalogueEntry.matching("カ", in: catalogue) == expected)
+        }
+    }
+
+    @Test(arguments: [
+        ("wh1000xm5", "Sony WH-1000XM5"),
+        ("WH 1000 XM5", "Sony WH-1000XM5"),
+        ("WH‑1000XM5", "Sony WH-1000XM5"),
+        ("Bohm B66", "BÖHM B-66"),
+    ])
+    func catalogueSearchFindsAlternateModelNumberSpellings(query: String, name: String) {
+        let entry = AutoEQCatalogueEntry(name: name, encodedResultPath: "test/model", source: "test", form: nil)
+
+        #expect(AutoEQCatalogueEntry.matching(query, in: [entry]) == [entry])
+    }
+
+    @Test
+    func catalogueSearchRanksDirectMatchesBeforeAlternateModelNumbers() throws {
+        let entries = try AutoEQCatalogueParser.parse(
+            """
+            - [Denon AH-D600](./test/denon)
+            - [Sennheiser HD 600](./test/hd600)
+            - [Reference](./HD-600/reference)
+            - [Sennheiser HD 600 (2020)](./test/2020)
+            - [Studio HD-600](./test/studio)
+            """)
+
+        #expect(
+            AutoEQCatalogueEntry.matching("HD-600", in: entries).map(\.name) == [
+                "Reference", "Studio HD-600", "Sennheiser HD 600", "Sennheiser HD 600 (2020)",
+            ])
+        #expect(AutoEQCatalogueEntry.matching("HD.600", in: entries).isEmpty)
+    }
+
+    @Test
     func autoEQCatalogueParserReadsRecommendedResults() throws {
         let markdown = """
             # Recommended Results

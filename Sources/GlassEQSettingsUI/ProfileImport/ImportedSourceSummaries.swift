@@ -3,7 +3,8 @@ import GlassEQProfileImport
 import SwiftUI
 
 struct ImportedImpulseResponseSummary: View {
-    @Binding var imported: ImportedImpulseResponse
+    let imported: ImportedImpulseResponse
+    let swapChannels: () -> Void
 
     var body: some View {
         ImportedSourceCard(
@@ -11,7 +12,7 @@ struct ImportedImpulseResponseSummary: View {
             note: localized(
                 "GlassEQ will convolve audio with these samples directly; it will not reconstruct or normalize the file."
             ),
-            swapChannels: imported.channels.count == 2 ? { imported.swapStereoChannels() } : nil
+            swapChannels: imported.channels.count == 2 ? swapChannels : nil
         ) {
             if imported.channels.count == 2 {
                 LabeledContent(localized("Left"), value: description(at: 0))
@@ -37,7 +38,8 @@ struct ImportedImpulseResponseSummary: View {
 }
 
 struct ImportedStereoTextPairSummary: View {
-    @Binding var imported: ImportedStereoTextPair
+    let imported: ImportedStereoTextPair
+    let swapChannels: () -> Void
 
     var body: some View {
         ImportedSourceCard(
@@ -45,7 +47,7 @@ struct ImportedStereoTextPairSummary: View {
             note: localized(
                 "GlassEQ parsed each file independently and will keep its filters and preamp on the assigned channel."
             ),
-            swapChannels: { imported.swapChannels() }
+            swapChannels: swapChannels
         ) {
             LabeledContent(localized("Left"), value: imported.leftFilename)
             LabeledContent(localized("Right"), value: imported.rightFilename)

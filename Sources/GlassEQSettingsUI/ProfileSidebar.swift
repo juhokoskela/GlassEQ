@@ -3,14 +3,35 @@ import SwiftUI
 
 struct ProfileSidebar: View {
     @Bindable var controller: SettingsController
+    let searchFocused: FocusState<Bool>.Binding
+    @State private var searchText = ""
 
     var body: some View {
+        ScrollViewReader { reader in
+            sidebar(reader)
+        }
+        // Removing the toggle after the column width modifier drops the width back to a system
+        // minimum, so the order here matters.
+        .toolbar(removing: .sidebarToggle)
+        .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
+    }
+
+    private func sidebar(_ reader: ScrollViewProxy) -> some View {
         let isReadOnly = controller.isEditingLocked
+        let isComparing = controller.isComparisonInProgress
         let selectedProfileID = controller.selectedProfileID
+        let profiles = controller.snapshot.profiles
+        let matches = EQProfile.matching(searchText, in: profiles)
+        let isFiltered = matches.count < profiles.count
+        let selectionIsVisible = !isFiltered || matches.contains { $0.id == selectedProfileID }
         let canDeleteSelectedProfile = controller.canDeleteProfile(selectedProfileID)
-        List(selection: selection) {
+        return List(selection: selection(isVisible: selectionIsVisible)) {
             Section(localized("Profiles")) {
-                ForEach(controller.snapshot.profiles) { profile in
+                if matches.isEmpty {
+                    Text(localized("No matching profiles"))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(matches) { profile in
                     ProfileRow(
                         profile: profile,
                         isSelected: profile.id == selectedProfileID,
@@ -18,6 +39,7 @@ struct ProfileSidebar: View {
                         isRunning: controller.snapshot.isRunning
                     )
                     .tag(profile.id)
+                    .selectionDisabled(isComparing && profile.id != selectedProfileID)
                     .contextMenu {
                         Button(localized("Duplicate Saved Profile")) {
                             controller.perform(.duplicateProfile(profile.id))
@@ -36,6 +58,11 @@ struct ProfileSidebar: View {
                 }
             }
         }
+        .onChange(of: selectionIsVisible ? selectedProfileID : nil, initial: true) { _, id in
+            if let id { reader.scrollTo(id) }
+        }
+        // Keep AppKit's row selection separate when switching between search results and the full library.
+        .id(isFiltered)
         .alert(
             localized("Discard unapplied changes?"),
             isPresented: $controller.isDiscardSelectionPresented, presenting: controller.pendingSelection
@@ -44,11 +71,15 @@ struct ProfileSidebar: View {
             Button(localized("Discard Changes"), role: .destructive) { controller.selectProfile(id) }
         }
         .listStyle(.sidebar)
-        .disabled(controller.isComparisonInProgress)
-        // Removing the toggle after the column width modifier drops the width back to a system
-        // minimum, so the order here matters.
-        .toolbar(removing: .sidebarToggle)
-        .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
+        .searchable(text: $searchText, placement: .sidebar, prompt: Text(localized("Search profiles")))
+        .searchFocused(searchFocused)
+        .onChange(of: selectedProfileID) {
+            if !selectionIsVisible { searchText = "" }
+        }
+        .onChange(of: isComparing && !selectionIsVisible) { _, isComparisonHidden in
+            if isComparisonHidden { searchText = "" }
+        }
+        .disabled(isComparing)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 4) {
                 Button(localized("New Profile"), systemImage: "plus") {
@@ -66,7 +97,7 @@ struct ProfileSidebar: View {
                 }
                 .buttonStyle(.borderless)
                 .help(localized("Duplicate Saved Profile"))
-                .disabled(isReadOnly)
+                .disabled(isReadOnly || !selectionIsVisible)
                 .accessibilityLabel(Text(localized("Duplicate Saved Profile")))
                 .accessibilityHint(Text(localized("Copies the saved version of the selected profile")))
 
@@ -81,7 +112,7 @@ struct ProfileSidebar: View {
                         ? localized("Delete profile")
                         : localized("Switch away from the active profile before deleting it")
                 )
-                .disabled(!canDeleteSelectedProfile)
+                .disabled(!canDeleteSelectedProfile || !selectionIsVisible)
                 .accessibilityLabel(Text(localized("Delete profile")))
                 .accessibilityHint(
                     Text(
@@ -97,10 +128,9 @@ struct ProfileSidebar: View {
         }
     }
 
-    // The list needs an optional selection, but the controller always has a selected profile.
-    private var selection: Binding<UUID?> {
+    private func selection(isVisible: Bool) -> Binding<UUID?> {
         Binding(
-            get: { controller.selectedProfileID },
+            get: { isVisible ? controller.selectedProfileID : nil },
             set: { id in
                 if let id { controller.requestSelection(id) }
             }

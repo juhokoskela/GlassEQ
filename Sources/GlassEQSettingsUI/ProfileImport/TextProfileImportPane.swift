@@ -7,12 +7,16 @@ struct TextProfileImportPane: View {
     var controller: SettingsController
     var model: ProfileImportModel
 
+    struct Draft {
+        var profileName = localized("Imported Profile")
+        var text = ""
+        var filename: String?
+        var impulseResponse: ImportedImpulseResponse?
+        var stereoTextPair: ImportedStereoTextPair?
+    }
+
+    @Binding var draft: Draft
     @Environment(\.dismiss) private var dismiss
-    @State private var profileName = localized("Imported Profile")
-    @State private var text = ""
-    @State private var importedFilename: String?
-    @State private var importedImpulseResponse: ImportedImpulseResponse?
-    @State private var importedStereoTextPair: ImportedStereoTextPair?
     @State private var fileSelectionTask: Task<Void, Never>?
 
     var body: some View {
@@ -45,8 +49,8 @@ struct TextProfileImportPane: View {
                 .disabled(fileSelectionTask != nil || model.isBusy)
                 .help(localized("Imports separate text or mono WAV files for the left and right channels"))
 
-                if let importedFilename {
-                    Text(importedFilename)
+                if let filename = draft.filename {
+                    Text(filename)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -62,7 +66,7 @@ struct TextProfileImportPane: View {
 
             Text(localized("Profile name"))
                 .font(.headline)
-            TextField(localized("Imported Profile"), text: $profileName)
+            TextField(localized("Imported Profile"), text: $draft.profileName)
                 .textFieldStyle(.roundedBorder)
             if let nameError = profileNameValidation.errorMessage {
                 Text(nameError)
@@ -72,23 +76,27 @@ struct TextProfileImportPane: View {
                     .accessibilityLabel(Text(localized("Profile name error: \(nameError)")))
             }
 
-            if let imported = Binding($importedImpulseResponse) {
-                ImportedImpulseResponseSummary(imported: imported)
-            } else if let imported = Binding($importedStereoTextPair) {
-                ImportedStereoTextPairSummary(imported: imported)
+            if let importedImpulseResponse = draft.impulseResponse {
+                ImportedImpulseResponseSummary(imported: importedImpulseResponse) {
+                    draft.impulseResponse?.swapStereoChannels()
+                }
+            } else if let importedStereoTextPair = draft.stereoTextPair {
+                ImportedStereoTextPairSummary(imported: importedStereoTextPair) {
+                    draft.stereoTextPair?.swapChannels()
+                }
             } else {
                 HStack {
                     Text(localized("Settings"))
                         .font(.headline)
                     Spacer()
-                    if !text.isEmpty {
+                    if !draft.text.isEmpty {
                         Text(detectedFormatLabel)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
 
-                TextEditor(text: $text)
+                TextEditor(text: editableText)
                     .font(.system(.body, design: .monospaced))
                     .scrollContentBackground(.hidden)
                     .padding(9)
@@ -111,13 +119,23 @@ struct TextProfileImportPane: View {
     }
 
     private var profileNameValidation: ProfileImportNameValidation {
-        ProfileImportNameValidation(profileName)
+        ProfileImportNameValidation(draft.profileName)
+    }
+
+    private var editableText: Binding<String> {
+        Binding {
+            draft.text
+        } set: { edited in
+            guard draft.text != edited else { return }
+            draft.filename = nil
+            draft.text = edited
+        }
     }
 
     private var hasImportSource: Bool {
-        importedImpulseResponse != nil
-            || importedStereoTextPair != nil
-            || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        draft.impulseResponse != nil
+            || draft.stereoTextPair != nil
+            || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var canImport: Bool {
@@ -128,12 +146,12 @@ struct TextProfileImportPane: View {
     }
 
     private var footerText: String {
-        if importedStereoTextPair != nil
-            || importedImpulseResponse?.sourceFileCount == 2
+        if draft.stereoTextPair != nil
+            || draft.impulseResponse?.sourceFileCount == 2
         {
             return localized("GlassEQ will combine the files as one stereo profile. Existing profiles are not changed.")
         }
-        if importedImpulseResponse != nil {
+        if draft.impulseResponse != nil {
             return localized(
                 "The imported impulse response keeps its original phase. Existing profiles are not changed.")
         }
@@ -141,7 +159,7 @@ struct TextProfileImportPane: View {
     }
 
     private var detectedFormat: SettingsImportFormat {
-        switch ImportedEQTextDetector.format(for: text) {
+        switch ImportedEQTextDetector.format(for: draft.text) {
         case .autoEQ: .autoEQ
         case .rew: .rew
         }
@@ -180,7 +198,7 @@ struct TextProfileImportPane: View {
             fileSelectionTask = nil
             if let selection = choice.selection {
                 apply(selection)
-            } else if choice.shouldClearExistingSelection {
+            } else if choice.shouldClearExistingSelection(hasFilePreview: draft.filename != nil) {
                 clearFileSelection()
             }
             model.errorMessage = choice.errorMessage
@@ -192,9 +210,9 @@ struct TextProfileImportPane: View {
 
         switch selection {
         case let .text(suggestedName, filename, importedText):
-            profileName = suggestedName
-            importedFilename = filename
-            text = importedText
+            draft.profileName = suggestedName
+            draft.filename = filename
+            draft.text = importedText
 
         case let .impulseResponse(profile, channels, sourceFileCount):
             guard
@@ -210,17 +228,17 @@ struct TextProfileImportPane: View {
                     .localizedDescription
                 return
             }
-            profileName = profile.name
-            importedFilename =
+            draft.profileName = profile.name
+            draft.filename =
                 sourceFileCount == 2
                 ? localized("2 files selected")
                 : imported.channels[0].filename
-            importedImpulseResponse = imported
+            draft.impulseResponse = imported
 
         case let .stereoText(profile, leftFilename, rightFilename):
-            profileName = profile.name
-            importedFilename = localized("2 files selected")
-            importedStereoTextPair = ImportedStereoTextPair(
+            draft.profileName = profile.name
+            draft.filename = localized("2 files selected")
+            draft.stereoTextPair = ImportedStereoTextPair(
                 profile: profile,
                 leftFilename: leftFilename,
                 rightFilename: rightFilename
@@ -229,17 +247,17 @@ struct TextProfileImportPane: View {
     }
 
     private func clearFileSelection() {
-        importedFilename = nil
-        importedImpulseResponse = nil
-        importedStereoTextPair = nil
-        text = ""
+        draft.filename = nil
+        draft.impulseResponse = nil
+        draft.stereoTextPair = nil
+        draft.text = ""
     }
 
     private func importSelectedProfile() {
         guard case let .valid(name) = profileNameValidation else {
             return
         }
-        if var profile = importedImpulseResponse?.profile ?? importedStereoTextPair?.profile {
+        if var profile = draft.impulseResponse?.profile ?? draft.stereoTextPair?.profile {
             profile.name = name
             model.commit(
                 preparing: { profile },
@@ -247,7 +265,7 @@ struct TextProfileImportPane: View {
                 onSuccess: { dismiss() }
             )
         } else {
-            let importedText = text
+            let importedText = draft.text
             let format = detectedFormat
             model.commit(
                 preparing: { importedText },
