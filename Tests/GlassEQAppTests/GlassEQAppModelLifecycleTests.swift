@@ -12,6 +12,116 @@ import Testing
 @MainActor
 @Suite
 struct GlassEQAppModelLifecycleTests {
+    @Test(arguments: [false, true])
+    func libraryPreviewShowsAssignmentsAndAnIncompatibleRestoredFallback(bypassed: Bool) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let output = makeOutput(uid: "desk", name: "Desk DAC")
+        let current = makeProfile(name: "Room speakers")
+        let fallback = makeProfile(name: "Night listening")
+        let incoming = makeImpulseResponseProfile(name: "Studio headphones", sampleRate: 96_000)
+        let profiles = [current, fallback, incoming]
+        let local = ProfileStore(
+            profiles: profiles, outputMappings: [.init(outputDeviceUID: output.uid, profileID: current.id)],
+            fallbackProfileID: fallback.id)
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(
+            store: local, initiallyBypassed: bypassed, storeURL: url, engine: engine,
+            lookup: FakeDefaultOutputLookup(.success(output)), observers: observers, outputDelay: .zero)
+        model.start()
+        observers.observers[0].emit(.success(output))
+        try #require(await waitUntil { model.currentOutputUID == output.uid && (bypassed || model.isRunning) })
+        defer { model.stop() }
+
+        let saved = ProfileStore(profiles: profiles, fallbackProfileID: incoming.id)
+        let backup = ProfileLibraryBackup(createdAt: Date(), appVersion: nil, profileStore: saved)
+        let preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+
+        #expect(preview.outputUID == output.uid && preview.processingSampleRate == (bypassed ? nil : 48_000))
+        #expect(
+            preview.mergeAssignments
+                == .init(fallbackName: fallback.name, assignedProfileName: current.name, incompatibleImpulseRate: nil))
+        #expect(
+            preview.replaceAssignments
+                == .init(
+                    fallbackName: incoming.name, assignedProfileName: nil,
+                    incompatibleImpulseRate: bypassed ? nil : 96_000))
+        _ = try await model.performSettingsCommand(.applyLibraryImport(.replace))
+        #expect(ProfilePersistence.load(from: url).store.profile(forOutputUID: output.uid) == incoming)
+        if bypassed {
+            #expect(engine.startCalls.isEmpty)
+        } else {
+            try #require(await waitUntil { model.lifecycleState == .stopped && engine.stopCallCount > 0 })
+            #expect(engine.holdsProcessingMute)
+        }
+    }
+
+    @Test
+    func addingAnotherInstallationsFactoryLibraryKeepsLocalChoicesAndFitsTheLimit() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let local = makeProfile(name: "Keep my speakers")
+        var current = ProfileStore()
+        current.profiles.append(local)
+        current.fallbackProfileID = local.id
+        current.outputMappings = [.init(outputDeviceUID: "speakers", profileID: local.id)]
+        current.fixedBuffers = []
+        let model = makeModel(store: current, storeURL: url)
+
+        // Recreate the identifiers carried on disk by a separate installation.
+        // Using the shared static presets for both libraries would hide per-process UUIDs.
+        var incoming = ProfileStore()
+        let tags = ["1F", "0A", "00"]
+        for (index, tag) in tags.enumerated() {
+            let prefix = "E584587F-AC62-8724-A29C-BB5A2E31" + tag
+            var profile = incoming.profiles[index]
+            profile.id = try #require(UUID(uuidString: prefix + "00"))
+            for band in profile.filters.indices {
+                let suffix = String(format: "%02X", band + 1)
+                profile.filters[band].id = try #require(UUID(uuidString: prefix + suffix))
+            }
+            profile.leftFilters = profile.filters
+            profile.rightFilters = profile.filters
+            incoming.profiles[index] = profile
+        }
+        incoming.profiles += (1...58).map { makeProfile(name: "Saved correction \($0)") }
+        incoming.fallbackProfileID = incoming.profiles[2].id
+        incoming.outputMappings = ["speakers", "headphones"].map {
+            .init(outputDeviceUID: $0, profileID: incoming.profiles[1].id)
+        }
+        incoming.fixedBuffers = []
+        let backup = ProfileLibraryBackup(createdAt: Date(), appVersion: nil, profileStore: incoming)
+        let file = url.deletingLastPathComponent().appending(path: "Studio.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try await LibraryBackupIO.saveBackup(backup, to: file)
+        let imported = try await LibraryBackupIO.read(from: file)
+        let preview = try await model.stageLibraryImport(imported, filename: file.lastPathComponent)
+
+        let summary = try #require(preview.merge)
+        #expect(summary.unchangedProfiles == 3 && summary.addedProfiles == 58 && summary.copiedProfiles == 0)
+        _ = try await model.performSettingsCommand(.applyLibraryImport(.merge))
+        let added = ProfilePersistence.load(from: url).store
+        #expect(added.profiles.count == 62 && added.fallbackProfileID == local.id)
+        #expect(added.profile(forOutputUID: "speakers") == local)
+        #expect(added.profile(forOutputUID: "headphones") == current.profiles[1])
+
+        // A legacy archive carries its original opaque IDs, including the fallback and assignments.
+        var legacy = imported
+        let legacyID = UUID()
+        legacy.profileStore.profiles[1].id = legacyID
+        legacy.profileStore.fallbackProfileID = legacyID
+        legacy.profileStore.outputMappings = [.init(outputDeviceUID: "headphones", profileID: legacyID)]
+        let legacyPreview = try await model.stageLibraryImport(legacy, filename: file.lastPathComponent)
+        #expect(legacyPreview.merge?.addedProfiles == 1)
+        _ = try await model.performSettingsCommand(.applyLibraryImport(.replace))
+        #expect(ProfilePersistence.load(from: url).store == legacy.profileStore)
+        let directory = LibraryBackupFile.automaticBackupsDirectory(besideStoreAt: url)
+        let outgoing = try #require(
+            try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        #expect(try ProfileLibraryBackupCodec.read(from: outgoing).profileStore == added)
+    }
+
     @Test
     func replaceBacksUpTheOutgoingLibraryAndPreservesStop() async throws {
         let url = temporaryAppStoreURL()
@@ -2847,6 +2957,57 @@ struct GlassEQAppModelLifecycleTests {
     }
 
     @Test
+    func settingsCopiesAndImportCollisionsFitCompleteGraphemesAroundGeneratedSuffixes() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let cluster = "👩🏽‍💻"
+        let limit = ProfilePersistence.maxProfileNameUTF8Bytes
+        let name = String(repeating: cluster, count: limit / cluster.utf8.count)
+        #expect(name.utf8.count == limit)
+        let source = makeProfile(name: name)
+        try ProfilePersistence.save(ProfileStore(profiles: [source], fallbackProfileID: source.id), to: url)
+        let model = makeModel(
+            loadFromDisk: true, bypassDefaults: InMemoryBypassDefaults(bypassed: false), storeURL: url)
+        let prefix = String(name.dropLast())
+
+        _ = try await model.performSettingsCommand(.duplicateProfile(source.id))
+        let first = model.draftProfile
+        #expect(first.name == prefix + " Copy")
+        #expect(first.id != source.id)
+        _ = try await model.performSettingsCommand(.duplicateProfile(source.id))
+        #expect(model.draftProfile.name == prefix + " Copy 2")
+        _ = try await model.performSettingsCommand(.duplicateProfile(first.id))
+        #expect(model.draftProfile.name == first.name + " Copy")
+
+        _ = try await model.performSettingsCommand(.importParsedProfile(source))
+        #expect(model.draftProfile.name == prefix + " 2")
+        _ = try await model.performSettingsCommand(
+            .importProfile(format: .autoEQ, name: name, text: "Filter 1: ON PK Fc 100 Hz Gain -1 dB Q 1"))
+        #expect(model.draftProfile.name == prefix + " 3")
+        #expect(model.profileStore.profiles.first == source)
+        #expect(await model.flushStoreBeforeQuit())
+        #expect(ProfilePersistence.load(from: url).store.profiles == model.profileStore.profiles)
+    }
+
+    @Test
+    func settingsImportRejectsAnOverlongSpellingThatMatchesAStoredName() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let count = ProfilePersistence.maxProfileNameUTF8Bytes / 2
+        let source = makeProfile(name: String(repeating: "é", count: count))
+        let invalid = makeProfile(name: String(repeating: "e\u{301}", count: count))
+        #expect(source.name == invalid.name)
+        #expect(invalid.name.utf8.count > ProfilePersistence.maxProfileNameUTF8Bytes)
+        let store = ProfileStore(profiles: [source], fallbackProfileID: source.id)
+        let model = makeModel(store: store, bypassDefaults: InMemoryBypassDefaults(bypassed: false), storeURL: url)
+
+        await #expect(throws: ProfileStoreValidationError.self) {
+            _ = try await model.performSettingsCommand(.importParsedProfile(invalid))
+        }
+        #expect(model.profileStore == store)
+    }
+
+    @Test
     func settingsDuplicateUsesExplicitProfileID() async throws {
         let first = makeProfile(name: "First")
         let second = makeProfile(name: "Second")
@@ -2934,6 +3095,29 @@ struct GlassEQAppModelLifecycleTests {
         #expect(engine.stopCallCount == 1)
         #expect(!model.isRunning)
         #expect(model.lifecycleState == .stopped)
+    }
+
+    @Test
+    func inaccessibleLibrarySurvivesEditsResetAndQuitAfterAccessReturns() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let store = ProfileStore(profiles: [makeProfile(name: "Room"), makeProfile(name: "Headphones")])
+        try ProfilePersistence.save(store, to: url)
+        let data = try Data(contentsOf: url)
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: directory.path)
+        let model = makeModel(loadFromDisk: true, storeURL: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+
+        let protection = model.settingsSnapshot().profileStoreProtection
+        #expect(protection.isProtected)
+        #expect(protection.resetButtonTitle.isEmpty)
+        #expect(!protection.canExportLibrary)
+        #expect(throws: SettingsCommandFailure.self) { try model.createProfile(kind: .parametric) }
+        await #expect(throws: SettingsCommandFailure.self) { try await model.resetUnsupportedProfileStore() }
+        #expect(await model.flushStoreBeforeQuit())
+        #expect(try Data(contentsOf: url) == data)
+        #expect(makeModel(loadFromDisk: true, storeURL: url).profileStore == store)
     }
 
     @Test

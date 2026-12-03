@@ -221,6 +221,7 @@ struct OutputTab: View {
             if let preview = controller.libraryImportPreview {
                 LibraryImportSheet(
                     preview: preview,
+                    output: snapshot.runtime,
                     hasUnsavedDraft: controller.hasUnsavedDraft,
                     onMerge: { controller.applyLibraryImport(.merge) },
                     onReplace: { controller.applyLibraryImport(.replace) },
