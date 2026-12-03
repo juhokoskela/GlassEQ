@@ -29,10 +29,12 @@ struct ProgrammeLoudnessGains: Equatable, Sendable {
 struct RealtimeProgrammeLoudnessMatcher: Sendable {
     private static let gatingBlockSegmentCount = 4
     private static let minimumGatedBlockCount = 4
+    private static let matchHoldSegmentCount = 25  // 2.5 seconds at 100 ms per segment.
     private static let maximumAttenuationDB = -60.0
 
     // Precomputed off the audio thread so the first gate never triggers lazy static initialization.
     private let absoluteGateEnergy: Double
+    private let matchedEnergyRatio: Double
     private var equalizedWeighting: [KWeightingChannel]
     private var referenceWeighting: [KWeightingChannel]
     // Each vector holds equalized and reference values for the same programme window.
@@ -45,7 +47,9 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
     private var storedSegmentCount = 0
     private var targetGains = SIMD2<Double>(repeating: 1)
     private var currentGains = SIMD2<Double>(repeating: 1)
-    private(set) var isReady = false
+    private var readySegmentsRemaining = 0
+
+    var isReady: Bool { readySegmentsRemaining > 0 }
 
     init(
         sampleRate: Double,
@@ -53,6 +57,7 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
         gainSmoothingSeconds: Double = 0.5
     ) {
         self.absoluteGateEnergy = pow(10, (-70.0 + 0.691) / 10)
+        self.matchedEnergyRatio = pow(10, 0.5 / 10)
         let validSampleRate =
             sampleRate.isFinite && sampleRate > 0
             ? sampleRate
@@ -83,7 +88,7 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
         storedSegmentCount = 0
         targetGains = .init(repeating: 1)
         currentGains = targetGains
-        isReady = false
+        readySegmentsRemaining = 0
     }
 
     mutating func observeFrame(
@@ -125,10 +130,11 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
         storedSegmentCount = min(storedSegmentCount + 1, segmentEnergy.count)
         segmentFrames = 0
         energyAccumulator = .zero
-        updateTargetGains()
+
+        updateProgrammeMatch()
     }
 
-    private mutating func updateTargetGains() {
+    private mutating func updateProgrammeMatch() {
         guard storedSegmentCount >= Self.gatingBlockSegmentCount else {
             return
         }
@@ -149,9 +155,12 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
                 absoluteGatedBlockCount += 1
             }
         }
-        guard absoluteGatedBlockCount > 0 else {
+        guard absoluteGatedBlockCount >= Self.minimumGatedBlockCount else {
+            readySegmentsRemaining = 0
             return
         }
+        // A loud transient can lift the relative gate above programme that is still audible.
+        readySegmentsRemaining = max(readySegmentsRemaining - 1, 0)
 
         let relativeGate =
             absoluteGatedJointEnergy
@@ -175,7 +184,10 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
             return
         }
 
-        isReady = true
+        let outputEnergy = gatedEnergy * currentGains * currentGains
+        if max(outputEnergy.x, outputEnergy.y) <= min(outputEnergy.x, outputEnergy.y) * matchedEnergyRatio {
+            readySegmentsRemaining = Self.matchHoldSegmentCount
+        }
         let differenceDB = 10 * log10(gatedEnergy.x / gatedEnergy.y)
         // Never boost the quieter branch: matching by attenuation preserves the profile's
         // available headroom and cannot manufacture a new clipping path.

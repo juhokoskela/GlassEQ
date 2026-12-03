@@ -429,7 +429,388 @@ struct MultiChannelOutputMappingTests {
         #expect(result.saturated == 0)
     }
 
+    @Test(arguments: [12.0, 60.0, 120.0])
+    func systemSoundFadeReachesTheSettledGainOnBothChannels(decibels: Double) {
+        let high = Float(pow(10, decibels / 20))
+        let low = Float(pow(10, -decibels / 20))
+        let input: Float = 0.5 / high
+        let target = (left: low, right: high)
+        let settled = mixedInput(
+            input: [input, input], inputChannelLayout: [2], samples: [0, 0],
+            frameCount: 1, channelCount: 2, sourceChannelOffset: 0, preampGains: target
+        )
+        let crossing = mixedInput(
+            input: Array(repeating: input, count: 10), inputChannelLayout: [2],
+            samples: Array(repeating: 0, count: 10), frameCount: 5, channelCount: 2, sourceChannelOffset: 0,
+            preampGains: (left: high, right: low), incomingPreampGains: target,
+            transition: EQTransitionRenderResult(blendStartFrame: -1, blendFrameCount: 3)
+        )
+        #expect(Array(crossing.samples[..<4]) == [input * high, input * low, input * high, input * low])
+        let midpoint = Float((Double(high) + Double(low)) * 0.5) * input
+        #expect(abs(crossing.samples[4] - midpoint) <= midpoint.ulp)
+        #expect(abs(crossing.samples[5] - midpoint) <= midpoint.ulp)
+        #expect(Array(crossing.samples[6...]) == settled.samples + settled.samples)
+        #expect(crossing.saturated == 0)
+    }
+
+    @Test(arguments: [nil, 0, 1] as [Int?])
+    func comparisonRendersTheLatestDraftAndBranch(framesIntoSavedReturn: Int?) throws {
+        let rate = 16_000.0
+        let saved = try EQRenderConfiguration.prepare(profile: .flatParametric, sampleRate: rate, channelCount: 2)
+        let runtime = SystemTapAudioEngine.AudioRuntime(
+            renderConfiguration: saved, inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
+            expectedCallbackFrames: 1_024, maxCallbackFrames: 1_024)
+        runtime.setOutputMuted(false)
+
+        func comparison(_ gain: Double) throws -> EQRenderConfiguration {
+            try .prepare(
+                profile: EQProfile(
+                    name: "Filters off", mode: .parametric, preampDB: gain,
+                    filters: [.init(kind: .highPass, frequency: 1_000)]), sampleRate: rate, channelCount: 2)
+        }
+        func render(_ frames: Int) -> [Float] {
+            var lastFrame: [Float] = []
+            _ = withMappedBuffers(channelLayout: [2, 2], frames: frames, prefill: 0.25) { input in
+                let output = withMappedBuffers(channelLayout: [2], frames: frames) { buffers in
+                    runtime.render(
+                        inputData: UnsafePointer(input.unsafeMutablePointer), inputTime: AudioTimeStamp(),
+                        outputData: buffers.unsafeMutablePointer, outputTime: AudioTimeStamp())
+                }
+                lastFrame = Array(output[0].suffix(2))
+            }
+            return lastFrame
+        }
+
+        var adoptedReturn: DSPTransitionProgress.Target?
+        if let framesIntoSavedReturn {
+            let first = runtime.publishPendingDSPConfig(try comparison(-12), for: .compare)
+            _ = render(1_024)
+            #expect(runtime.dspTransitionProgress().hasCompleted(first))
+            runtime.setProgrammeComparisonSelection(.reference)
+            _ = render(160)
+            let savedTarget = runtime.publishPendingDSPConfig(saved, for: .restore)
+            if framesIntoSavedReturn > 0 {
+                _ = render(framesIntoSavedReturn)
+                adoptedReturn = savedTarget
+            }
+        }
+
+        let newest = runtime.publishPendingDSPConfig(try comparison(-6), for: .compare)
+        runtime.setProgrammeComparisonSelection(.reference)
+        var settled = render(1_024)
+        if let adoptedReturn {
+            let progress = runtime.dspTransitionProgress()
+            #expect(progress.hasCompleted(adoptedReturn))
+            #expect(!progress.hasCompleted(newest))
+            settled = render(1_024)
+        }
+        #expect(runtime.dspTransitionProgress().hasCompleted(newest))
+        #expect(runtime.snapshotProgrammeComparison().isActive)
+        let referenceAndAlert = Float(pow(10, -6.0 / 20)) * 0.5
+        #expect(settled == [referenceAndAlert, referenceAndAlert])
+    }
+
+    @Test(arguments: [0, 1, 2_560, 16_383, 16_384])
+    func closingAnUnheardImpulseAuditionKeepsProgrammeAndAlertsOnTheSavedProfile(framesBeforeClose: Int) throws {
+        let rate = 48_000.0
+        let saved = try EQRenderConfiguration.prepare(profile: .flatParametric, sampleRate: rate, channelCount: 2)
+        let draft = EQProfile(
+            name: "Boosted IR", mode: .convolution, preampDB: 6.020_599_913, filters: [],
+            convolution: .impulseResponse(.init(sampleRate: rate, samples: [2])))
+        let prepared = try EQRenderConfiguration.prepare(profile: draft, sampleRate: rate, channelCount: 2)
+        let runtime = SystemTapAudioEngine.AudioRuntime(
+            renderConfiguration: saved, inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
+            expectedCallbackFrames: 128, maxCallbackFrames: 480)
+        runtime.setOutputMuted(false)
+
+        func render(_ count: Int) -> [Float] { renderProgrammeAndAlerts(count, runtime: runtime) }
+        try #require(render(1_024).last == 0.25)
+        let unheard = runtime.publishPendingDSPConfig(prepared, for: .compare)
+        #expect(render(framesBeforeClose).allSatisfy { $0 == 0.25 })
+        #expect(!runtime.dspTransitionProgress().hasCompleted(unheard))
+        let restore = runtime.publishPendingDSPConfig(saved, for: .restore)
+        #expect(render(1_440).allSatisfy { $0 == 0.25 })
+        #expect(runtime.dspTransitionProgress().hasCompleted(restore))
+        #expect(!runtime.snapshotProgrammeComparison().isActive)
+        runtime.drainDSPConfigBoxes()
+        #expect(render(16).allSatisfy { $0 == 0.25 })
+    }
+
+    @Test
+    func aNewComparisonWaitsForItsOwnLoudnessMatchWhileTheSavedBankWarms() throws {
+        let rate = 16_000.0
+        let flat = try EQRenderConfiguration.prepare(profile: .flatParametric, sampleRate: rate, channelCount: 2)
+        let saved = try EQRenderConfiguration.prepare(
+            profile: EQProfile(
+                name: "Saved IR", mode: .convolution, filters: [],
+                convolution: .impulseResponse(.init(sampleRate: rate, samples: [1]))),
+            sampleRate: rate, channelCount: 2)
+        let runtime = SystemTapAudioEngine.AudioRuntime(
+            renderConfiguration: saved, inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
+            expectedCallbackFrames: 128, maxCallbackFrames: 128)
+        runtime.setOutputMuted(false)
+        func renderTone(blocks: Int) {
+            for _ in 0..<blocks {
+                _ = withMappedBuffers(channelLayout: [2, 2], frames: 128, prefill: 0) { input in
+                    let programme = input[0].mData!.assumingMemoryBound(to: Float.self)
+                    for frame in 0..<128 {
+                        let sample = Float(0.125 * sin(Double(frame) * .pi / 8))
+                        programme[frame * 2] = sample
+                        programme[frame * 2 + 1] = sample
+                    }
+                    _ = withMappedBuffers(channelLayout: [2], frames: 128) { output in
+                        runtime.render(
+                            inputData: UnsafePointer(input.unsafeMutablePointer), inputTime: AudioTimeStamp(),
+                            outputData: output.unsafeMutablePointer, outputTime: AudioTimeStamp())
+                    }
+                }
+            }
+        }
+        let first = runtime.publishPendingDSPConfig(flat, for: .compare)
+        renderTone(blocks: 512)
+        try #require(runtime.dspTransitionProgress().hasCompleted(first))
+        try #require(runtime.snapshotProgrammeComparison().isReady)
+        let restore = runtime.publishPendingDSPConfig(saved, for: .restore)
+        #expect(!runtime.snapshotProgrammeComparison().isReady)
+        renderTone(blocks: 1)
+        let next = runtime.publishPendingDSPConfig(flat, for: .compare)
+        runtime.setProgrammeComparisonSelection(.reference)
+        renderTone(blocks: 13)
+        #expect(runtime.dspTransitionProgress().hasCompleted(first))
+        #expect(!runtime.dspTransitionProgress().hasCompleted(restore))
+        #expect(!runtime.snapshotProgrammeComparison().isReady)
+        #expect(runtime.snapshotProgrammeComparison().selection == .reference)
+        renderTone(blocks: 640)
+        #expect(runtime.dspTransitionProgress().hasCompleted(next))
+        #expect(runtime.snapshotProgrammeComparison().isReady)
+        #expect(runtime.snapshotProgrammeComparison().selection == .reference)
+    }
+
+    enum FiltersOffExit: CaseIterable { case done, doneAfterEarlierApply, applySaved, applyDraft }
+
+    @Test(
+        arguments: FiltersOffExit.allCases,
+        [2_560, 16_383 + 240, 16_383 + 479].flatMap { frames in
+            [[16], [17, 255, 1, 257, 480]].map { (frames, $0) }
+        })
+    func leavingFiltersOffDuringEntryUsesTheRequestedBank(
+        exit: FiltersOffExit, schedule: (Int, [Int])
+    ) throws {
+        let (entryFrames, chunks) = schedule
+        let rate = 48_000.0
+        let draft = try EQRenderConfiguration.prepare(
+            profile: EQProfile(
+                name: "Gain IR", mode: .convolution, filters: [],
+                convolution: .impulseResponse(.init(sampleRate: rate, samples: [0.25]))),
+            sampleRate: rate, channelCount: 2)
+        let flat = try EQRenderConfiguration.prepare(profile: .flatParametric, sampleRate: rate, channelCount: 2)
+        let restoring = exit == .done || exit == .doneAfterEarlierApply
+        let saved = exit == .applyDraft ? flat : draft
+        let runtime = SystemTapAudioEngine.AudioRuntime(
+            renderConfiguration: saved, inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
+            expectedCallbackFrames: 128, maxCallbackFrames: 480)
+        runtime.setOutputMuted(false)
+        func render(_ count: Int) -> [Float] { renderProgrammeAndAlerts(count, runtime: runtime, chunks: chunks) }
+        let equalized: Float = 0.125 * 0.25 + 0.125
+        let filtersOff: Float = 0.25
+        let savedLevel = exit == .applyDraft ? filtersOff : equalized
+        try #require(render(1_024).last == savedLevel)
+        if exit == .doneAfterEarlierApply {
+            runtime.publishPendingDSPConfig(draft, for: .compare)
+            _ = render(1)
+            runtime.publishPendingDSPConfig(draft)
+        }
+        runtime.publishPendingDSPConfig(draft, for: .compare)
+        runtime.setProgrammeComparisonSelection(.reference)
+        _ = render(entryFrames)
+        let target = runtime.publishPendingDSPConfig(draft, for: restoring ? .restore : .activate)
+
+        let warmup = 16_383
+        let fade = 480
+        let fadeStart = entryFrames - warmup
+        let heard = fadeStart > 1
+        let framesToApply = max(-fadeStart, 0) + fade
+        let rendered = render(framesToApply)
+        var maximumError: Float = 0
+        for frame in 0..<framesToApply {
+            let bankWeight: Float
+            let branchWeight: Float
+            if restoring {
+                bankWeight = heard ? EQTransitionRenderResult.blendWeight(frame: fadeStart - 1 - frame, count: fade) : 0
+                branchWeight = 1
+            } else {
+                bankWeight = EQTransitionRenderResult.blendWeight(frame: fadeStart + frame, count: fade)
+                branchWeight = heard ? 1 - EQTransitionRenderResult.blendWeight(frame: frame, count: fade) : 0
+            }
+            let incoming = equalized + (filtersOff - equalized) * branchWeight
+            let expected = savedLevel + (incoming - savedLevel) * bankWeight
+            for sample in rendered[frame * 2..<frame * 2 + 2] {
+                maximumError = max(maximumError, abs(sample - expected))
+            }
+        }
+        #expect(maximumError < 0.000_001)
+        if !restoring { #expect(runtime.dspTransitionProgress().hasCompleted(target)) }
+        // Cover the whole former second warm-up, during which a cancelled Filters off could play.
+        #expect(render(warmup + 2 * fade).allSatisfy { $0 == equalized })
+        #expect(runtime.dspTransitionProgress().hasCompleted(target))
+        #expect(!runtime.snapshotProgrammeComparison().isActive)
+    }
+
+    @Test(arguments: [8_000.0, 48_000.0], [false, true])
+    func applyingOnTheLastRewindFrameCompletesTheReferenceFadeAtZero(
+        rate: Double, savedMatchesDraft: Bool
+    ) throws {
+        let draft = try EQRenderConfiguration.prepare(
+            profile: EQProfile(
+                name: "Gain IR", mode: .convolution, filters: [],
+                convolution: .impulseResponse(.init(sampleRate: rate, samples: [0.25]))),
+            sampleRate: rate, channelCount: 2)
+        let flat = try EQRenderConfiguration.prepare(profile: .flatParametric, sampleRate: rate, channelCount: 2)
+        let saved = savedMatchesDraft ? draft : flat
+        let runtime = SystemTapAudioEngine.AudioRuntime(
+            renderConfiguration: saved, inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
+            expectedCallbackFrames: 128, maxCallbackFrames: 480)
+        runtime.setOutputMuted(false)
+        func render(_ count: Int) -> [Float] { renderProgrammeAndAlerts(count, runtime: runtime) }
+        let equalized: Float = 0.125 * 0.25 + 0.125
+        let reference: Float = 0.25
+        let incumbent = savedMatchesDraft ? equalized : reference
+        try #require(render(1_024).last == incumbent)
+        runtime.publishPendingDSPConfig(draft, for: .compare)
+        runtime.setProgrammeComparisonSelection(.reference)
+        _ = render(16_383 + 8)
+        runtime.publishPendingDSPConfig(saved, for: .restore)
+        let last = try #require(render(7).last)
+        let fade = Int(rate / 100)
+        let lastWeight = EQTransitionRenderResult.blendWeight(frame: 1, count: fade)
+        try #require(abs(last - (incumbent + (reference - incumbent) * lastWeight)) < 0.000_001)
+        let applied = runtime.publishPendingDSPConfig(draft)
+        let samples = render(fade)
+        var maximumError: Float = 0
+        for frame in 0..<fade {
+            let weight = EQTransitionRenderResult.blendWeight(frame: frame, count: fade)
+            let expected = incumbent + (equalized - incumbent) * weight
+            maximumError = max(maximumError, abs(samples[2 * frame] - expected))
+        }
+        #expect(maximumError < 0.000_001)
+        #expect(runtime.dspTransitionProgress().hasCompleted(applied))
+    }
+
+    enum AuditionReplacement: CaseIterable {
+        case saved, differentProfile, apply, applyThroughQueuedComparison, restoreAfterQueuedComparison
+        case applyAfterDone, applyAfterQueuedComparison
+    }
+
+    @Test(arguments: AuditionReplacement.allCases)
+    func replacingAPartlyAudibleAuditionKeepsBothSignalsOnTheRequestedFade(
+        replacement: AuditionReplacement
+    ) throws {
+        let rate = 48_000.0
+        let saved = try EQRenderConfiguration.prepare(profile: .flatParametric, sampleRate: rate, channelCount: 2)
+        func impulse(gain: Double, tap: Float) throws -> EQRenderConfiguration {
+            let profile = EQProfile(
+                name: "IR", mode: .convolution, preampDB: gain, filters: [],
+                convolution: .impulseResponse(.init(sampleRate: rate, samples: [tap])))
+            return try .prepare(profile: profile, sampleRate: rate, channelCount: 2)
+        }
+        let audition = try impulse(gain: 6.020_599_913, tap: 2)
+        let other = try impulse(gain: -6.020_599_913, tap: 0.5)
+        let runtime = SystemTapAudioEngine.AudioRuntime(
+            renderConfiguration: saved, inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
+            expectedCallbackFrames: 128, maxCallbackFrames: 480)
+        runtime.setOutputMuted(false)
+
+        func render(_ count: Int) -> [Float] { renderProgrammeAndAlerts(count, runtime: runtime) }
+        func audible(_ frame: Int) -> Float {
+            0.25 + 0.5 * EQTransitionRenderResult.blendWeight(frame: frame, count: 480)
+        }
+        try #require(render(1_024).last == 0.25)
+        let entering = runtime.publishPendingDSPConfig(audition, for: .compare)
+        let before = try #require(render(16_383 + 240).last)
+        try #require(abs(before - audible(239)) < 0.000_001)
+        let appliesForward =
+            replacement == .apply || replacement == .applyThroughQueuedComparison
+            || replacement == .restoreAfterQueuedComparison
+        func queueDiscardedComparison() {
+            _ = runtime.publishPendingDSPConfig(other, for: .compare)
+            runtime.setProgrammeComparisonSelection(.reference)
+            runtime.drainDSPConfigBoxes()
+        }
+        let applied = try impulse(gain: 6.020_599_913, tap: 2)
+        let destination =
+            switch replacement {
+            case .apply, .applyThroughQueuedComparison, .restoreAfterQueuedComparison: applied
+            case .differentProfile: other
+            case .saved, .applyAfterDone, .applyAfterQueuedComparison: saved
+            }
+        var target = runtime.publishPendingDSPConfig(destination)
+        if replacement == .applyThroughQueuedComparison || replacement == .restoreAfterQueuedComparison {
+            queueDiscardedComparison()
+            target = runtime.publishPendingDSPConfig(
+                applied, for: replacement == .restoreAfterQueuedComparison ? .restore : .activate)
+        }
+        let first = render(120)
+        if replacement == .applyAfterQueuedComparison {
+            queueDiscardedComparison()
+            _ = render(1)
+        }
+        if replacement == .applyAfterDone || replacement == .applyAfterQueuedComparison {
+            target = runtime.publishPendingDSPConfig(applied)
+        }
+        let second = render(120)
+        for i in first.indices {
+            let frame = i / 2
+            let firstFrame = appliesForward ? 240 + frame : 239 - frame
+            let secondFrame: Int
+            switch replacement {
+            case .apply, .applyThroughQueuedComparison, .restoreAfterQueuedComparison: secondFrame = 360 + frame
+            case .applyAfterDone: secondFrame = 120 + frame
+            case .applyAfterQueuedComparison: secondFrame = 119 + frame
+            case .saved, .differentProfile: secondFrame = 119 - frame
+            }
+            #expect(abs(first[i] - audible(firstFrame)) < 0.000_001)
+            #expect(abs(second[i] - audible(secondFrame)) < 0.000_001)
+        }
+        #expect(!runtime.dspTransitionProgress().hasCompleted(entering))
+        #expect(runtime.dspTransitionProgress().hasCompleted(target) == appliesForward)
+        let settled = try #require(render(18_000).last)
+        let expected: Float =
+            switch replacement {
+            case .saved: 0.25
+            case .differentProfile: 0.09375
+            case .apply, .applyThroughQueuedComparison, .restoreAfterQueuedComparison, .applyAfterDone,
+                .applyAfterQueuedComparison:
+                0.75
+            }
+        #expect(abs(settled - expected) < 0.000_001)
+        #expect(runtime.dspTransitionProgress().hasCompleted(target))
+        #expect(!runtime.snapshotProgrammeComparison().isActive)
+        runtime.drainDSPConfigBoxes()
+    }
+
     // MARK: - Helpers
+
+    private func renderProgrammeAndAlerts(
+        _ total: Int, runtime: SystemTapAudioEngine.AudioRuntime, chunks: [Int] = [17, 255, 1, 257, 480]
+    ) -> [Float] {
+        var samples: [Float] = []
+        var block = 0
+        var remaining = total
+        while remaining > 0 {
+            let frames = min(chunks[block % chunks.count], remaining)
+            _ = withMappedBuffers(channelLayout: [2, 2], frames: frames, prefill: 0.125) { input in
+                let output = withMappedBuffers(channelLayout: [2], frames: frames) { buffers in
+                    runtime.render(
+                        inputData: UnsafePointer(input.unsafeMutablePointer), inputTime: AudioTimeStamp(),
+                        outputData: buffers.unsafeMutablePointer, outputTime: AudioTimeStamp())
+                }
+                samples += output[0]
+            }
+            remaining -= frames
+            block += 1
+        }
+        return samples
+    }
 
     /// Builds an AudioBufferList with one garbage-prefilled buffer per channelLayout entry,
     /// runs the body against it, and returns the resulting buffer contents.
@@ -559,6 +940,15 @@ struct MultiChannelOutputMappingTests {
             }
         }
         return (samples, saturated)
+    }
+}
+
+private extension SystemTapAudioEngine.AudioRuntime {
+    @discardableResult
+    func publishPendingDSPConfig(
+        _ config: EQRenderConfiguration, for purpose: SystemTapAudioEngine.DSPPublication = .activate
+    ) -> DSPTransitionProgress.Target {
+        publishPendingDSPConfig(EQProcessor(renderConfiguration: config), for: purpose)
     }
 }
 

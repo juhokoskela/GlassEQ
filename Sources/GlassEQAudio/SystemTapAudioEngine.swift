@@ -673,24 +673,35 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         }
     }
 
+    enum DSPPublication {
+        case activate, compare, restore
+    }
+
+    private struct AppliedAudition {
+        let audioID: UInt64
+        let activationID: UInt64
+    }
+
+    private enum AuditionAction {
+        case none, begin(UInt64), apply(AppliedAudition)
+    }
+
     // Heap-allocated manually via UnsafeMutablePointer<PreparedDSPConfigSlot> off the render thread
     // and deinitialized/deallocated exclusively in releaseDSPConfigBox on non-realtime threads.
     // Avoiding ARC class ownership ensures the audio thread can never retain, release, or destroy a slot.
     private struct PreparedDSPConfigSlot: ~Copyable {
         let transitionID: UInt64
         var processor: EQProcessor?
-        let startsComparison: Bool
+        let audition: AuditionAction
         let systemSoundPreampGains: (left: Float, right: Float)
         var retiredProcessor: EQProcessor?
         var nextRetiredPointer: UInt = 0
 
-        init(config: EQRenderConfiguration, transitionID: UInt64, startsComparison: Bool) {
-            self.startsComparison = startsComparison
+        init(processor: consuming EQProcessor, transitionID: UInt64, audition: AuditionAction) {
+            self.audition = audition
             self.transitionID = transitionID
-            self.processor = EQProcessor(renderConfiguration: config)
-            self.systemSoundPreampGains = SystemTapAudioEngine.systemSoundPreampGains(
-                for: config
-            )
+            self.systemSoundPreampGains = SystemTapAudioEngine.systemSoundPreampGains(for: processor.configuration)
+            self.processor = consume processor
         }
     }
 
@@ -794,14 +805,16 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         private let outputLead = DurationTotals()
         private let outputMutedForTransition = Atomic<Bool>(true)
         private let outputIsMuted = Atomic<Bool>(true)
-        private let programmeComparisonSelection = Atomic<UInt>(
-            UInt(EQProgrammeComparisonSelection.equalized.rawValue)
-        )
+        private let filtersOffComparisonID = Atomic<UInt64>(0)
         private let programmeComparisonActive = Atomic<Bool>(false)
-        private let programmeComparisonReady = Atomic<Bool>(false)
+        private let readyComparisonID = Atomic<UInt64>(0)
         private let pendingDSPConfigPointer = Atomic<UInt>(0)
         private let retiredDSPConfigHeadPointer = Atomic<UInt>(0)
         private var activeDSPConfigPointer: UInt = 0
+        // Only the serialized publisher and off-thread reclamation access these entries. Each
+        // live audition slot owns one entry; equal audio configurations share an ID.
+        private var auditionConfigurations: [UInt64: (id: UInt64, configuration: EQConfiguration)] = [:]
+        private var appliedAudition: AppliedAudition?
         private var nextDSPTransitionID: UInt64 = 0
         private let publishedDSPTransition = Atomic<UInt64>(0)
         private let completedDSPTransitions = Atomic<UInt64>(0)
@@ -842,7 +855,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 sampleRate: self.sampleRate
             )
             self.activeSystemSoundPreampGains = SystemTapAudioEngine.systemSoundPreampGains(
-                for: renderConfiguration
+                for: renderConfiguration.configuration
             )
         }
 
@@ -1051,11 +1064,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 outputTime: outputTime
             )
             prepareDSPAndOutputFade()
-            if programmeComparisonActive.load(ordering: .relaxed) {
-                dspTransition.setProgrammeComparisonSelection(
-                    selectedProgrammeComparisonBranch()
-                )
-            }
+            updateProgrammeComparisonSelection()
             let sampleCount = frameCount * channelCount
             scratchSamples.withUnsafeMutableBufferPointer { scratch in
                 let samples = UnsafeMutableBufferPointer(
@@ -1076,13 +1085,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                     channelCount: channelCount
                 )
                 renderWorkTiming = transitionResult.workTiming
-                if transitionResult.programmeComparison.isActive
-                    || programmeComparisonActive.load(ordering: .relaxed)
-                {
-                    publishProgrammeComparisonSnapshot(
-                        transitionResult.programmeComparison
-                    )
-                }
                 if transitionResult.saturatedSamples > 0 {
                     saturatedSamples.wrappingAdd(
                         transitionResult.saturatedSamples,
@@ -1133,6 +1135,13 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                     to: outputBuffers
                 )
                 finishDSPTransition(&transitionResult)
+                if transitionResult.programmeComparison.isActive
+                    || programmeComparisonActive.load(ordering: .relaxed)
+                {
+                    publishProgrammeComparisonSnapshot(
+                        transitionResult.programmeComparison
+                    )
+                }
             }
             #if DEBUG
                 if !freezePlayedFramesForTesting.load(ordering: .relaxed) {
@@ -1294,12 +1303,34 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
 
         @discardableResult
         func publishPendingDSPConfig(
-            _ config: EQRenderConfiguration, startsComparison: Bool = false
+            _ processor: consuming EQProcessor, for purpose: DSPPublication
         ) -> DSPTransitionProgress.Target {
+            drainRetiredDSPConfigBoxes()
             let target = nextDSPTransitionTarget()
+            let configuration = processor.configuration
+            let matchingID = auditionConfigurations.values.first { $0.configuration == configuration }?.id
+            let audition: AuditionAction
+            switch purpose {
+            case .compare:
+                let id = matchingID ?? target.id
+                auditionConfigurations[target.id] = (id, configuration)
+                audition = .begin(id)
+            case .activate:
+                appliedAudition = matchingID.map { AppliedAudition(audioID: $0, activationID: target.id) }
+                audition = appliedAudition.map(AuditionAction.apply) ?? .none
+            case .restore:
+                // Done may replace a queued second Compare before the first Apply is rendered.
+                // Only an audition that predates that Apply may continue toward the saved bank.
+                if let appliedAudition, appliedAudition.audioID == matchingID {
+                    audition = .apply(appliedAudition)
+                } else {
+                    audition = .none
+                }
+            }
             let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>.allocate(capacity: 1)
             pointer.initialize(
-                to: PreparedDSPConfigSlot(config: config, transitionID: target.id, startsComparison: startsComparison))
+                to: PreparedDSPConfigSlot(
+                    processor: consume processor, transitionID: target.id, audition: audition))
             let rawPointer = UInt(bitPattern: pointer)
             let oldPointer = pendingDSPConfigPointer.exchange(
                 rawPointer,
@@ -1313,10 +1344,8 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         func setProgrammeComparisonSelection(
             _ selection: EQProgrammeComparisonSelection
         ) {
-            programmeComparisonSelection.store(
-                UInt(selection.rawValue),
-                ordering: .releasing
-            )
+            let id = selection == .reference ? publishedDSPTransition.load(ordering: .acquiring) : 0
+            filtersOffComparisonID.store(id, ordering: .releasing)
         }
 
         func dspTransitionProgress() -> DSPTransitionProgress {
@@ -1327,10 +1356,12 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         }
 
         func snapshotProgrammeComparison() -> EQProgrammeComparisonSnapshot {
-            EQProgrammeComparisonSnapshot(
+            let published = publishedDSPTransition.load(ordering: .acquiring)
+            return EQProgrammeComparisonSnapshot(
                 isActive: programmeComparisonActive.load(ordering: .acquiring),
-                isReady: programmeComparisonReady.load(ordering: .acquiring),
-                selection: selectedProgrammeComparisonBranch()
+                isReady: published != 0 && readyComparisonID.load(ordering: .acquiring) == published,
+                selection: published != 0 && filtersOffComparisonID.load(ordering: .acquiring) == published
+                    ? .reference : .equalized
             )
         }
 
@@ -1343,6 +1374,10 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             releaseDSPConfigBox(
                 pendingDSPConfigPointer.exchange(0, ordering: .acquiringAndReleasing)
             )
+            drainRetiredDSPConfigBoxes()
+        }
+
+        private func drainRetiredDSPConfigBoxes() {
             var rawPointer = retiredDSPConfigHeadPointer.exchange(
                 0,
                 ordering: .acquiringAndReleasing
@@ -1359,27 +1394,39 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         }
 
         private func beginPendingDSPTransitionIfPossible() {
-            guard activeDSPConfigPointer == 0,
-                !dspTransition.isTransitioning
-            else {
-                return
-            }
-            let rawPointer = pendingDSPConfigPointer.exchange(
-                0,
-                ordering: .acquiringAndReleasing
-            )
-            guard rawPointer != 0,
-                let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer)
-            else {
-                return
-            }
+            guard !dspTransition.isTransitioning || dspTransition.isEnteringComparison,
+                pendingDSPConfigPointer.load(ordering: .acquiring) != 0
+            else { return }
+            // Only the owner of the claimed slot can inspect its intent. A newer publication
+            // can replace a queued slot at any point, including while a rewind is in progress.
+            let rawPointer = pendingDSPConfigPointer.exchange(0, ordering: .acquiringAndReleasing)
+            guard let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer) else { return }
 
-            guard pointer.pointee.processor != nil else {
-                pushRetiredDSPConfigBox(rawPointer)
-                return
+            if let entering = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: activeDSPConfigPointer) {
+                if case .apply(let requested) = pointer.pointee.audition,
+                    case .begin(let current) = entering.pointee.audition, requested.audioID == current,
+                    entering.pointee.transitionID < requested.activationID
+                {
+                    dspTransition.applyIncomingComparison()
+                    // The running bank already owns the matching filter history. Its Apply slot
+                    // now owns retirement and the completion ID, including reclamation of its unused copy.
+                    pushRetiredDSPConfigBox(activeDSPConfigPointer)
+                    activeDSPConfigPointer = rawPointer
+                    return
+                }
+                guard dspTransition.canWithdrawIncomingComparison else {
+                    dspTransition.reverseComparisonEntry()
+                    let restored = pendingDSPConfigPointer.compareExchange(
+                        expected: 0, desired: rawPointer, ordering: .acquiringAndReleasing)
+                    if !restored.exchanged { pushRetiredDSPConfigBox(rawPointer) }
+                    return
+                }
+                dspTransition.withdrawIncomingComparison(into: &entering.pointee.processor)
+                pushRetiredDSPConfigBox(activeDSPConfigPointer)
+                activeDSPConfigPointer = 0
             }
             let didBegin: Bool
-            if pointer.pointee.startsComparison {
+            if case .begin = pointer.pointee.audition {
                 didBegin = dspTransition.beginProgrammeComparison(equalizedProcessor: &pointer.pointee.processor)
             } else {
                 didBegin = dspTransition.beginTransition(to: &pointer.pointee.processor)
@@ -1392,7 +1439,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         }
 
         private func finishDSPTransition(_ result: inout EQTransitionRenderResult) {
-            guard result.completedTransition else { return }
+            guard result.retiredProcessor != nil else { return }
             // Every adopted bank retains its publication slot until the retired processor returns.
             precondition(activeDSPConfigPointer != 0)
             let rawPointer = activeDSPConfigPointer
@@ -1400,24 +1447,30 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer)!
             let transitionID = pointer.pointee.transitionID
             pointer.pointee.retiredProcessor = result.retiredProcessor.take()
-            activeSystemSoundPreampGains = pointer.pointee.systemSoundPreampGains
+            if result.completedTransition { activeSystemSoundPreampGains = pointer.pointee.systemSoundPreampGains }
             pushRetiredDSPConfigBox(rawPointer)
-            completedDSPTransitions.store(transitionID, ordering: .releasing)
+            if result.completedTransition { completedDSPTransitions.store(transitionID, ordering: .releasing) }
         }
 
-        private func selectedProgrammeComparisonBranch() -> EQProgrammeComparisonSelection {
-            EQProgrammeComparisonSelection(
-                rawValue: UInt8(
-                    programmeComparisonSelection.load(ordering: .acquiring)
-                )
-            ) ?? .equalized
+        private func updateProgrammeComparisonSelection() {
+            guard dspTransition.isProgrammeComparisonActive else { return }
+            let published = publishedDSPTransition.load(ordering: .acquiring)
+            let slot = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: activeDSPConfigPointer)
+            let audition = slot?.pointee.transitionID ?? completedDSPTransitions.load(ordering: .relaxed)
+            guard audition == published else { return }
+            let filtersOff = filtersOffComparisonID.load(ordering: .acquiring) == audition
+            // A picker event belongs to the published session, including while its slot waits
+            // for adoption. A later selection cannot retarget an older bank that is finishing.
+            guard publishedDSPTransition.load(ordering: .acquiring) == published else { return }
+            dspTransition.setProgrammeComparisonSelection(filtersOff ? .reference : .equalized)
         }
 
         private func publishProgrammeComparisonSnapshot(
             _ snapshot: EQProgrammeComparisonSnapshot
         ) {
             programmeComparisonActive.store(snapshot.isActive, ordering: .releasing)
-            programmeComparisonReady.store(snapshot.isReady, ordering: .releasing)
+            let readyID = snapshot.isReady ? completedDSPTransitions.load(ordering: .relaxed) : 0
+            readyComparisonID.store(readyID, ordering: .releasing)
         }
 
         private func incomingSystemSoundPreampGains() -> (left: Float, right: Float)? {
@@ -1460,6 +1513,9 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 let pointer = UnsafeMutablePointer<PreparedDSPConfigSlot>(bitPattern: rawPointer)
             else {
                 return
+            }
+            if case .begin = pointer.pointee.audition {
+                auditionConfigurations[pointer.pointee.transitionID] = nil
             }
             pointer.deinitialize(count: 1)
             pointer.deallocate()
@@ -2296,26 +2352,30 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     public func updateDSP(
         profile: EQProfile
     ) -> DSPTransitionProgress.Target? {
-        publishDSP(profile, startsComparison: false)
+        publishDSP(profile, for: .activate)
     }
 
     @discardableResult
     public func beginProgrammeComparison(profile: EQProfile) -> Bool {
-        !profile.isBypassed && publishDSP(profile, startsComparison: true) != nil
+        !profile.isBypassed && publishDSP(profile, for: .compare) != nil
     }
 
-    private func publishDSP(_ profile: EQProfile, startsComparison: Bool) -> DSPTransitionProgress.Target? {
+    @discardableResult
+    public func endProgrammeComparison(restoring profile: EQProfile) -> DSPTransitionProgress.Target? {
+        publishDSP(profile, for: .restore)
+    }
+
+    private func publishDSP(_ profile: EQProfile, for purpose: DSPPublication) -> DSPTransitionProgress.Target? {
         guard let (runtime, activeProfile) = control.withLock({ $0.active.map { ($0.runtime, $0.profile) } }),
             let config = try? Self.prepareDSP(
                 profile, sampleRate: runtime.sampleRate, channelCount: runtime.channelCount)
         else { return nil }
 
+        var processor: EQProcessor? = EQProcessor(renderConfiguration: config)
         return control.withLock { state in
             guard state.active?.runtime === runtime, state.active?.profile == activeProfile else { return nil }
-            runtime.setProgrammeComparisonSelection(.equalized)
-            runtime.drainDSPConfigBoxes()
-            let target = runtime.publishPendingDSPConfig(config, startsComparison: startsComparison)
-            if !startsComparison { state.active?.profile = profile }
+            let target = runtime.publishPendingDSPConfig(processor.take()!, for: purpose)
+            if purpose != .compare { state.active?.profile = profile }
             return target
         }
     }
@@ -2959,15 +3019,15 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
     }
 
     static func systemSoundPreampGains(
-        for configuration: EQRenderConfiguration
+        for configuration: EQConfiguration
     ) -> (left: Float, right: Float) {
-        guard !configuration.configuration.isBypassed else {
+        guard !configuration.isBypassed else {
             return (left: 1, right: 1)
         }
-        let channels = configuration.configuration.channelConfigurations
+        let channels = configuration.channelConfigurations
         let left =
             channels.first?.preampLinearGain
-            ?? configuration.configuration.preampLinearGain
+            ?? configuration.preampLinearGain
         let right =
             channels.count > 1
             ? channels[1].preampLinearGain
@@ -3369,13 +3429,14 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             }
             let gain = channel == 1 ? preampGains.right : preampGains.left
             let targetGain = channel == 1 ? targetPreampGains.right : targetPreampGains.left
-            let isBlending = incomingPreampGains != nil
-            let gainDelta = targetGain - gain
             for frame in 0..<min(frameCount, source.frameCount) {
-                let effectiveGain =
-                    isBlending
-                    ? gain + gainDelta * transition.incomingBlendWeight(frameOffset: frame)
-                    : gain
+                let effectiveGain: Float
+                if gain != targetGain {
+                    let weight = transition.incomingBlendWeight(frameOffset: frame)
+                    effectiveGain = (1 - weight) * gain + weight * targetGain
+                } else {
+                    effectiveGain = gain
+                }
                 let additionalSample = source.data[frame * source.stride] * effectiveGain
                 guard additionalSample != 0 else {
                     continue

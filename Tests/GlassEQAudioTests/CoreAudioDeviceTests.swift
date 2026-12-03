@@ -530,7 +530,7 @@ struct CoreAudioDeviceTests {
             channelCount: 2
         )
 
-        let gains = SystemTapAudioEngine.systemSoundPreampGains(for: configuration)
+        let gains = SystemTapAudioEngine.systemSoundPreampGains(for: configuration.configuration)
 
         #expect(abs(gains.left - Float(pow(10, -6.0 / 20))) < 0.000_001)
         #expect(abs(gains.right - Float(pow(10, -12.0 / 20))) < 0.000_001)
@@ -551,7 +551,7 @@ struct CoreAudioDeviceTests {
             channelCount: 2
         )
 
-        let gains = SystemTapAudioEngine.systemSoundPreampGains(for: configuration)
+        let gains = SystemTapAudioEngine.systemSoundPreampGains(for: configuration.configuration)
 
         #expect(gains.left == 1)
         #expect(gains.right == 1)
