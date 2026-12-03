@@ -5,22 +5,70 @@ import GlassEQSettingsIPC
 import GlassEQSettingsUI
 import UniformTypeIdentifiers
 
+extension SettingsLibraryImportMode {
+    func selectsProfile(_ profile: EQProfile, replacing current: EQProfile) -> Bool {
+        self == .replace || profile != current
+    }
+}
+
 /// A library the user chose to import, kept until they pick merge or replace, or cancel.
 struct PendingLibraryImport {
     struct Candidate: Sendable {
         let store: ProfileStore
         let prepared: ProfilePersistence.PreparedSave
+        let changesLibrary: Bool
 
-        init(_ store: ProfileStore) throws {
+        init(_ store: ProfileStore, current: ProfileStore) throws {
             self.store = store
             prepared = try ProfilePersistence.PreparedSave(store)
+            changesLibrary = store != current
+        }
+
+        func requiresCommit(for mode: SettingsLibraryImportMode, rendererUpdatePending: Bool) -> Bool {
+            changesLibrary || (mode == .replace && rendererUpdatePending)
         }
     }
 
     let replacement: Candidate?
     let addition: Candidate?
-    let preview: SettingsLibraryImportPreviewDTO
+    var preview: SettingsLibraryImportPreviewDTO
     let generation: Int
+
+    mutating func describeAssignments(
+        for output: SettingsRuntimeStateDTO, current: ProfileStore, rendererUpdatePending: Bool
+    ) {
+        preview.outputUID = output.libraryImportOutputUID
+        preview.unassignableOutputRevision = output.unassignableOutputRevision
+        preview.processingSampleRate = output.libraryImportProcessingRate
+        preview.outputChannelCount = output.currentOutputChannelCount
+        preview.mergeAssignments = addition.map {
+            assignments(for: $0, mode: .merge, current: current, rendererUpdatePending: rendererUpdatePending)
+        }
+        preview.replaceAssignments = replacement.map {
+            assignments(for: $0, mode: .replace, current: current, rendererUpdatePending: rendererUpdatePending)
+        }
+    }
+
+    func assignments(
+        for candidate: Candidate, mode: SettingsLibraryImportMode, current: ProfileStore, rendererUpdatePending: Bool
+    ) -> SettingsLibraryImportAssignmentsDTO {
+        let uid = preview.outputUID
+        let profile = candidate.store.profile(forOutputUID: uid)
+        let mismatch: Double?
+        if let rate = preview.processingSampleRate, let channels = preview.outputChannelCount,
+            candidate.requiresCommit(for: mode, rendererUpdatePending: rendererUpdatePending),
+            mode.selectsProfile(profile, replacing: current.profile(forOutputUID: uid))
+        {
+            mismatch = profile.incompatibleImpulseResponse(at: rate, outputChannelCount: channels)?.sourceRate
+        } else {
+            mismatch = nil
+        }
+        return .init(
+            fallbackName: candidate.store.profile(forOutputUID: nil).name,
+            assignedProfileName: candidate.store.outputMappings.contains { $0.outputDeviceUID == uid }
+                ? profile.name : nil,
+            incompatibleImpulseRate: mismatch)
+    }
 
     @concurrent static func prepare(
         _ backup: ProfileLibraryBackup, filename: String, current: ProfileStore, generation: Int
@@ -29,13 +77,15 @@ struct PendingLibraryImport {
         incoming.fixedBuffers = incoming.fixedBuffers ?? []
         var replacement: Candidate?
         var replaceFailure: String?
-        do { replacement = try Candidate(incoming) } catch { replaceFailure = error.localizedDescription }
+        do { replacement = try Candidate(incoming, current: current) } catch {
+            replaceFailure = error.localizedDescription
+        }
         var addition: Candidate?
         var summary: ProfileLibraryMergeSummary?
         var mergeFailure: String?
         do {
             let merged = try ProfileLibraryMerge.merge(current: current, incoming: incoming)
-            addition = try Candidate(merged.store)
+            addition = try Candidate(merged.store, current: current)
             summary = merged.summary
         } catch {
             mergeFailure = error.localizedDescription

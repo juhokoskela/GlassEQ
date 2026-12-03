@@ -19,6 +19,24 @@ final class ProfilePersistenceTests {
     private let timestamp = Date(timeIntervalSince1970: 1_704_067_200)
 
     @Test
+    func unreadableStoreStaysInPlaceUntilReadAccessReturns() throws {
+        let store = ProfileStore(profiles: [EQProfile(name: "Room", mode: .parametric, filters: [])])
+        #expect(ProfilePersistence.load(from: url).status == .missingStore)
+        try ProfilePersistence.save(store, to: url)
+        let data = try Data(contentsOf: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+        let result = ProfilePersistence.load(from: url, timestamp: timestamp)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+
+        #expect(result.status == .readFailed)
+        #expect(result.store.profiles == ProfileStore.defaultProfiles)
+        #expect(try Data(contentsOf: url) == data)
+        #expect(ProfilePersistence.load(from: url).store == store)
+        let backup = ProfilePersistence.invalidStoreBackupURL(for: url, timestamp: timestamp)
+        #expect(!FileManager.default.fileExists(atPath: backup.path))
+    }
+
+    @Test
     func loadBacksUpValidationInvalidStoreAndWritesDefaults() throws {
         let invalidStore = ProfileStore(
             profiles: [EQProfile(name: "", mode: .parametric, filters: [])],
