@@ -997,3 +997,58 @@ On the same machine and OS build with `BuiltInSpeakerDevice` idle:
 - One launch of the sandboxed, ad-hoc signed `.build/debug-app/GlassEQ.app` (`com.glasseq.app.debug`) cleared a 37.3 ms `PauseIO` window, reached running input/output at 16 frames (`isRunningInput=1`, `isRunningOutput=1`), and released both aggregates cleanly on quit.
 
 This trial verified idle cold starts on `BuiltInSpeakerDevice` only. It did not run `./Scripts/build-release-app.sh` (which requires a clean Git checkout), reinstall `/Applications/GlassEQ.app`, or test live audible playback and USB/Bluetooth route switches.
+
+### Four-frame biquad rendering, 2 December 2026
+
+The renderer now processes up to four consecutive frames before storing each biquad's feedback state. A stereo edit with 128 active filters per channel exercises two banks during the crossfade. At 192 kHz and 16 frames, the render period is 83.33 µs.
+
+An offline driver linked the arm64 release `GlassEQCore.o` from `204b4be` and `6e3d942` on an Apple M5 Pro running macOS 27.2.1, with Swift 6.4.2. It played the same stereo signal and started the next preamp edit after each transition completed. Eight paired runs reversed the order on alternate pairs. Each run warmed up for 1,000 calls and timed the next 20,000. The table gives the median of the eight run percentiles and the total overruns for each revision.
+
+| Dense stereo edit | `204b4be` | `6e3d942` |
+|---|---:|---:|
+| Median elapsed time | 27.83 µs | 14.81 µs |
+| 99.99th percentile elapsed time | 93.65 µs | 57.38 µs |
+| Calls over the period by elapsed time | 72 / 160,000 | 5 / 160,000 |
+| Calls over the period by thread CPU time | 65 / 160,000 | 4 / 160,000 |
+
+Across 3,373,008 samples, outputs matched bit for bit and all 3,240 per-call diagnostic counts matched. Inputs included irregular buffer lengths, asymmetric channels and nonfinite samples. In a separate sparse one-frame workload, the new loop cost about 7 ns more per call on average. Physical callback-start and completion lateness still need a 192 kHz output that grants 16-frame callbacks.
+
+### Short impulse rendering and callback boundaries, 2 December 2026
+
+The HD 58X impulse in this repository has 3,000 frames. Its renderer previously prepared 62 tail partitions. Ten partitions cover every nonzero sample. The built-in one-tap convolution profile needs only the direct head. A separate change finishes each A/B and bypass transition at its sample boundary, so the rest of the callback renders only the new state.
+
+An offline stereo driver compared the arm64 release objects from `7d9462a` and `f385bcb` on an Apple M5 Pro, macOS 27.2.1, Swift 6.4.2. Eight pairs reversed order on alternate runs. The 48 kHz playback and edit cases used 16-frame buffers and one million frames per run. The edit case prepared its next preamp change outside the timer. The table gives the median of the run means.
+
+| Render workload | `7d9462a` | `f385bcb` |
+|---|---:|---:|
+| HD 58X impulse playback | 74.55 ns/stereo frame | 55.76 ns/stereo frame |
+| HD 58X impulse, repeated edits | 155.80 ns/stereo frame | 114.59 ns/stereo frame |
+| Built-in convolution profile | 75.01 ns/stereo frame | 7.32 ns/stereo frame |
+| Full 16,384-tap GraphicEQ playback | 75.11 ns/stereo frame | 77.05 ns/stereo frame |
+| Full 16,384-tap GraphicEQ, repeated edits | 156.29 ns/stereo frame | 160.01 ns/stereo frame |
+
+All full-length coefficients still contribute. The full-length cases took about 2–3% longer in this comparison. With only three fade frames left in a 480-frame callback, switching a 31-band stereo profile to bypass fell from 52.82 to 0.57 µs. Switching back fell from 52.64 to 39.98 µs. Each fade measurement covered 400 completions per run.
+
+A direct double-precision convolution reference covered 27 kernels and 180,276 frames. The largest absolute sample error was 8.40 × 10⁻⁸. All 515 observed tail jobs met their frame deadline. Single-frame and irregular strided renders agreed bit for bit. A calibrated allocator probe counted zero render-thread allocation events for 1, 511, 512, 513, 769 and 16,384 taps, including the first call after prewarm.
+
+One-frame callbacks still exceeded their 20.83 µs period in offline stress tests. An initial run of repeated 513-tap edits gave a worse wall-clock 99.99th percentile. Nine paired runs of one million such callbacks then measured 1.22 versus 1.13 µs at the 99.99th percentile of thread user CPU time. In the revised counter-instrumented runs, kernel time dominated all 1,040 wall-clock overruns, and 962 of them occurred in frames with no tail work. These counters do not identify the kernel activity or establish physical-device callback deadlines.
+
+### Narrow bass filters at high sample rates, 2 December 2026
+
+Rounding biquad coefficients to Float moved narrow resonances on high-rate outputs. A 20 Hz, Q 10 cut became a boost at 192 and 384 kHz. The renderer now uses Double coefficients and feedback and passes a Float sample between sections.
+
+An offline driver played four seconds of a sine at 0.02 peak amplitude in irregular chunks and measured the fundamental over the last second. Each pair below gives the measured gain for a requested +9 dB boost and −9 dB cut.
+
+| Output rate | 32 Hz, Q 5 before | 20 Hz, Q 10 before | Both filters after |
+|---|---:|---:|---:|
+| 44.1 kHz | +9.00 / −9.00 dB | +8.96 / −8.96 dB | +9.00 / −9.00 dB |
+| 48 kHz | +9.00 / −9.00 dB | +8.87 / −8.92 dB | +9.00 / −9.00 dB |
+| 96 kHz | +9.01 / −8.99 dB | +8.29 / −7.45 dB | +9.00 / −9.00 dB |
+| 192 kHz | +8.72 / −8.87 dB | +2.46 / +0.24 dB | +9.00 / −9.00 dB |
+| 384 kHz | +2.86 / −7.37 dB | −5.43 / +10.59 dB | +9.00 / −9.00 dB |
+
+An independent double-precision direct-form I reference covered all five filter types, asymmetric stereo impulses and noise, irregular chunks, and filters at the route ceiling. The largest absolute difference across 15,728,640 samples at 12 rates from 8 to 768 kHz was 2.98 × 10⁻⁸.
+
+Two batches compared the `4526fff` and revised arm64 core objects, built with Swift 6.4.2 whole-module optimization on an Apple M5 Pro running macOS 27.2.1. Each batch alternated order across ten pairs, warmed up each case for 1,000 calls and timed 20,000. With 128 sections per channel and repeated edits at 192 kHz/16 frames, the 99.99th percentile of thread CPU time fell from 72.92 to 53.96 µs in the first batch and from 62.40 to 53.23 µs in the second. Elapsed times at that percentile were 86.98 and 68.33 µs in the first batch and 98.15 and 99.08 µs in the second. For ten sections at 48 kHz/128 frames, edits cost an additional 0.63 to 0.98 µs at the median. No edit in that case exceeded its 2.67 ms period. These measurements cover an offline thread. Physical callback scheduling and audible output remain unmeasured.
+
+The arm64 objects linked into the two release packages gave more variable results in the dense edit case. In ten pairs of 20,000 renders, elapsed time exceeded the 83.33 µs period 15 times before and 96 times after. One run accounted for 71 of the latter. We repeated the test in 200 matched pairs of 5,000 calls with balanced, randomized order. Median elapsed time changed from 14.33 to 14.13 µs and the 99.99th percentile from 80.92 to 83.96 µs. The two versions missed 88 and 107 deadlines in one million renders each. A paired bootstrap resampling two consecutive pairs at a time gave a 95% interval from 31 fewer to 72 more misses per million.

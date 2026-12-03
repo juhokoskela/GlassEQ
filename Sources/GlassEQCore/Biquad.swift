@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 public enum EQRouteFrequencyPolicy {
@@ -67,6 +68,13 @@ public struct BiquadCoefficients: Equatable, Sendable {
             return .identity
         }
 
+        if filter.gainDB == 0, filter.q.isFinite {
+            switch filter.kind {
+            case .peak, .lowShelf, .highShelf: return .identity
+            case .highPass, .lowPass: break
+            }
+        }
+
         let frequency = max(filter.frequency, 1)
         let q = max(filter.q, 0.000_1)
         let omega = 2 * Double.pi * frequency / sampleRate
@@ -121,25 +129,9 @@ public struct BiquadCoefficients: Equatable, Sendable {
     }
 }
 
-struct RenderBiquadCoefficients: Equatable, Sendable {
-    var b0: Float
-    var b1: Float
-    var b2: Float
-    var a1: Float
-    var a2: Float
-
-    init(_ coefficients: BiquadCoefficients) {
-        self.b0 = Float(coefficients.b0)
-        self.b1 = Float(coefficients.b1)
-        self.b2 = Float(coefficients.b2)
-        self.a1 = Float(coefficients.a1)
-        self.a2 = Float(coefficients.a2)
-    }
-
+extension BiquadCoefficients {
     var hasStablePoles: Bool {
-        let a1 = Double(a1)
-        let a2 = Double(a2)
-        return abs(a2) < 1
+        abs(a2) < 1
             && 1 + a1 + a2 > 0
             && 1 - a1 + a2 > 0
     }
@@ -154,48 +146,48 @@ struct RenderBiquadCoefficients: Equatable, Sendable {
     }
 }
 
-public struct BiquadState: Sendable {
-    private static let denormalFlushThreshold: Float = 1.0e-20
+private func flushBiquadDenormal<T: BinaryFloatingPoint>(_ value: T) -> T {
+    let magnitude = abs(value)
+    return magnitude >= T(Float(1.0e-20)) && magnitude <= .greatestFiniteMagnitude ? value : 0
+}
 
+// Narrow bass filters at high sample rates need Double coefficients and feedback to retain their gain.
+// Each section still passes a Float sample to the next section.
+struct RenderBiquadState: Sendable {
+    private var z1 = 0.0
+    private var z2 = 0.0
+
+    mutating func process(_ input: Float, coefficients c: BiquadCoefficients) -> Float {
+        processWithDiagnostics(input, coefficients: c).sample
+    }
+
+    mutating func processWithDiagnostics(
+        _ input: Float, coefficients c: BiquadCoefficients
+    ) -> (sample: Float, encounteredNonFinite: Bool) {
+        let x = Double(input)
+        let y = z1.addingProduct(c.b0, x)
+        let nextZ1 = z2.addingProduct(c.b1, x).addingProduct(-c.a1, y)
+        let nextZ2 = (c.b2 * x).addingProduct(-c.a2, y)
+        let sample = Float(y)
+        let encounteredNonFinite = !input.isFinite || !sample.isFinite || !nextZ1.isFinite || !nextZ2.isFinite
+        z1 = flushBiquadDenormal(nextZ1)
+        z2 = flushBiquadDenormal(nextZ2)
+        return (flushBiquadDenormal(sample), encounteredNonFinite)
+    }
+}
+
+public struct BiquadState: Sendable {
     public var z1: Float = 0
     public var z2: Float = 0
 
     public init() {}
 
-    mutating func process(_ input: Float, coefficients c: RenderBiquadCoefficients) -> Float {
-        processWithDiagnostics(input, coefficients: c).sample
-    }
-
-    mutating func processWithDiagnostics(
-        _ input: Float,
-        coefficients c: RenderBiquadCoefficients
-    ) -> (sample: Float, encounteredNonFinite: Bool) {
-        let y = c.b0 * input + z1
-        let nextZ1 = c.b1 * input - c.a1 * y + z2
-        let nextZ2 = c.b2 * input - c.a2 * y
-        let encounteredNonFinite =
-            !input.isFinite
-            || !y.isFinite
-            || !nextZ1.isFinite
-            || !nextZ2.isFinite
-        z1 = Self.flushDenormal(nextZ1)
-        z2 = Self.flushDenormal(nextZ2)
-        return (Self.flushDenormal(y), encounteredNonFinite)
-    }
-
     public mutating func process(_ input: Float, coefficients c: BiquadCoefficients) -> Float {
         let x = Double(input)
         let y = c.b0 * x + Double(z1)
-        z1 = Self.flushDenormal(Float(c.b1 * x - c.a1 * y + Double(z2)))
-        z2 = Self.flushDenormal(Float(c.b2 * x - c.a2 * y))
-        return Self.flushDenormal(Float(y))
-    }
-
-    private static func flushDenormal(_ value: Float) -> Float {
-        guard value.isFinite, abs(value) >= denormalFlushThreshold else {
-            return 0
-        }
-        return value
+        z1 = flushBiquadDenormal(Float(c.b1 * x - c.a1 * y + Double(z2)))
+        z2 = flushBiquadDenormal(Float(c.b2 * x - c.a2 * y))
+        return flushBiquadDenormal(Float(y))
     }
 }
 
@@ -257,6 +249,17 @@ public enum FrequencyResponse {
         }
     }
 
+    package static func renderedPoints(
+        for filters: [EQFilter], sampleRate: Double, including frequencies: [Double]
+    ) -> [FrequencyResponsePoint] {
+        let responses = BiquadCoefficients.enabled(for: filters, sampleRate: sampleRate)
+            .map(BiquadMagnitudeSquared.init)
+        return responsePoints(sampleRate: sampleRate, count: 96, including: frequencies) { frequency in
+            let sine = sin(.pi * frequency / sampleRate)
+            return cascadeMagnitudeDB(responses, at: sine * sine)
+        }
+    }
+
     public static func peakMagnitudeDB(
         for filters: [EQFilter],
         preampDB: Double,
@@ -278,7 +281,6 @@ public enum FrequencyResponse {
     ) rethrows -> Double {
         try cancellationCheck()
         let coefficients = BiquadCoefficients.enabled(for: filters, sampleRate: sampleRate)
-            .map(RenderBiquadCoefficients.init)
         guard coefficients.allSatisfy(\.isNumericallySafe) else {
             return .infinity
         }
@@ -329,11 +331,6 @@ public enum FrequencyResponse {
             )
             return try points { MinimumPhaseFIRCompiler.interpolatedGainDB(frequency: $0, points: adjustedPoints) }
         case .impulseResponse(let impulse):
-            if let spectrum = try ImpulseResponseSpectrum(
-                impulseResponse: impulse.samples, sampleRate: impulse.sampleRate, cancellationCheck: cancellationCheck
-            ) {
-                return try points { spectrum.magnitudeDB(at: $0) }
-            }
             return try points {
                 try impulseResponseMagnitudeDB(impulse, frequency: $0, cancellationCheck: cancellationCheck)
             }
@@ -347,17 +344,34 @@ public enum FrequencyResponse {
         frequency: Double,
         cancellationCheck: @Sendable () throws -> Void
     ) rethrows -> Double {
-        let boundedFrequency = min(frequency, impulse.sampleRate / 2)
-        let omega = 2 * Double.pi * boundedFrequency / impulse.sampleRate
+        let samples = impulse.samples
+        let blockLength = min(128, samples.count)
+        guard blockLength > 0 else { return 20 * log10(Double.leastNonzeroMagnitude) }
+
+        let omega = -2 * Double.pi * min(frequency, impulse.sampleRate / 2) / impulse.sampleRate
+        let phases = (0..<blockLength).map { Double($0) * omega }
+        var sines = [Double](repeating: 0, count: blockLength)
+        var cosines = sines
+        vForce.sincos(phases, sinResult: &sines, cosResult: &cosines)
+        let blockCosine = cos(Double(blockLength) * omega)
+        let blockSine = sin(Double(blockLength) * omega)
+
+        // Horner's rule combines short DTFTs at the requested frequency. The
+        // last block is visited first, with its missing coefficients already zero.
+        var coefficients = [Double](repeating: 0, count: blockLength)
         var real = 0.0
         var imaginary = 0.0
-        for (index, sample) in impulse.samples.enumerated() {
-            if index.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            let phase = -omega * Double(index)
-            real += Double(sample) * cos(phase)
-            imaginary += Double(sample) * sin(phase)
+        let lastBlock = (samples.count - 1) / blockLength
+        for blockIndex in (0...lastBlock).reversed() {
+            let start = blockIndex * blockLength
+            if start.isMultiple(of: 256) { try cancellationCheck() }
+            let block = samples[start..<min(start + blockLength, samples.count)]
+            vDSP.convertElements(of: block, to: &coefficients)
+            let blockReal = vDSP.dot(coefficients, cosines)
+            let blockImaginary = vDSP.dot(coefficients, sines)
+            let nextReal = blockReal + real * blockCosine - imaginary * blockSine
+            imaginary = blockImaginary + real * blockSine + imaginary * blockCosine
+            real = nextReal
         }
         return 20 * log10(max(hypot(real, imaginary), .leastNonzeroMagnitude))
     }
@@ -428,7 +442,7 @@ public enum FrequencyResponse {
     }
 
     private static func boundedPeakMagnitudeDB(
-        for coefficients: [RenderBiquadCoefficients],
+        for coefficients: [BiquadCoefficients],
         cancellationCheck: @Sendable () throws -> Void
     ) rethrows -> Double {
         try cancellationCheck()
@@ -518,22 +532,22 @@ public enum FrequencyResponse {
     }
 
     private static func responsePoints(
-        sampleRate: Double, count: Int, magnitudeDB: (Double) throws -> Double
+        sampleRate: Double, count: Int, including frequencies: [Double] = [], magnitudeDB: (Double) throws -> Double
     ) rethrows -> [FrequencyResponsePoint] {
-        let lower = log10(20.0)
-        let upperFrequency = max(
-            20,
-            EQRouteFrequencyPolicy.maximumUsableFrequency(sampleRate: sampleRate)
-        )
-        let upper = log10(upperFrequency)
-        return try (0..<max(count, 2)).map { index in
-            let fraction = Double(index) / Double(max(count - 1, 1))
-            let frequency = pow(10, lower + (upper - lower) * fraction)
-            return FrequencyResponsePoint(
-                frequency: frequency,
-                magnitudeDB: try magnitudeDB(frequency)
-            )
+        let minimum = 20.0
+        let maximum = max(minimum, EQRouteFrequencyPolicy.maximumUsableFrequency(sampleRate: sampleRate))
+        let count = max(count, 2)
+        let lower = log10(minimum)
+        let width = log10(maximum) - lower
+        var grid = (0..<count).map { index in
+            pow(10, lower + width * (Double(index) / Double(count - 1)))
         }
+        grid[0] = minimum
+        grid[count - 1] = maximum
+        if !frequencies.isEmpty {
+            grid = Set(grid).union(frequencies.lazy.filter { (minimum...maximum).contains($0) }).sorted()
+        }
+        return try grid.map { FrequencyResponsePoint(frequency: $0, magnitudeDB: try magnitudeDB($0)) }
     }
 }
 
@@ -624,12 +638,14 @@ private struct BiquadMagnitudeSquared {
         }
     }
 
-    private var numerator: Terms
-    private var denominator: Terms
+    private let numerator: Terms
+    private let denominator: Terms
+    private let stationaryPoints: [Double]
 
-    init(_ coefficients: RenderBiquadCoefficients) {
-        numerator = Terms(Double(coefficients.b0), Double(coefficients.b1), Double(coefficients.b2))
-        denominator = Terms(1, Double(coefficients.a1), Double(coefficients.a2))
+    init(_ coefficients: BiquadCoefficients) {
+        numerator = Terms(coefficients.b0, coefficients.b1, coefficients.b2)
+        denominator = Terms(1, coefficients.a1, coefficients.a2)
+        stationaryPoints = Self.stationaryPoints(numerator: numerator, denominator: denominator)
     }
 
     func ratio(at position: Double) -> Double {
@@ -641,17 +657,14 @@ private struct BiquadMagnitudeSquared {
     }
 
     func maximumRatio(lower: Double, upper: Double) -> Double {
-        let candidates =
-            [lower, upper]
-            + stationaryPoints().filter {
-                $0 > lower && $0 < upper
-            }
-        return candidates.reduce(0.0) { maximum, position in
-            max(maximum, ratio(at: position))
-        }.nextUp
+        var maximum = max(ratio(at: lower), ratio(at: upper))
+        for position in stationaryPoints where position > lower && position < upper {
+            maximum = max(maximum, ratio(at: position))
+        }
+        return maximum.nextUp
     }
 
-    private func stationaryPoints() -> [Double] {
+    private static func stationaryPoints(numerator: Terms, denominator: Terms) -> [Double] {
         let n = numerator.polynomial
         let d = denominator.polynomial
         let quadratic = n.quadratic * d.linear - n.linear * d.quadratic

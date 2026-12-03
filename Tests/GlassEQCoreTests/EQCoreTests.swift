@@ -287,39 +287,46 @@ struct EQCoreTests {
     }
 
     @Test
-    func renderConfigurationRejectsMarginalFloatRoundedPole() {
-        let filter = EQFilter(
-            kind: .peak,
-            frequency: 1,
-            gainDB: -12,
-            q: 0.707
-        )
-        let profile = EQProfile(
-            name: "Marginal pole",
-            mode: .parametric,
-            filters: [filter]
-        )
+    func renderConfigurationRejectsAUnitCirclePole() {
+        let filter = EQFilter(kind: .peak, frequency: 1, gainDB: -12, q: .greatestFiniteMagnitude)
+        let profile = EQProfile(name: "Marginal pole", mode: .parametric, filters: [filter])
 
-        let configuration = EQRenderConfiguration(
-            profile: profile,
-            sampleRate: 48_000,
-            channelCount: 1
-        )
-        let peak = FrequencyResponse.peakMagnitudeDB(
-            for: [filter],
-            preampDB: 0,
-            sampleRate: 48_000
-        )
-
-        #expect(!configuration.isNumericallySafe)
-        #expect(peak.isInfinite)
+        #expect(FrequencyResponse.peakMagnitudeDB(for: [filter], preampDB: 0, sampleRate: 48_000).isInfinite)
         #expect(throws: EQRenderConfigurationError.numericallyUnsafe) {
-            _ = try EQRenderConfiguration.prepare(
-                profile: profile,
-                sampleRate: 48_000,
-                channelCount: 1
-            )
+            _ = try EQRenderConfiguration.prepare(profile: profile, sampleRate: 48_000, channelCount: 1)
         }
+    }
+
+    @Test(arguments: [(96_000.0, 20.0, 10.0), (384_000.0, 32.0, 5.0)])
+    func stereoBassFiltersRenderTheRequestedGain(sampleRate: Double, frequency: Double, q: Double) throws {
+        let boost = EQFilter(kind: .peak, frequency: frequency, gainDB: 9, q: q)
+        let cut = EQFilter(kind: .peak, frequency: frequency, gainDB: -9, q: q)
+        let profile = EQProfile(
+            name: "Stereo bass", mode: .parametric, channelMode: .stereo, filters: [],
+            leftFilters: [boost], rightFilters: [cut])
+        let configuration = try EQRenderConfiguration.prepare(profile: profile, sampleRate: sampleRate, channelCount: 2)
+        var processor = EQProcessor(renderConfiguration: configuration)
+
+        // Let the resonant impulse decay for twelve time constants before measuring its response.
+        let frames = Int(sampleRate * 12 * q * pow(10, boost.gainDB / 40) / (.pi * frequency))
+        var impulse = [Float](repeating: 0, count: 2 * frames)
+        impulse[0] = 0.125
+        impulse[1] = -0.25
+        processor.processInterleaved(&impulse, channelCount: 2)
+
+        for (channel, amplitude, requested) in [(0, 0.125, boost.gainDB), (1, -0.25, cut.gainDB)] {
+            var real = 0.0
+            var imaginary = 0.0
+            for frame in 0..<frames {
+                let phase = 2 * .pi * frequency * Double(frame) / sampleRate
+                let sample = Double(impulse[2 * frame + channel]) / amplitude
+                real += sample * cos(phase)
+                imaginary -= sample * sin(phase)
+            }
+            #expect(abs(20 * log10(hypot(real, imaginary)) - requested) < 0.001)
+        }
+        let peak = FrequencyResponse.peakMagnitudeDB(for: [boost], preampDB: 0, sampleRate: sampleRate)
+        #expect(abs(peak - boost.gainDB) < 0.01)
     }
 
     @Test
@@ -382,15 +389,12 @@ struct EQCoreTests {
         #expect(recommended < -12.5)
     }
 
-    @Test
-    func maximumLengthImpulseResponseGraphMatchesDirectMagnitude() {
-        let sampleRate = 48_000.0
-        var samples = [Float](
-            repeating: 0,
-            count: ImpulseResponseSource.maximumFrameCount
-        )
+    @Test(arguments: [(48_000.0, 16_384), (192_000.0, 16_373)])
+    func impulseResponseGraphMatchesDirectMagnitudeWithDelayedTaps(sampleRate: Double, frameCount: Int) {
+        var samples = [Float](repeating: 0, count: frameCount)
         samples[0] = 1
         samples[1] = 0.2
+        samples[frameCount - 1] = -0.75
         let response = FrequencyResponse.points(
             for: .impulseResponse(
                 ImpulseResponseSource(
@@ -412,6 +416,21 @@ struct EQCoreTests {
                     sampleRate: sampleRate
                 )
             #expect(abs(point.magnitudeDB - expected) < 0.000_001)
+        }
+    }
+
+    @Test
+    func impulseResponseGraphPreservesNullsBetweenFFTGridPoints() {
+        var samples = [Float](repeating: 0, count: 12_001)
+        samples[0] = 1
+        samples[12_000] = -1
+        let response = FrequencyResponse.points(
+            for: .impulseResponse(ImpulseResponseSource(sampleRate: 48_000, samples: samples)),
+            preampDB: 0, sampleRate: 48_000, count: 2)
+
+        // A 250 ms delay cancels both plot endpoints, 20 Hz and 20 kHz.
+        for point in response {
+            #expect(pow(10, point.magnitudeDB / 20) < 1e-10)
         }
     }
 
@@ -593,6 +612,75 @@ struct EQCoreTests {
     }
 
     @Test
+    func neutralBandsPreserveTheInputFlushAndLeavePassFiltersActive() throws {
+        let neutral = [FilterKind.peak, .lowShelf, .highShelf].map {
+            EQFilter(kind: $0, frequency: 1, gainDB: 0, q: 100)
+        }
+        let profile = EQProfile(name: "Neutral", mode: .parametric, filters: neutral)
+        let prepared = try EQRenderConfiguration.prepare(profile: profile, sampleRate: 48_000, channelCount: 1)
+        #expect(prepared.configuration.coefficients == Array(repeating: .identity, count: neutral.count))
+        for kind in [FilterKind.lowPass, .highPass] {
+            #expect(
+                BiquadCoefficients.make(filter: EQFilter(kind: kind, frequency: 1_000), sampleRate: 48_000) != .identity
+            )
+        }
+
+        let threshold: Float = 1e-20
+        let input: [Float] = [
+            0, threshold.nextDown, -threshold.nextDown, threshold, -threshold, 0.25,
+            .greatestFiniteMagnitude, -.greatestFiniteMagnitude, .infinity, -.infinity, .nan,
+        ]
+        var processor = EQProcessor(renderConfiguration: prepared)
+        var samples = input
+        let diagnostics = samples.withUnsafeMutableBufferPointer {
+            processor.processInterleavedLinearlyWithDiagnostics($0, frameCount: $0.count, channelCount: 1)
+        }
+        #expect(
+            samples == [
+                0, 0, 0, threshold, -threshold, 0.25, .greatestFiniteMagnitude, -.greatestFiniteMagnitude, 0, 0, 0,
+            ])
+        #expect(diagnostics.nonFiniteSamples == 3)
+    }
+
+    @Test
+    func linearRenderReportsAnOutputBeyondTheFloatRange() {
+        let boost = EQFilter(kind: .peak, frequency: 4_000, gainDB: 24, q: 1)
+        let profile = EQProfile(name: "Gain", mode: .parametric, filters: [boost])
+        var processor = monoProcessor(profile, sampleRate: 48_000)
+        var samples = [Float.greatestFiniteMagnitude]
+        let result = samples.withUnsafeMutableBufferPointer {
+            processor.processInterleavedLinearlyWithDiagnostics($0, frameCount: 1, channelCount: 1)
+        }
+
+        #expect(samples == [0])
+        #expect(result.nonFiniteSamples == 1)
+    }
+
+    @Test
+    func enablingAndDisablingANeutralBandKeepsOtherFilterHistory() throws {
+        let lowPass = EQFilter(kind: .lowPass, frequency: 1_000)
+        let band = EQFilter(kind: .peak, frequency: 3_000, gainDB: 6)
+        var profile = EQProfile(name: "Edited", mode: .parametric, filters: [lowPass, band])
+        profile.filters[1].gainDB = 0
+        var processor = monoProcessor(profile, sampleRate: 48_000)
+        var reference = monoProcessor(
+            EQProfile(name: "Low pass", mode: .parametric, filters: [lowPass]), sampleRate: 48_000)
+        var newBand = monoProcessor(EQProfile(name: "Band", mode: .parametric, filters: [band]), sampleRate: 48_000)
+
+        #expect(processor.processSample(0.5, channel: 0) == reference.processSample(0.5, channel: 0))
+        for gain in [band.gainDB, 0] {
+            profile.filters[1].gainDB = gain
+            processor.applyPreparedConfiguration(
+                try EQRenderConfiguration.prepare(profile: profile, sampleRate: 48_000, channelCount: 1))
+            for _ in 0..<8 {
+                let tail = reference.processSample(0, channel: 0)
+                let expected = gain == 0 ? tail : newBand.processSample(tail, channel: 0)
+                #expect(processor.processSample(0, channel: 0) == expected)
+            }
+        }
+    }
+
+    @Test
     func graphicProfilesHaveExpectedBandCounts() {
         #expect(EQProfile.flatGraphic10.filters.count == 10)
         #expect(EQProfile.flatGraphic31.filters.count == 31)
@@ -630,7 +718,7 @@ struct EQCoreTests {
     }
 
     @Test
-    func floatRuntimeMatchesLegacyDoublePathForComplexStereoBlock() {
+    func renderBankMatchesScalarReferenceForComplexStereoBlock() {
         let profile = EQProfile(
             name: "Complex Stereo",
             mode: .parametric,
@@ -658,7 +746,7 @@ struct EQCoreTests {
     }
 
     @Test
-    func floatRuntimeMatchesLegacyDoublePathForImpulse() {
+    func renderBankMatchesScalarReferenceForImpulse() {
         let profile = EQProfile(
             name: "Graphic", mode: .graphic31, preampDB: -6,
             filters: EQProfile.flatGraphic31.filters.enumerated().map { index, filter in
@@ -700,6 +788,51 @@ struct EQCoreTests {
         #expect(saturated == 4)
         #expect(samples.allSatisfy { $0.isFinite })
         #expect(samples.allSatisfy { abs($0) <= 1 })
+    }
+
+    @Test(arguments: [false, true])
+    func biquadChunksMatchSingleFramesDuringPlaybackAndEdits(editing: Bool) {
+        let profile = EQProfile(
+            name: "Stereo", mode: .parametric, channelMode: .stereo, filters: [],
+            leftFilters: [.init(kind: .peak, frequency: 800, gainDB: 4), .init(kind: .lowPass, frequency: 5_000)],
+            rightFilters: [.init(kind: .highPass, frequency: 300)])
+        let prepared = EQRenderConfiguration(profile: profile, sampleRate: 48_000, channelCount: 3)
+        var input = (0..<21).map { Float($0 - 8) / 4 }
+        input[5] = .infinity
+        input[12] = .nan
+        input += [0, 0, 0, 0, 0, 0, -7]
+
+        func render(_ chunks: [Int]) -> (samples: [Float], saturated: UInt64) {
+            var renderer = RealtimeEQTransition(
+                activeProcessor: EQProcessor(renderConfiguration: prepared), maximumFrameCount: 7,
+                channelCount: 3, sampleRate: 48_000)
+            if editing {
+                var incoming: EQProcessor? = EQProcessor(renderConfiguration: prepared)
+                let accepted = renderer.beginTransition(to: &incoming)
+                #expect(accepted)
+            }
+            var samples = input
+            var saturated: UInt64 = 0
+            samples.withUnsafeMutableBufferPointer { buffer in
+                var offset = 0
+                for frames in chunks {
+                    let remaining = UnsafeMutableBufferPointer(rebasing: buffer[offset...])
+                    saturated +=
+                        renderer.processInterleavedWithDiagnostics(
+                            remaining, frameCount: frames, channelCount: 3
+                        ).saturatedSamples
+                    offset += frames * 3
+                }
+            }
+            return (samples, saturated)
+        }
+
+        let batched = render([7, 2])
+        let single = render(Array(repeating: 1, count: 9))
+        #expect(batched.samples.map(\.bitPattern) == single.samples.map(\.bitPattern))
+        #expect(batched.saturated == single.saturated && batched.saturated > 0)
+        #expect(batched.samples[21..<27].contains { $0 != 0 })
+        #expect(batched.samples.last == -7)
     }
 
     @Test
@@ -893,8 +1026,10 @@ struct EQCoreTests {
     @Test
     func convolutionTransitionWarmsEntireImpulseHistoryBeforeBlending() throws {
         let active = EQProfile.flatParametric
-        var incoming = EQProfile.flatConvolution
-        incoming.preampDB = 6.020_599_913
+        var impulse = [Float](repeating: 0, count: PreparedConvolutionKernel.tapCount)
+        impulse[0] = 1
+        impulse[impulse.count - 1] = 1
+        let incoming = impulseProfile("Full-length IR", sampleRate: 48_000, samples: impulse)
         let incomingConfiguration = try EQRenderConfiguration.prepare(
             profile: incoming,
             sampleRate: 48_000,

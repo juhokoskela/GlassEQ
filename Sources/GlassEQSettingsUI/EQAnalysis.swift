@@ -119,12 +119,26 @@ struct EQAnalysisSnapshot: Equatable, Sendable {
             sampleRate: sampleRate
         )
 
-        for channel in profile.activeChannels {
+        let channels = profile.activeChannels
+        // Selecting a filter places the cursor on both curves at that channel's center frequency.
+        let filterFrequencies =
+            profile.mode == .convolution
+            ? []
+            : channels.flatMap {
+                profile[channel: $0].filters.map(\.frequency)
+            }
+        for channel in channels {
+            try cancellationCheck()
             let settings = profile[channel: channel]
-            let points = try Self.responsePoints(
-                mode: profile.mode, filters: settings.filters, source: settings.convolution,
-                sampleRate: sampleRate, cancellationCheck: cancellationCheck
-            )
+            let points: [FrequencyResponsePoint]
+            if profile.mode == .convolution {
+                points = try FrequencyResponse.points(
+                    for: settings.convolution, preampDB: 0, sampleRate: sampleRate, cancellationCheck: cancellationCheck
+                )
+            } else {
+                points = FrequencyResponse.renderedPoints(
+                    for: settings.filters, sampleRate: sampleRate, including: filterFrequencies)
+            }
             var curve = Curve(source: points)
             curve.applyPreamp(settings.preampDB)
             curves[channel] = curve
@@ -151,31 +165,6 @@ struct EQAnalysisSnapshot: Equatable, Sendable {
         recommendedPreampDB = sourcePeaks?.map { channel, peak in
             profile[channel: channel].preampDB + peak
         }.max().map { profile.activePreampDB - max($0 + 0.5, 0) }
-    }
-
-    private static func responsePoints(
-        mode: EQMode,
-        filters: [EQFilter],
-        source: EQConvolutionSource?,
-        sampleRate: Double,
-        cancellationCheck: @Sendable () throws -> Void
-    ) rethrows -> [FrequencyResponsePoint] {
-        if mode == .convolution {
-            return try FrequencyResponse.points(
-                for: source,
-                preampDB: 0,
-                sampleRate: sampleRate,
-                cancellationCheck: cancellationCheck
-            )
-        }
-        try cancellationCheck()
-        let points = FrequencyResponse.points(
-            for: filters,
-            preampDB: 0,
-            sampleRate: sampleRate
-        )
-        try cancellationCheck()
-        return points
     }
 
     var hasOffScaleResponse: Bool {
