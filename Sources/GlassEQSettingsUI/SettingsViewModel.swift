@@ -17,6 +17,8 @@ public final class GlassEQSettingsViewModel {
     public var commandErrorMessage: String?
 
     private var client: (any SettingsCommanding)?
+    // A reply can time out before the renderer commits or rolls back its optimistic library edit.
+    @ObservationIgnored private(set) var unconfirmedDraft: EQProfile?
     private var fileImportTask: Task<SettingsCommandResponse, Error>?
 
     public init(snapshot: SettingsSnapshotDTO = .disconnected, client: (any SettingsCommanding)? = nil) {
@@ -26,6 +28,7 @@ public final class GlassEQSettingsViewModel {
 
     public func attach(client: any SettingsCommanding, snapshot: SettingsSnapshotDTO) {
         self.client = client
+        unconfirmedDraft = nil
         isConnected = true
         accept(snapshot: snapshot)
         commandErrorMessage = nil
@@ -33,20 +36,35 @@ public final class GlassEQSettingsViewModel {
 
     public func disconnect() {
         client = nil
+        unconfirmedDraft = nil
         isConnected = false
         fileImportTask?.cancel()
     }
 
     public func accept(snapshot: SettingsSnapshotDTO) {
         self.snapshot = snapshot
+        clearConfirmedDraft()
         profileSnapshotRevision += 1
     }
 
     public func accept(runtimeState: SettingsRuntimeStateDTO, draftProfile: EQProfile? = nil) {
         snapshot.runtime = runtimeState
+        clearConfirmedDraft()
         if let draftProfile {
             snapshot.draftProfile = draftProfile
         }
+    }
+
+    func retainUnconfirmedDraft(_ draft: EQProfile?) {
+        unconfirmedDraft = draft
+        clearConfirmedDraft()
+    }
+
+    private func clearConfirmedDraft() {
+        guard let unconfirmedDraft, snapshot.activeProfileMatchesLibrary,
+            snapshot.activeProfileID == unconfirmedDraft.id, snapshot.profiles.contains(unconfirmedDraft)
+        else { return }
+        self.unconfirmedDraft = nil
     }
 
     public func accept(metrics: SettingsAudioMetricsDTO) {
@@ -73,7 +91,7 @@ public final class GlassEQSettingsViewModel {
             return nil
         }
         guard command.presentsFilePanel else {
-            return await complete { try await client.perform(command) }
+            return await complete(command) { try await client.perform(command) }
         }
         // A panel stays open in the main app until dismissal. Track its task so shutdown can cancel it.
         guard fileImportTask == nil else {
@@ -86,7 +104,7 @@ public final class GlassEQSettingsViewModel {
         defer {
             fileImportTask = nil
         }
-        return await complete {
+        return await complete(command) {
             try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: {
@@ -100,14 +118,19 @@ public final class GlassEQSettingsViewModel {
     }
 
     private func complete(
+        _ command: SettingsCommand,
         _ operation: () async throws -> SettingsCommandResponse
     ) async -> SettingsCommandResponse? {
+        // A retry clears an earlier error. Another command may report a new failure while this one is running.
+        switch command {
+        case .startMetricsPolling, .stopMetricsPolling, .cancelLibraryImport:
+            break
+        default:
+            commandErrorMessage = nil
+        }
         do {
-            let response = try await operation()
-            commandErrorMessage = nil
-            return response
+            return try await operation()
         } catch is CancellationError {
-            commandErrorMessage = nil
             return nil
         } catch {
             commandErrorMessage = error.localizedDescription

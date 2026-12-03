@@ -36,6 +36,8 @@ final class SettingsController {
     let model: GlassEQSettingsViewModel
     var draftProfile: EQProfile {
         didSet {
+            editorRevision &+= 1
+            lastLocalEdit = editorRevision
             updateDirtyState()
             refreshAnalyses()
         }
@@ -55,6 +57,10 @@ final class SettingsController {
     // draft against it separates local edits from stored changes that arrived from the app.
     private var storedProfile: EQProfile { didSet { updateDirtyState() } }
     private(set) var hasUnsavedDraft = false
+    @ObservationIgnored private var editorRevision = 0
+    @ObservationIgnored private var lastLocalEdit: Int?
+    @ObservationIgnored private var latestDraftSaveRevision = 0
+    private var pendingDraftSaves: [Int: EQProfile] = [:]
     private var pendingNewProfileImportRoute: ProfileImportRoute?
 
     let analysisCache = EQAnalysisCache()
@@ -76,7 +82,16 @@ final class SettingsController {
     }
 
     private func updateDirtyState() {
-        let dirty = draftProfile != storedProfile
+        let dirty: Bool
+        if draftProfile.channelMode == .linked, storedProfile.channelMode == .linked {
+            // Switching back from separate channels can leave different, inactive left and right copies.
+            dirty =
+                draftProfile.id != storedProfile.id || draftProfile.name != storedProfile.name
+                || draftProfile.mode != storedProfile.mode || draftProfile.isBypassed != storedProfile.isBypassed
+                || draftProfile[channel: .linked] != storedProfile[channel: .linked]
+        } else {
+            dirty = draftProfile != storedProfile
+        }
         if hasUnsavedDraft != dirty { hasUnsavedDraft = dirty }
     }
 
@@ -85,7 +100,7 @@ final class SettingsController {
     }
 
     var canApplyDraft: Bool {
-        !isProfileStoreProtected && !isStartingProgrammeComparison
+        !isProfileStoreProtected && !isStartingProgrammeComparison && pendingDraftSaves[editorRevision] == nil
             && (hasUnsavedDraft || draftProfile.id != snapshot.activeProfileID || !snapshot.activeProfileMatchesLibrary)
             && draftImpulseRateMismatch == nil
     }
@@ -205,7 +220,7 @@ final class SettingsController {
             return
         }
         selectedProfileID = id
-        draftProfile = profile
+        loadDraft(profile)
         storedProfile = profile
     }
 
@@ -220,6 +235,7 @@ final class SettingsController {
 
     func revertDraft() {
         guard !isComparisonInProgress else { return }
+        model.retainUnconfirmedDraft(nil)
         draftProfile = storedProfile
         draftEditGeneration &+= 1
     }
@@ -371,40 +387,89 @@ final class SettingsController {
     }
 
     // Preserve local selection and edits when a delayed snapshot arrives.
-    func reconcileWithSnapshot() {
+    func reconcileWithSnapshot(accepting submitted: EQProfile? = nil) {
         let latest = snapshot
         guard let latestStored = latest.profiles.first(where: { $0.id == selectedProfileID }) else {
             adoptSnapshotSelection()
             return
         }
-        if !hasUnsavedDraft {
-            draftProfile = latestStored
+        // A successful activation clears legacy per-profile bypass. Only that saved version can acknowledge a draft.
+        var savedSubmission = submitted
+        savedSubmission?.isBypassed = false
+        // The app may publish a library edit and then roll it back before the renderer replies.
+        // Keep the submitted draft and any newer edit until the save finishes.
+        if draftProfile != latestStored,
+            (draftProfile == submitted && latestStored == savedSubmission)
+                || (!hasUnsavedDraft && !shouldPreserveDraftDuringSave)
+        {
+            loadDraft(latestStored)
         } else {
             refreshAnalyses()
         }
         storedProfile = latestStored
     }
 
+    private var shouldPreserveDraftDuringSave: Bool {
+        if pendingDraftSaves[editorRevision] != nil || model.unconfirmedDraft == draftProfile { return true }
+        guard let lastLocalEdit else { return false }
+        return pendingDraftSaves.contains { revision, submitted in
+            revision < lastLocalEdit && submitted.id == selectedProfileID
+        }
+    }
+
+    private func loadDraft(_ profile: EQProfile) {
+        model.retainUnconfirmedDraft(nil)
+        draftProfile = profile
+        lastLocalEdit = nil
+    }
+
     private func adoptSnapshotSelection() {
         let latest = snapshot
         selectedProfileID = latest.selectedProfileID
-        draftProfile = latest.draftProfile
+        loadDraft(latest.draftProfile)
         storedProfile =
             latest.profiles.first(where: { $0.id == latest.selectedProfileID })
             ?? latest.draftProfile
     }
 
     func perform(_ command: SettingsCommand) {
+        let saveRevision = registerDraftSave(for: command)
         Task { @MainActor in
-            await dispatch(command)
+            await dispatch(command, saveRevision: saveRevision)
         }
     }
 
     @discardableResult
     func dispatch(_ command: SettingsCommand) async -> SettingsCommandResponse? {
+        await dispatch(command, saveRevision: registerDraftSave(for: command))
+    }
+
+    private func registerDraftSave(for command: SettingsCommand) -> Int? {
+        switch command {
+        case .applyProfile(let profile), .useProfileForCurrentOutput(let profile, _):
+            editorRevision &+= 1
+            latestDraftSaveRevision = editorRevision
+            pendingDraftSaves[editorRevision] = profile
+            return editorRevision
+        default:
+            return nil
+        }
+    }
+
+    private func dispatch(_ command: SettingsCommand, saveRevision: Int?) async -> SettingsCommandResponse? {
         let dispatchedSelection = selectedProfileID
         let dispatchedDraft = draftProfile
         let response = await model.perform(command)
+        if let saveRevision {
+            let pending = pendingDraftSaves[saveRevision]
+            let submitted = response != nil && saveRevision == editorRevision ? pending : nil
+            if saveRevision == latestDraftSaveRevision, lastLocalEdit != nil, let pending, draftProfile == pending {
+                model.retainUnconfirmedDraft(response == nil ? pending : nil)
+            }
+            reconcileWithSnapshot(accepting: submitted)
+            pendingDraftSaves[saveRevision] = nil
+            return response
+        }
         guard let response else {
             return nil
         }
@@ -418,8 +483,7 @@ final class SettingsController {
             if pendingSelection == nil { requestSelection(snapshot.selectedProfileID) }
         case .deleteProfile(let id) where id != dispatchedSelection:
             reconcileWithSnapshot()
-        case .deleteProfile, .applyProfile, .useProfileForCurrentOutput,
-            .resetUnsupportedProfileStore, .applyLibraryImport(.replace):
+        case .deleteProfile, .resetUnsupportedProfileStore, .applyLibraryImport(.replace):
             adoptSnapshotSelection()
         default:
             break

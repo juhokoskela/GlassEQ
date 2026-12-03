@@ -3349,6 +3349,122 @@ struct GlassEQAppModelLifecycleTests {
         #expect(try Data(contentsOf: storeURL) == oversizedData)
     }
 
+    @Test(arguments: [false, true])
+    func rejectedRunningProfileCommandReportsTheRetainedBankWithoutDelayingQuit(assign: Bool) async throws {
+        let running = makeProfile(name: "Current EQ")
+        let imported = makeProfile(name: "Imported EQ")
+        let output = makeOutput()
+        let store = ProfileStore(profiles: [running, imported], fallbackProfileID: running.id)
+        let (model, engine, _, observers) = makeRouteModel(output: output, store: store)
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        engine.rejectProfileUpdates()
+        let operation = FakeAudioEngine.Operation.update(profileID: imported.id)
+        engine.block(operation)
+        defer { engine.unblock(operation) }
+
+        var edited = imported
+        edited.preampDB = -7.5
+        let command: SettingsCommand =
+            assign ? .useProfileForCurrentOutput(edited, outputUID: output.uid) : .applyProfile(edited)
+        var replied = false
+        let change = Task {
+            defer { replied = true }
+            return try await model.performSettingsCommand(command)
+        }
+        try #require(await waitUntil { engine.updateCalls.count == 1 })
+        #expect(!replied)
+        #expect(model.settingsSnapshot().activeProfileID == running.id)
+        #expect(model.activeProfileName == running.name)
+
+        var drained = false
+        let drain = Task {
+            await model.stopAcceptingSettingsCommandsAndWait()
+            drained = true
+        }
+        try #require(await waitUntil { drained })
+        await drain.value
+        engine.unblock(operation)
+        let failure = await #expect(throws: SettingsCommandFailure.self) { try await change.value }
+        #expect(failure?.message.contains(running.name) == true)
+        #expect(model.profileStore == store)
+        #expect(model.activeProfile == running)
+        model.stop()
+    }
+
+    @Test
+    func supersededProfileCommandDoesNotReportThePriorRendererFailure() async throws {
+        let running = makeProfile(name: "Current")
+        let requested = makeProfile(name: "First choice")
+        let newer = makeProfile(name: "Second choice")
+        let output = makeOutput()
+        let store = ProfileStore(profiles: [running, requested, newer], fallbackProfileID: running.id)
+        let (model, engine, _, observers) = makeRouteModel(output: output, store: store)
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        engine.rejectProfileUpdates()
+        let operation = FakeAudioEngine.Operation.update(profileID: requested.id)
+        engine.block(operation)
+        defer { engine.unblock(operation) }
+        let first = Task { try await model.performSettingsCommand(.applyProfile(requested)) }
+        try #require(await waitUntil { engine.updateCalls.count == 1 })
+        engine.updateError = nil
+        let second = Task { try await model.performSettingsCommand(.applyProfile(newer)) }
+        try #require(await waitUntil { model.activeProfile == newer })
+        engine.unblock(operation)
+        _ = try await first.value
+        _ = try await second.value
+        #expect(model.settingsSnapshot().activeProfileID == newer.id)
+        #expect(model.profileStore == store)
+        model.stop()
+    }
+
+    @Test
+    func immediateBankPublicationSupersedesAnEarlierUndeliveredProfileFailure() async throws {
+        let running = makeProfile(name: "Current")
+        let requested = makeProfile(name: "Rejected")
+        let newer = makeProfile(name: "Applied")
+        let output = makeOutput()
+        let store = ProfileStore(profiles: [running, requested, newer], fallbackProfileID: running.id)
+        let (model, engine, _, observers) = makeRouteModel(output: output, store: store)
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        engine.rejectProfileUpdates()
+        try model.apply(profile: requested)
+        let first = try #require(model.pendingProfileActivation)
+        try #require(await waitUntil { model.activeProfile == running && model.statusMessage.contains("not applied") })
+        engine.updateDSPResult = true
+        _ = try await model.performSettingsCommand(.applyProfile(newer))
+        try await model.confirmProfileActivation(first)
+        #expect(model.activeProfileID == newer.id)
+        model.stop()
+    }
+
+    @Test
+    func cancellingAProfileCommandEndsTheWaitAndLeavesTheRendererRunning() async throws {
+        let running = makeProfile(name: "Current")
+        let requested = makeProfile(name: "New")
+        let output = makeOutput()
+        let store = ProfileStore(profiles: [running, requested], fallbackProfileID: running.id)
+        let (model, engine, _, observers) = makeRouteModel(output: output, store: store)
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        engine.updateDSPResult = false
+        let operation = FakeAudioEngine.Operation.update(profileID: requested.id)
+        engine.block(operation)
+        defer { engine.unblock(operation) }
+        var replied = false
+        let change = Task {
+            defer { replied = true }
+            return try await model.performSettingsCommand(.applyProfile(requested))
+        }
+        try #require(await waitUntil { engine.updateCalls.count == 1 })
+        change.cancel()
+        try #require(await waitUntil { replied })
+        await #expect(throws: CancellationError.self) { try await change.value }
+        #expect(model.activeProfileID == running.id)
+        engine.unblock(operation)
+        #expect(await waitUntil { model.activeProfileID == requested.id })
+        #expect(engine.updateCalls == [requested])
+        model.stop()
+    }
+
     @Test
     func preservedRunningProfileUpdateFailureRevertsModelToRunningProfile() async throws {
         let running = makeProfile(name: "Running")
