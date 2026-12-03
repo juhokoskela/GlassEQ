@@ -440,6 +440,7 @@ final class GlassEQAppModel {
     private var outputIdentityRevision = 0
     private var observedDefaultOutput: AudioOutputDevice?
     private var lastHandledDefaultOutput: AudioOutputDevice?
+    private var retryProfileOutputUID: String?
     private var wakeReconnectAttempts = 0
     private var observerCallbackGeneration = 0
     @ObservationIgnored private(set) var defaultOutputListenerIsRegistered = false
@@ -1087,8 +1088,9 @@ final class GlassEQAppModel {
 
     private var profileStoreIsProtected: Bool { storeProtection.editFailure != nil }
 
-    func start() {
+    func start(preservingProfileFor outputUID: String? = nil) {
         guard lifecycleState.acceptsAudioWork else { return }
+        retryProfileOutputUID = outputUID
         hasStartedAudio = true
         processingIntent = .requested
         guard processingIsLicensed else {
@@ -1707,6 +1709,7 @@ final class GlassEQAppModel {
         }
         recordGlobalBypass(bypass)
         if bypass {
+            retryProfileOutputUID = nil
             processingIntent = .requested
             let wasWaking = lifecycleState == .waking
             if wasWaking { invalidatePendingOutputChange() }
@@ -2264,7 +2267,9 @@ final class GlassEQAppModel {
     }
 
     private func followDefaultOutput(_ output: AudioOutputDevice) {
-        if !processingIntent.awaitsRetry || output.uid != currentOutputUID {
+        let preservedOutputUID = processingIntent.awaitsRetry ? currentOutputUID : retryProfileOutputUID
+        if output.uid != preservedOutputUID {
+            retryProfileOutputUID = nil
             activeProfile = profileStore.profile(forOutputUID: output.uid)
             selectedProfileID = activeProfile.id
             draftProfile = activeProfile
@@ -2741,6 +2746,7 @@ final class GlassEQAppModel {
 
         switch result {
         case .running(let output, let profile):
+            retryProfileOutputUID = nil
             refreshCurrentOutputMetadata(from: output)
             activeAggregateRoute = try? engine.aggregateRouteFingerprint(for: output)
             clearFixedBufferRecoveryIfRouteChanged()
@@ -3423,9 +3429,10 @@ final class GlassEQAppModel {
             needsMenuRecovery && (!defaultOutputListenerIsRegistered || confirmedDefaultOutput == nil)
         if processingIntent.awaitsRetry || retryPlayback != nil || needsOutputObservation {
             renderWatchdog.reset()
-            start()
+            start(preservingProfileFor: currentOutputUID)
             return
         }
+        if needsMenuRecovery { retryProfileOutputUID = currentOutputUID }
         onboardingAudioCaptureState = .pending
         guard lifecycleState != .waking else {
             requestWakeReconnectAttempt()
@@ -3687,6 +3694,7 @@ final class GlassEQAppModel {
     }
 
     private func stopObserver() {
+        retryProfileOutputUID = nil
         observedDefaultOutput = nil
         defaultOutputListenerIsRegistered = false
         observerCallbackGeneration += 1

@@ -869,11 +869,13 @@ struct GlassEQAppModelLifecycleTests {
         model.stop()
     }
 
-    @Test
-    func aFormatChangeWhileAwaitingRetryKeepsTheAppliedProfileAndDraft() async throws {
+    enum RetryFormat: CaseIterable { case unchanged, changeBeforeRetry, changeDuringRetry }
+
+    @Test(arguments: [false, true], RetryFormat.allCases)
+    func heldRetryPreservesTheAppliedProfileAndDraftOnTheSameOutput(impulse: Bool, format: RetryFormat) async throws {
         let output = makeOutput(uid: "held-studio", name: "Studio")
         let other = makeProfile(name: "Other")
-        let applied = makeProfile(name: "Room")
+        let applied = impulse ? makeImpulseResponseProfile(name: "Room", sampleRate: 48_000) : makeProfile(name: "Room")
         let store = ProfileStore(profiles: [other, applied], fallbackProfileID: other.id)
         let engine = FakeAudioEngine()
         let lookup = FakeDefaultOutputLookup(.success(output))
@@ -891,16 +893,37 @@ struct GlassEQAppModelLifecycleTests {
         model.draftProfile = draft
 
         var changed = output
-        changed.nominalSampleRate = 96_000
+        if format != .unchanged { changed.nominalSampleRate = 96_000 }
         lookup.result = .success(changed)
+        if format == .changeBeforeRetry {
+            observer.emit(.success(changed), reason: .nominalSampleRate)
+            try #require(await waitUntil { model.currentOutputSampleRate == 96_000 })
+            #expect(model.activeProfile == applied)
+            #expect(model.selectedProfileID == other.id)
+            #expect(model.draftProfile == draft)
+            #expect(model.retryPlayback == .muted)
+        }
         let attempts = engine.startCalls.count
-        observer.emit(.success(changed), reason: .nominalSampleRate)
-        try #require(await waitUntil { model.currentOutputSampleRate == 96_000 })
-        #expect(model.activeProfile == applied)
+
+        _ = try await model.performSettingsCommand(.retryAudioEngine)
+        observer.emit(.success(changed), reason: .initial)
+        if impulse, format != .unchanged {
+            try #require(
+                await waitUntil {
+                    model.statusMessage.contains(ImpulseResponseSource.sampleRateLabel(96_000))
+                        && model.retryPlayback == .muted
+                })
+            #expect(engine.startCalls.count == attempts)
+            #expect(!model.isRunning)
+            lookup.result = .success(output)
+            observer.emit(.success(output), reason: .nominalSampleRate)
+        }
+        try #require(await waitUntil { model.isRunning && engine.startCalls.count == attempts + 1 })
+        #expect(engine.startCalls.last?.output == (impulse ? output : changed))
+        #expect(engine.startCalls.last?.profile == applied)
         #expect(model.selectedProfileID == other.id)
+        #expect(model.activeProfile == applied)
         #expect(model.draftProfile == draft)
-        #expect(model.retryPlayback == .muted)
-        #expect(engine.startCalls.count == attempts)
     }
 
     @Test
@@ -4710,8 +4733,8 @@ struct GlassEQAppModelLifecycleTests {
         #expect(model.needsMenuRecovery)
     }
 
-    @Test(arguments: [false, true])
-    func permissionRetryKeepsTheAppliedProfileOnlyOnTheSameOutput(switchOutput: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func permissionRetryKeepsTheAppliedProfileOnlyOnTheSameOutput(switchOutput: Bool, changeRate: Bool) async throws {
         let speakers = makeOutput(uid: "speakers", name: "Speakers")
         let headset = makeOutput(uid: "headset", name: "Headphones", id: 401)
         let fallback = makeProfile(name: "Fallback")
@@ -4736,7 +4759,8 @@ struct GlassEQAppModelLifecycleTests {
 
         engine.startError = nil
         engine.startAcquiresMute = true
-        let destination = switchOutput ? headset : speakers
+        var destination = switchOutput ? headset : speakers
+        if changeRate { destination.nominalSampleRate = 96_000 }
         lookup.result = .success(destination)
         _ = try await model.performSettingsCommand(.retryAudioEngine)
         try #require(await waitUntil { model.isRunning })
