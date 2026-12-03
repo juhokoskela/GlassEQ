@@ -1015,7 +1015,7 @@ Across 3,373,008 samples, outputs matched bit for bit and all 3,240 per-call dia
 
 ### Short impulse rendering and callback boundaries, 2 December 2026
 
-The HD 58X impulse in this repository has 3,000 frames. Its renderer previously prepared 62 tail partitions. Ten partitions cover every nonzero sample. The built-in one-tap convolution profile needs only the direct head. A separate change finishes each A/B and bypass transition at its sample boundary, so the rest of the callback renders only the new state.
+The HD 58X impulse in this repository has 3,000 frames. Its renderer previously prepared 62 tail partitions. Ten partitions cover every nonzero sample. The built-in one-tap convolution profile needs only the direct head.
 
 An offline stereo driver compared the arm64 release objects from `7d9462a` and `f385bcb` on an Apple M5 Pro, macOS 27.2.1, Swift 6.4.2. Eight pairs reversed order on alternate runs. The 48 kHz playback and edit cases used 16-frame buffers and one million frames per run. The edit case prepared its next preamp change outside the timer. The table gives the median of the run means.
 
@@ -1027,11 +1027,21 @@ An offline stereo driver compared the arm64 release objects from `7d9462a` and `
 | Full 16,384-tap GraphicEQ playback | 75.11 ns/stereo frame | 77.05 ns/stereo frame |
 | Full 16,384-tap GraphicEQ, repeated edits | 156.29 ns/stereo frame | 160.01 ns/stereo frame |
 
-All full-length coefficients still contribute. The full-length cases took about 2–3% longer in this comparison. With only three fade frames left in a 480-frame callback, switching a 31-band stereo profile to bypass fell from 52.82 to 0.57 µs. Switching back fell from 52.64 to 39.98 µs. Each fade measurement covered 400 completions per run.
+All full-length coefficients still contribute. The full-length cases took about 2–3% longer in this comparison.
+
+The 480-frame fade measurements cover the separate transition change in `60f82a5` (PR #52). It finishes each A/B and bypass transition at its sample boundary, then renders the rest of the callback with the new state. With only three fade frames left in a 480-frame callback, switching a 31-band stereo profile to bypass fell from 52.82 to 0.57 µs. Switching back fell from 52.64 to 39.98 µs. Each fade measurement covered 400 completions per run.
 
 A direct double-precision convolution reference covered 27 kernels and 180,276 frames. The largest absolute sample error was 8.40 × 10⁻⁸. All 515 observed tail jobs met their frame deadline. Single-frame and irregular strided renders agreed bit for bit. A calibrated allocator probe counted zero render-thread allocation events for 1, 511, 512, 513, 769 and 16,384 taps, including the first call after prewarm.
 
 One-frame callbacks still exceeded their 20.83 µs period in offline stress tests. An initial run of repeated 513-tap edits gave a worse wall-clock 99.99th percentile. Nine paired runs of one million such callbacks then measured 1.22 versus 1.13 µs at the 99.99th percentile of thread user CPU time. In the revised counter-instrumented runs, kernel time dominated all 1,040 wall-clock overruns, and 962 of them occurred in frames with no tail work. These counters do not identify the kernel activity or establish physical-device callback deadlines.
+
+#### Timing the complete renderer change, 3 December 2026
+
+The offline drivers linked the `GlassEQCore.o` objects from release app builds of `cd716b1` and `8e9e734`, the base and head of PR #51. An Apple M5 Pro ran macOS 27.2.1 and Swift 6.4.2. Other builds were active during this comparison.
+
+At 192 kHz and 16 frames, the driver repeatedly edited a stereo profile with 128 active biquads per channel. Across 200 matched pairs of 5,000 renders in balanced, randomized order, median elapsed time fell from 38.92 to 15.88 µs. Elapsed time exceeded the 83.33 µs period in 4,192 versus 588 calls per million. Thread CPU time exceeded the same period in 594 versus 99 calls. Resampling pairs in consecutive groups of two gave a 95% bootstrap interval of 2,742 to 4,656 fewer elapsed overruns per million. Physical callback scheduling remains unmeasured.
+
+At 48 kHz and 16 frames, eight pairs alternated the order for one million stereo frames per run. Full-length GraphicEQ playback rose from 79.61 to 82.67 ns per stereo frame, and repeated edits rose from 164.89 to 168.64 ns. Output checksums matched across revisions for both workloads. The FIR scheduler recorded zero missed partition deadlines.
 
 ### Narrow bass filters at high sample rates, 2 December 2026
 
