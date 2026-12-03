@@ -259,9 +259,13 @@ public struct EQProfile: Codable, Equatable, Identifiable, Sendable {
         try container.encode(preampDB, forKey: .preampDB)
         try container.encode(filters, forKey: .filters)
         try container.encode(leftPreampDB, forKey: .leftPreampDB)
-        try container.encode(leftFilters, forKey: .leftFilters)
+        if leftFilters != filters {
+            try container.encode(leftFilters, forKey: .leftFilters)
+        }
         try container.encode(rightPreampDB, forKey: .rightPreampDB)
-        try container.encode(rightFilters, forKey: .rightFilters)
+        if rightFilters != filters {
+            try container.encode(rightFilters, forKey: .rightFilters)
+        }
         try container.encodeIfPresent(convolution, forKey: .convolution)
         if leftConvolution != convolution {
             try container.encodeIfPresent(leftConvolution, forKey: .leftConvolution)
@@ -272,27 +276,34 @@ public struct EQProfile: Codable, Equatable, Identifiable, Sendable {
         try container.encode(isBypassed, forKey: .isBypassed)
     }
 
+    // The starter profiles and graphic filter rows have permanent IDs across installations.
+    private static func starterID(bands: UInt8, slot: UInt8 = 0) -> UUID {
+        UUID(
+            uuid: (
+                0xE5, 0x84, 0x58, 0x7F, 0xAC, 0x62, 0x87, 0x24,
+                0xA2, 0x9C, 0xBB, 0x5A, 0x2E, 0x31, bands, slot
+            ))
+    }
+
     public static let flatParametric = EQProfile(
+        id: starterID(bands: 0),
         name: "Flat",
         mode: .parametric,
         filters: []
     )
 
-    public static let flatGraphic10 = EQProfile(
-        name: "Flat 10-Band",
-        mode: .graphic10,
-        filters: GraphicEQBands.tenBand.map {
-            EQFilter(kind: .peak, frequency: $0, gainDB: 0, q: GraphicEQBands.graphicQ)
-        }
-    )
+    public static let flatGraphic10 = flatGraphic(mode: .graphic10, bands: GraphicEQBands.tenBand)
+    public static let flatGraphic31 = flatGraphic(mode: .graphic31, bands: GraphicEQBands.thirtyOneBand)
 
-    public static let flatGraphic31 = EQProfile(
-        name: "Flat 31-Band",
-        mode: .graphic31,
-        filters: GraphicEQBands.thirtyOneBand.map {
-            EQFilter(kind: .peak, frequency: $0, gainDB: 0, q: GraphicEQBands.graphicQ)
+    private static func flatGraphic(mode: EQMode, bands: [Double]) -> EQProfile {
+        let count = UInt8(bands.count)
+        let filters = bands.enumerated().map { index, frequency in
+            EQFilter(
+                id: starterID(bands: count, slot: UInt8(index + 1)),
+                kind: .peak, frequency: frequency, gainDB: 0, q: GraphicEQBands.graphicQ)
         }
-    )
+        return EQProfile(id: starterID(bands: count), name: "Flat \(count)-Band", mode: mode, filters: filters)
+    }
 
     public static let flatConvolution = EQProfile(
         name: "Flat Convolution",

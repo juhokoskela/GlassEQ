@@ -1,3 +1,4 @@
+import GlassEQCore
 import GlassEQSettingsIPC
 import SwiftUI
 
@@ -5,12 +6,36 @@ import SwiftUI
 /// would do, then lets the user pick one or back out.
 struct LibraryImportSheet: View {
     let preview: SettingsLibraryImportPreviewDTO
+    let output: SettingsRuntimeStateDTO
     let hasUnsavedDraft: Bool
     let onMerge: () -> Void
     let onReplace: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            ScrollView { details }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 400)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button(localized("Cancel"), role: .cancel, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(localized("Replace"), role: .destructive, action: onReplace)
+                    .disabled(preview.replaceFailure != nil || routeNeedsRefresh)
+                Button(localized("Add"), action: onMerge)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(preview.merge == nil || routeNeedsRefresh)
+            }
+            .controlSize(.large)
+        }
+        .padding(24)
+        .frame(width: 520)
+    }
+
+    private var details: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(localized("Import Library"))
@@ -22,39 +47,31 @@ struct LibraryImportSheet: View {
                 Text(savedLine)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                if let commonAssignments { assignmentLabels(commonAssignments) }
+                if routeNeedsRefresh {
+                    Text(localized("The output changed. Reopen this backup to review its assignments."))
+                        .font(.callout)
+                }
             }
 
             VStack(alignment: .leading, spacing: 12) {
                 choice(
                     title: localized("Add to your library"),
                     detail: mergeDetail,
+                    profiles: preview.mergeAssignments,
                     warning: preview.mergeFailure
                 )
                 choice(
                     title: localized("Replace your library"),
                     detail: localized(
-                        "Removes your current profiles and output assignments and restores these \(preview.profileCount) profiles instead. GlassEQ saves a copy of your current library first."
+                        "Saves a backup, then replaces all current profiles and output assignments with those in this file."
                     ),
+                    profiles: preview.replaceAssignments,
                     warning: preview.replaceFailure
                         ?? (hasUnsavedDraft ? localized("Replace also discards your unapplied profile edits.") : nil)
                 )
             }
-
-            HStack {
-                Button(localized("Cancel"), role: .cancel, action: onCancel)
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                Button(localized("Replace"), role: .destructive, action: onReplace)
-                    .disabled(preview.replaceFailure != nil)
-                Button(localized("Add"), action: onMerge)
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(preview.merge == nil)
-            }
-            .controlSize(.large)
         }
-        .padding(24)
-        .frame(width: 520)
     }
 
     private var savedLine: String {
@@ -81,13 +98,54 @@ struct LibraryImportSheet: View {
         ].joined(separator: " ")
     }
 
-    private func choice(title: String, detail: String, warning: String?) -> some View {
+    private var commonAssignments: SettingsLibraryImportAssignmentsDTO? {
+        guard let assignments = preview.mergeAssignments, assignments == preview.replaceAssignments else { return nil }
+        return assignments
+    }
+
+    private var routeNeedsRefresh: Bool {
+        !preview.matchesOutput(output)
+    }
+
+    @ViewBuilder
+    private func assignmentLabels(_ assignments: SettingsLibraryImportAssignmentsDTO) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(localized("Uses \(assignments.fallbackName) as the fallback."))
+            if let uid = preview.outputUID, uid == output.libraryImportOutputUID {
+                if let profile = assignments.assignedProfileName {
+                    Text(localized("Assigns \(profile) to \(output.currentOutputName)."))
+                } else {
+                    Text(localized("\(output.currentOutputName) uses the fallback."))
+                }
+                if !routeNeedsRefresh, let rate = assignments.incompatibleImpulseRate {
+                    let sourceRate = ImpulseResponseSource.sampleRateLabel(rate)
+                    let outputRate = ImpulseResponseSource.sampleRateLabel(output.currentProcessingSampleRate)
+                    Text(
+                        output.isRunning
+                            ? localized(
+                                "At \(outputRate), GlassEQ keeps this output muted with a \(sourceRate) impulse response."
+                            )
+                            : localized(
+                                "This impulse response requires \(sourceRate). The output is set to \(outputRate).")
+                    )
+                    .foregroundStyle(Color.macOSSystemOrange)
+                }
+            }
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func choice(
+        title: String, detail: String, profiles: SettingsLibraryImportAssignmentsDTO?, warning: String?
+    ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.headline)
             Text(detail)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if commonAssignments == nil, let profiles { assignmentLabels(profiles) }
             if let warning {
                 Text(warning)
                     .foregroundStyle(Color.macOSSystemOrange)

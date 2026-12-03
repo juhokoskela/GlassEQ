@@ -40,8 +40,10 @@ public struct SettingsView: View {
         .background {
             SettingsWindowFocusBridge()
         }
-        .onKeyPress(keys: ["f"], phases: .down) { event in
-            guard event.modifiers == .command, !controller.isComparisonInProgress else { return .ignored }
+        .onKeyPress(keys: ["f", "F"], phases: .down) { event in
+            guard event.modifiers.subtracting(.capsLock) == .command, !controller.isComparisonInProgress else {
+                return .ignored
+            }
             profileSearchFocused = true
             return .handled
         }

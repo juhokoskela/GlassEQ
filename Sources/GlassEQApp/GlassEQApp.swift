@@ -468,7 +468,20 @@ final class GlassEQAppModel {
     private var lastLibraryImportGeneration = 0
     private(set) var pendingLibraryImport: PendingLibraryImport?
     private let storeWriter: ProfileStoreWriter
-    private var profileStoreLoadStatus: ProfileStoreLoadStatus
+    private struct StoreProtection {
+        var editFailure: String?
+        var detail: String?
+        var resetButtonTitle: String?
+        var allowsReadOnlyExport = false
+
+        var settings: SettingsProfileStoreProtectionDTO {
+            .init(
+                isProtected: editFailure != nil, message: detail ?? editFailure ?? "",
+                resetButtonTitle: resetButtonTitle ?? "", canExportLibrary: allowsReadOnlyExport)
+        }
+    }
+
+    private var storeProtection: StoreProtection
     @ObservationIgnored private let engineWorkExecutor = EngineWorkExecutor()
     @ObservationIgnored private let confirmedEngineProfileState = ConfirmedEngineProfileState()
     @ObservationIgnored lazy var settingsCoordinator = SettingsCoordinator(model: self)
@@ -740,7 +753,7 @@ final class GlassEQAppModel {
         self.aggregateBufferNotifier =
             aggregateBufferNotifier
             ?? (registerAppDelegate ? AggregateBufferNotifier.shared : nil)
-        self.profileStoreLoadStatus = loadResult?.status ?? .loaded
+        self.storeProtection = Self.storeProtection(for: loadResult?.status ?? .loaded)
         if registerAppDelegate {
             lifecycleLog.record("GlassEQ launched. " + statusMessage)
             GlassEQAppDelegate.model = self
@@ -857,12 +870,11 @@ final class GlassEQAppModel {
         if isRunning { engineMetrics = engine.snapshotMetrics() }
         var snapshot = settingsSnapshot()
         snapshot.currentOutputUID = currentOutputUID
-        snapshot.currentOutputMappedProfileID = currentOutputMappedProfileID
         return snapshot
     }
 
     func settingsSnapshot() -> SettingsSnapshot {
-        let output = confirmedDefaultOutput
+        let output = followsSystemOutput ? confirmedDefaultOutput : nil
         return SettingsSnapshot(
             profiles: profileStore.profiles,
             draftProfile: draftProfile,
@@ -877,7 +889,7 @@ final class GlassEQAppModel {
                 currentProcessingSampleRate: processingSampleRateForSettings(),
                 currentOutputChannelCount: currentOutputChannelCount,
                 currentOutputBufferFrameSize: currentOutputBufferFrameSize,
-                currentOutputMappedProfileID: output == nil ? nil : currentOutputMappedProfileID,
+                currentOutputMappedProfileID: currentOutputMappedProfileID,
                 aggregateBuffer: aggregateBufferSnapshot(),
                 fallbackProfileID: profileStore.fallbackProfileID,
                 statusMessage: statusMessage,
@@ -885,10 +897,15 @@ final class GlassEQAppModel {
                 offersPlaybackHandback: retryPlayback == .muted,
                 equalizer: settingsEqualizerState,
                 programmeComparison: programmeComparison,
-                profileStoreProtection: profileStoreProtectionSnapshot()
+                profileStoreProtection: storeProtection.settings
             ),
             metrics: settingsMetricsSnapshot()
         )
+    }
+
+    private var followsSystemOutput: Bool {
+        processingIsLicensed && processingIntent != .stopped && lifecycleState.acceptsAudioWork
+            && (observer != nil || isRunning || engineStartTask != nil)
     }
 
     private func processingSampleRateForSettings() -> Double {
@@ -1026,58 +1043,39 @@ final class GlassEQAppModel {
         return false
     }
 
-    private func profileStoreProtectionSnapshot() -> SettingsProfileStoreProtectionDTO {
-        switch profileStoreLoadStatus {
+    private static func storeProtection(for status: ProfileStoreLoadStatus) -> StoreProtection {
+        switch status {
         case .loaded, .missingStore, .repairedReferences, .repairedInvalidStore, .recoveredDefaults:
-            return .unprotected
+            return .init()
+        case .readFailed:
+            return .init(editFailure: profileReadFailureMessage)
         case .migrationBackupFailed:
-            return SettingsProfileStoreProtectionDTO(
-                isProtected: true, message: Self.migrationFailureMessage, canExportLibrary: true)
+            return .init(editFailure: migrationFailureMessage, allowsReadOnlyExport: true)
         case .backupFailed:
-            return SettingsProfileStoreProtectionDTO(
-                isProtected: true,
-                message: Self.profileRecoveryFailureMessage,
-                resetButtonTitle: localized("Back up and reset profiles")
-            )
+            return .init(
+                editFailure: profileRecoveryFailureMessage, resetButtonTitle: localized("Back up and reset profiles"))
         case let .unsupportedSchemaVersion(version, maximumSupported):
-            return SettingsProfileStoreProtectionDTO(
-                isProtected: true,
-                message: localized(
+            return .init(
+                editFailure: localized("Profile store is protected; reset profiles before editing it."),
+                detail: localized(
                     "Profiles are read-only because this store was written by a newer GlassEQ schema \(version). This build supports schema \(maximumSupported)."
                 ),
-                resetButtonTitle: localized("Reset profiles for this version")
-            )
+                resetButtonTitle: localized("Reset profiles for this version"))
         case let .oversizedStore(byteCount, maximum):
-            return SettingsProfileStoreProtectionDTO(
-                isProtected: true,
-                message: localized(
+            return .init(
+                editFailure: localized("Profile store is protected; reset profiles before editing it."),
+                detail: localized(
                     "Profiles are read-only because this store is at least \(byteCount) bytes, above this build's \(maximum)-byte limit."
                 ),
-                resetButtonTitle: localized("Reset profiles for this version")
-            )
+                resetButtonTitle: localized("Reset profiles for this version"))
         }
     }
 
     func ensureProfileStoreWritable() throws {
-        if let message = profileStoreEditFailure {
-            throw SettingsCommandFailure(message: message)
-        }
+        if let message = storeProtection.editFailure { throw SettingsCommandFailure(message: message) }
     }
 
-    private var profileStoreIsProtected: Bool { profileStoreEditFailure != nil }
-
-    private var profileStoreEditFailure: String? {
-        switch profileStoreLoadStatus {
-        case .loaded, .missingStore, .repairedReferences, .repairedInvalidStore, .recoveredDefaults:
-            return nil
-        case .migrationBackupFailed:
-            return Self.migrationFailureMessage
-        case .backupFailed:
-            return Self.profileRecoveryFailureMessage
-        case .unsupportedSchemaVersion, .oversizedStore:
-            return localized("Profile store is protected; reset profiles before editing it.")
-        }
-    }
+    private var profileStoreIsProtected: Bool { storeProtection.editFailure != nil }
 
     func start() {
         guard lifecycleState.acceptsAudioWork else { return }
@@ -1714,7 +1712,7 @@ final class GlassEQAppModel {
             } else {
                 disableActiveProfileProcessing(updateMetrics: true, onboardingState: .bypassed)
             }
-            if wasWaking || observer == nil { startObserver(sendInitialValue: true) }
+            if wasWaking || !defaultOutputListenerIsRegistered { startObserver(sendInitialValue: true) }
         } else if needsInitialOutput || waitingForOutput {
             onboardingAudioCaptureState = .pending
             statusMessage = localized("Reconnecting audio output...")
@@ -1928,12 +1926,14 @@ final class GlassEQAppModel {
     #endif
 
     @discardableResult
-    private func addProfile(_ profile: EQProfile, name: String, status: String? = nil) throws -> EQProfile {
+    private func addProfile(
+        _ profile: EQProfile, name: String, isCopy: Bool = false, status: String? = nil
+    ) throws -> EQProfile {
         try ensureProfileStoreWritable()
         var profile = profile
         profile.id = UUID()
         profile.isBypassed = false
-        profile.name = uniqueProfileName(name)
+        profile.name = uniqueProfileName(name, isCopy: isCopy)
         var store = profileStore
         store.profiles.append(profile)
         try commitProfileStore(store)
@@ -1973,7 +1973,7 @@ final class GlassEQAppModel {
             throw SettingsCommandFailure(
                 message: localized("The selected profile no longer exists. Refresh settings and try again."))
         }
-        try addProfile(source, name: localized("\(source.name) Copy"), status: localized("Duplicated \(source.name)"))
+        try addProfile(source, name: source.name, isCopy: true, status: localized("Duplicated \(source.name)"))
     }
 
     func deleteProfile(id: UUID) throws {
@@ -2008,17 +2008,20 @@ final class GlassEQAppModel {
         notifyModelDidChange()
     }
 
-    private func uniqueProfileName(_ name: String) -> String {
+    private func uniqueProfileName(_ name: String, isCopy: Bool) -> String {
+        // Preserve the supplied spelling for validation even if a shorter, canonically equivalent name exists.
+        guard name.utf8.count <= ProfilePersistence.maxProfileNameUTF8Bytes else { return name }
         let existing = Set(profileStore.profiles.map(\.name))
-        guard existing.contains(name) else {
-            return name
-        }
-
-        var index = 2
-        while existing.contains(localized("\(name) \(index)")) {
+        var index = 1
+        while true {
+            let candidate = ProfilePersistence.boundedProfileName(name) { base in
+                let label = isCopy ? localized("\(base) Copy") : base
+                let numbered = index == 1 ? label : localized("\(label) \(index)")
+                return base.isEmpty ? numbered.trimmingCharacters(in: .whitespacesAndNewlines) : numbered
+            }
+            if !existing.contains(candidate) { return candidate }
             index += 1
         }
-        return localized("\(name) \(index)")
     }
 
     func upsertProfile(_ profile: EQProfile, in store: inout ProfileStore) {
@@ -2367,10 +2370,11 @@ final class GlassEQAppModel {
         rollback: ProfileRollback? = nil,
         aggregateBufferFrameSize requestedFrameSize: UInt32? = nil
     ) {
-        let route = try? engine.aggregateRouteFingerprint(for: output)
         let frameSize =
             requestedFrameSize
-            ?? route.map { aggregateBufferFrameSize(for: $0, isBluetooth: output.isBluetoothTransport) }
+            ?? (try? engine.aggregateRouteFingerprint(for: output)).map {
+                aggregateBufferFrameSize(for: $0, isBluetooth: output.isBluetoothTransport)
+            }
             ?? AggregateBufferPolicyStore.defaultFrameSize(isBluetooth: output.isBluetoothTransport)
         scheduleEngineWork(.start(output: output, frameSize: frameSize), rollback: rollback)
     }
@@ -3121,7 +3125,7 @@ final class GlassEQAppModel {
     }
 
     func makeLibraryBackup() throws -> ProfileLibraryBackup {
-        if profileStoreLoadStatus != .migrationBackupFailed { try ensureProfileStoreWritable() }
+        if !storeProtection.allowsReadOnlyExport { try ensureProfileStoreWritable() }
         var store = profileStore
         store.fixedBuffers = aggregateBufferPolicyStore.fixedChoices
         return ProfileLibraryBackup(
@@ -3136,16 +3140,22 @@ final class GlassEQAppModel {
         try ensureProfileStoreWritable()
         var backup = backup
         backup.profileStore.clearLegacyBypass()
-        let pending = try await PendingLibraryImport.prepare(
+        var pending = try await PendingLibraryImport.prepare(
             backup, filename: filename, current: makeLibraryBackup().profileStore, generation: saveGeneration)
         try Task.checkCancellation()
         guard pending.generation == saveGeneration else { throw Self.libraryPreviewChanged }
+        let route = settingsSnapshot().runtime
+        pending.describeAssignments(for: route, current: profileStore, rendererUpdatePending: engineStartTask != nil)
         pendingLibraryImport = pending
         return pending.preview
     }
 
     private static var libraryPreviewChanged: SettingsCommandFailure {
         SettingsCommandFailure(message: localized("The library changed after the preview. Open the file again."))
+    }
+
+    private static var libraryOutputChanged: SettingsCommandFailure {
+        SettingsCommandFailure(message: localized("The output changed. Reopen this backup to review its assignments."))
     }
 
     func cancelLibraryImport() { pendingLibraryImport = nil }
@@ -3166,13 +3176,14 @@ final class GlassEQAppModel {
         pendingLibraryImport = nil
         let previous = try makeLibraryBackup()
         guard pending.generation == saveGeneration else { throw Self.libraryPreviewChanged }
+        guard pending.preview.matchesOutput(settingsSnapshot().runtime) else { throw Self.libraryOutputChanged }
         guard let chosen = mode == .replace ? pending.replacement : pending.addition else {
             throw SettingsCommandFailure(
                 message: (mode == .replace ? pending.preview.replaceFailure : pending.preview.mergeFailure)
                     ?? localized("This library cannot be imported."))
         }
         let candidate = chosen.store
-        if candidate == previous.profileStore && !(mode == .replace && engineStartTask != nil) {
+        guard chosen.requiresCommit(for: mode, rendererUpdatePending: engineStartTask != nil) else {
             return localized("The library is already up to date.")
         }
 
@@ -3190,8 +3201,22 @@ final class GlassEQAppModel {
         // Let every earlier disk write finish before the one final rename. No suspension between
         // the revision check, atomic replacement and publication to other Settings commands.
         await pendingSaveTask?.value
+        let output = followsSystemOutput ? await defaultOutputLookup.readDefaultOutput() : nil
         try Task.checkCancellation()
         guard pending.generation == saveGeneration else { throw Self.libraryPreviewChanged }
+        let preview = pending.preview
+        guard preview.matchesOutput(settingsSnapshot().runtime),
+            preview.outputUID == output.flatMap({ SettingsLibraryImportPreviewDTO.outputIdentifier($0.uid) }),
+            preview.processingSampleRate == nil
+                || (preview.processingSampleRate == output?.nominalSampleRate
+                    && preview.outputChannelCount == output?.outputChannelCount)
+        else { throw Self.libraryOutputChanged }
+        if !chosen.changesLibrary {
+            guard engineStartTask != nil else { return localized("The library is already up to date.") }
+            let effect = pending.assignments(
+                for: chosen, mode: mode, current: previous.profileStore, rendererUpdatePending: true)
+            guard effect == preview.replaceAssignments else { throw Self.libraryPreviewChanged }
+        }
         guard rename(staged.path, storeURL.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         uncommittedBackup = nil
         let choicesChanged = previous.profileStore.fixedBuffers != candidate.fixedBuffers
@@ -3200,14 +3225,14 @@ final class GlassEQAppModel {
             targetOutput.flatMap { try? engine.aggregateRouteFingerprint(for: $0) } ?? activeAggregateRoute
         let bluetooth = targetOutput?.isBluetoothTransport ?? currentOutputIsBluetooth
         let oldFrameSize = targetRoute.map { aggregateBufferFrameSize(for: $0, isBluetooth: bluetooth) }
-        let oldProfile = previous.profileStore.profile(forOutputUID: currentOutputUID)
-        let nextProfile = candidate.profile(forOutputUID: currentOutputUID)
+        let oldProfile = previous.profileStore.profile(forOutputUID: preview.outputUID)
+        let nextProfile = candidate.profile(forOutputUID: preview.outputUID)
         saveGeneration += 1
         let committedGeneration = saveGeneration
         lastLibraryImportGeneration = committedGeneration
         pendingPreparedSave = nil
         profileStore = candidate
-        let changeProfile = mode == .replace || oldProfile != nextProfile
+        let changeProfile = mode.selectsProfile(nextProfile, replacing: oldProfile)
         if let recovery = fixedBufferRecovery,
             !recovery.matches(route: recovery.route, selection: aggregateBufferSelection(for: recovery.route))
         {
@@ -3224,7 +3249,9 @@ final class GlassEQAppModel {
                 draftProfile = nextProfile
             }
         }
-        if processingIntent == .requested && ((changeProfile && previousActive != nextProfile) || rebuild) {
+        if preview.outputUID != nil, processingIntent == .requested, !needsMenuRecovery,
+            (changeProfile && previousActive != nextProfile) || rebuild
+        {
             synchronizeActiveProfileProcessing(rebuildBuffer: rebuild)
         }
         notifyModelDidChange()
@@ -3338,19 +3365,17 @@ final class GlassEQAppModel {
     }
 
     func resetUnsupportedProfileStore() async throws {
-        if profileStoreLoadStatus == .migrationBackupFailed {
-            throw SettingsCommandFailure(message: Self.migrationFailureMessage)
-        }
-        guard profileStoreIsProtected else {
+        guard storeProtection.resetButtonTitle != nil else {
             throw SettingsCommandFailure(
-                message: localized("Profile store reset is only available while the current store is protected."))
+                message: storeProtection.editFailure
+                    ?? localized("Profile store reset is only available while the current store is protected."))
         }
         pendingSaveTask?.cancel()
         await pendingSaveTask?.value
         pendingSaveTask = nil
 
         let result = try await storeWriter.resetUnsupportedStore()
-        profileStoreLoadStatus = .loaded
+        storeProtection = .init()
         profileStore = result.store
         activeProfile = result.store.profile(forOutputUID: currentOutputUID.isEmpty ? nil : currentOutputUID)
         selectedProfileID = activeProfile.id
@@ -3377,7 +3402,9 @@ final class GlassEQAppModel {
             blockProcessingForLicense()
             return
         }
-        if processingIntent.awaitsRetry || needsMenuRecovery {
+        let needsOutputObservation =
+            needsMenuRecovery && (!defaultOutputListenerIsRegistered || confirmedDefaultOutput == nil)
+        if processingIntent.awaitsRetry || retryPlayback != nil || needsOutputObservation {
             renderWatchdog.reset()
             start()
             return
@@ -3847,6 +3874,10 @@ final class GlassEQAppModel {
         }
     }
 
+    private static var profileReadFailureMessage: String {
+        localized("GlassEQ could not read your profile library. When the file is accessible, relaunch GlassEQ.")
+    }
+
     private static var migrationFailureMessage: String {
         localized(
             "Your library is read-only because GlassEQ could not safely upgrade it. You can export the library or relaunch to try again."
@@ -3862,6 +3893,8 @@ final class GlassEQAppModel {
         switch status {
         case .loaded, .missingStore:
             return nil
+        case .readFailed:
+            return profileReadFailureMessage
         case .repairedReferences(let summary):
             return profileStoreRepairStatus(summary)
         case .repairedInvalidStore:
