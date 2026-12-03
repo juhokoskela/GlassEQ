@@ -857,7 +857,6 @@ final class GlassEQAppModel {
         if isRunning { engineMetrics = engine.snapshotMetrics() }
         var snapshot = settingsSnapshot()
         snapshot.currentOutputUID = currentOutputUID
-        snapshot.currentOutputMappedProfileID = currentOutputMappedProfileID
         return snapshot
     }
 
@@ -877,7 +876,7 @@ final class GlassEQAppModel {
                 currentProcessingSampleRate: processingSampleRateForSettings(),
                 currentOutputChannelCount: currentOutputChannelCount,
                 currentOutputBufferFrameSize: currentOutputBufferFrameSize,
-                currentOutputMappedProfileID: output == nil ? nil : currentOutputMappedProfileID,
+                currentOutputMappedProfileID: currentOutputMappedProfileID,
                 aggregateBuffer: aggregateBufferSnapshot(),
                 fallbackProfileID: profileStore.fallbackProfileID,
                 statusMessage: statusMessage,

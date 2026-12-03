@@ -3046,7 +3046,7 @@ struct GlassEQAppModelLifecycleTests {
         try #require(await waitUntil { settings.snapshot.statusMessage.contains("Default output unavailable") })
         #expect(settings.snapshot.currentOutputName == speakers.name)
         #expect(settings.snapshot.currentOutputUID.isEmpty)
-        #expect(settings.snapshot.currentOutputMappedProfileID == nil)
+        #expect(settings.snapshot.currentOutputMappedProfileID == userProfile.id)
         let support = model.supportSnapshot()
         #expect(support.currentOutputUID == speakers.uid)
         #expect(support.currentOutputMappedProfileID == userProfile.id)
@@ -3060,6 +3060,7 @@ struct GlassEQAppModelLifecycleTests {
         observer.emit(lookup.result, reason: .defaultOutputDevice)
         try #require(await waitUntil { settings.snapshot.currentOutputUID == headset.uid })
         #expect(settings.snapshot.activeProfileID == otherProfile.id)
+        #expect(settings.snapshot.currentOutputMappedProfileID == nil)
         if bypass {
             #expect(engine.startCalls.count == 1)
         } else {
