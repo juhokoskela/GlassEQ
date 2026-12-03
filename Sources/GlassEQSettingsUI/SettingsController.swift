@@ -185,15 +185,6 @@ final class SettingsController {
         }
     }
 
-    var aggregateBufferMode: SettingsAggregateBufferMode {
-        get {
-            snapshot.aggregateBuffer.mode
-        }
-        set {
-            perform(.setAggregateBufferMode(newValue))
-        }
-    }
-
     func canDeleteProfile(_ id: UUID) -> Bool {
         !isStartingProgrammeComparison && settingsCanDeleteProfile(snapshot, id: id)
     }
@@ -240,7 +231,7 @@ final class SettingsController {
         if hasUnsavedDraft {
             perform(.useProfileForCurrentOutput(draftProfile, outputUID: snapshot.currentOutputUID))
         } else {
-            assignProfileToCurrentOutput(draftProfile.id)
+            assignProfile(draftProfile.id, to: snapshot.currentOutputUID)
         }
     }
 
@@ -262,8 +253,8 @@ final class SettingsController {
         profilePendingDeletion = snapshot.profiles.first(where: { $0.id == id })
     }
 
-    func assignProfileToCurrentOutput(_ id: UUID) {
-        perform(.setOutputAssignment(outputUID: snapshot.currentOutputUID, profileID: id))
+    func assignProfile(_ id: UUID?, to outputUID: String) {
+        perform(.setOutputAssignment(outputUID: outputUID, profileID: id))
     }
 
     func presentImport(_ route: ProfileImportRoute) {

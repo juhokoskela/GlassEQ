@@ -1,9 +1,11 @@
+import GlassEQCore
 import GlassEQSettingsIPC
 import SwiftUI
 
 struct OutputTab: View {
     @Bindable var controller: SettingsController
     @State private var isShowingDiagnostics = false
+    @State private var lastBufferRoute: AggregateAudioRouteFingerprint?
 
     private var snapshot: SettingsSnapshot {
         controller.snapshot
@@ -35,13 +37,14 @@ struct OutputTab: View {
                     localized("Profile for This Output"),
                     selection: Binding(
                         get: { snapshot.currentOutputMappedProfileID },
-                        set: { controller.perform(.setOutputAssignment(outputUID: outputUID, profileID: $0)) }
+                        set: { controller.assignProfile($0, to: outputUID) }
                     )
                 ) {
                     Text(localized("Use Fallback")).tag(nil as UUID?)
                     Divider()
                     ForEach(snapshot.profiles) { profile in Text(profile.name).tag(Optional(profile.id)) }
                 }
+                .id(outputUID)
                 .disabled(outputUID.isEmpty)
                 Picker(
                     localized("Fallback Profile"),
@@ -62,32 +65,48 @@ struct OutputTab: View {
 
             if snapshot.isRunning {
                 Section {
+                    let buffer = snapshot.aggregateBuffer
                     LabeledContent(localized("Audio Buffer")) {
-                        Picker(localized("Audio Buffer"), selection: $controller.aggregateBufferMode) {
+                        Picker(
+                            localized("Audio Buffer"),
+                            selection: Binding(
+                                get: { buffer.mode },
+                                set: { mode in
+                                    if let route = buffer.route {
+                                        controller.perform(.setAggregateBufferMode(mode, route: route))
+                                    }
+                                }
+                            )
+                        ) {
                             Text(localized("Automatic")).tag(SettingsAggregateBufferMode.automatic)
                             Text(localized("16 frames")).tag(SettingsAggregateBufferMode.frames16)
                             Text(localized("32 frames")).tag(SettingsAggregateBufferMode.frames32)
                             Text(localized("64 frames")).tag(SettingsAggregateBufferMode.frames64)
                             Text(localized("128 frames")).tag(SettingsAggregateBufferMode.frames128)
                         }
+                        // Keep focus through a rebuild. A route change must retire the popup and its captured destination.
+                        .id(buffer.route ?? lastBufferRoute)
+                        .onChange(of: buffer.route, initial: true) {
+                            if let route = buffer.route { lastBufferRoute = route }
+                        }
                         .labelsHidden()
 
-                        if snapshot.aggregateBuffer.mode == .automatic,
-                            snapshot.aggregateBuffer.automaticFrameSize > snapshot.aggregateBuffer.defaultFrameSize
+                        if let route = buffer.route, buffer.mode == .automatic,
+                            buffer.automaticFrameSize > buffer.defaultFrameSize
                         {
-                            Button(localized("Try \(snapshot.aggregateBuffer.defaultFrameSize) Frames Again")) {
-                                controller.perform(.retryAutomaticAggregateBuffer)
+                            Button(localized("Try \(buffer.defaultFrameSize) Frames Again")) {
+                                controller.perform(.retryAutomaticAggregateBuffer(route: route))
                             }
-                        } else if let fixedFrameSize = snapshot.aggregateBuffer.mode.fixedFrameSize,
+                        } else if let route = buffer.route, let fixedFrameSize = buffer.mode.fixedFrameSize,
                             snapshot.currentOutputBufferFrameSize > fixedFrameSize
                         {
                             Button(localized("Try \(fixedFrameSize) Frames Again")) {
-                                controller.perform(.setAggregateBufferMode(snapshot.aggregateBuffer.mode))
+                                controller.perform(.setAggregateBufferMode(buffer.mode, route: route))
                             }
                         }
                     }
 
-                    .disabled(!snapshot.aggregateBuffer.isAvailable)
+                    .disabled(!buffer.isAvailable)
 
                     if shouldShowMacOS27BluetoothBufferNotice(
                         route: diagnostics.route,
@@ -307,7 +326,7 @@ func outputBufferExplanation(
     currentFrameSize: UInt32
 ) -> String {
     guard aggregateBuffer.isAvailable else {
-        return localized("This route uses GlassEQ's compatibility audio path.")
+        return localized("Buffer settings are available when the current output is ready.")
     }
     if aggregateBuffer.mode == .automatic {
         return localized(
@@ -315,7 +334,7 @@ func outputBufferExplanation(
         )
     }
     if let fixedFrameSize = aggregateBuffer.mode.fixedFrameSize,
-        currentFrameSize > fixedFrameSize
+        currentFrameSize > 0, currentFrameSize != fixedFrameSize
     {
         return localized(
             "The active buffer is \(currentFrameSize) frames. Your \(fixedFrameSize)-frame preference is saved."
@@ -330,16 +349,14 @@ func outputBufferSummary(
     aggregateBuffer: SettingsAggregateBufferDTO,
     currentFrameSize: UInt32
 ) -> String {
-    guard aggregateBuffer.isAvailable else {
-        guard currentFrameSize > 0 else {
-            return localized("Unavailable")
-        }
-        return localized("\(currentFrameSize) frames, compatibility path")
-    }
+    guard currentFrameSize > 0 else { return localized("Unavailable") }
+    guard aggregateBuffer.isAvailable else { return localized("\(currentFrameSize) frames last reported") }
     guard let selected = aggregateBuffer.mode.fixedFrameSize else {
-        return localized(
-            "Automatic, \(aggregateBuffer.automaticFrameSize) frames active"
-        )
+        if currentFrameSize != aggregateBuffer.automaticFrameSize {
+            return localized(
+                "Automatic, \(aggregateBuffer.automaticFrameSize) requested, \(currentFrameSize) frames active")
+        }
+        return localized("Automatic, \(currentFrameSize) frames active")
     }
     if currentFrameSize != selected {
         return localized(

@@ -52,18 +52,19 @@ public struct SettingsAggregateBufferDTO: Codable, Equatable, Sendable {
     public var mode: SettingsAggregateBufferMode
     public var automaticFrameSize: UInt32
     public var defaultFrameSize: UInt32
-    public var isAvailable: Bool
+    public var route: AggregateAudioRouteFingerprint?
+    public var isAvailable: Bool { route != nil }
 
     public init(
         mode: SettingsAggregateBufferMode = .automatic,
         automaticFrameSize: UInt32 = 16,
         defaultFrameSize: UInt32 = 16,
-        isAvailable: Bool = false
+        route: AggregateAudioRouteFingerprint? = nil
     ) {
         self.mode = mode
         self.automaticFrameSize = automaticFrameSize
         self.defaultFrameSize = defaultFrameSize
-        self.isAvailable = isAvailable
+        self.route = route
     }
 }
 
@@ -495,8 +496,8 @@ public enum SettingsCommand: Codable, Equatable, Sendable {
     case selectProgrammeComparison(EQProgrammeComparisonSelection)
     case stopProgrammeComparison
     case resetDiagnostics
-    case setAggregateBufferMode(SettingsAggregateBufferMode)
-    case retryAutomaticAggregateBuffer
+    case setAggregateBufferMode(SettingsAggregateBufferMode, route: AggregateAudioRouteFingerprint)
+    case retryAutomaticAggregateBuffer(route: AggregateAudioRouteFingerprint)
     case retryAudioEngine
     case setEqualizerEnabled(Bool)
     case playWithoutEQ

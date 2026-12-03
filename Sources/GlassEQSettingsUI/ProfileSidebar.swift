@@ -19,6 +19,7 @@ struct ProfileSidebar: View {
     private func sidebar(_ reader: ScrollViewProxy) -> some View {
         let isReadOnly = controller.isEditingLocked
         let isComparing = controller.isComparisonInProgress
+        let outputUID = controller.snapshot.currentOutputUID
         let selectedProfileID = controller.selectedProfileID
         let profiles = controller.snapshot.profiles
         let matches = EQProfile.matching(searchText, in: profiles)
@@ -46,9 +47,9 @@ struct ProfileSidebar: View {
                         }
                         .disabled(isReadOnly)
                         Button(localized("Use for This Output")) {
-                            controller.assignProfileToCurrentOutput(profile.id)
+                            controller.assignProfile(profile.id, to: outputUID)
                         }
-                        .disabled(isReadOnly || !controller.hasCurrentOutput)
+                        .disabled(isReadOnly || outputUID.isEmpty)
                         Divider()
                         Button(localized("Delete…"), role: .destructive) {
                             controller.requestProfileDeletion(profile.id)
