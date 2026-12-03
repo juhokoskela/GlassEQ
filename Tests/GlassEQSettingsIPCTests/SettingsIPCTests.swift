@@ -16,6 +16,9 @@ func profileSnapshot(_ profiles: [EQProfile], selected: EQProfile) -> SettingsSn
     return snapshot
 }
 
+private let bufferRoute = AggregateAudioRouteFingerprint(
+    outputDeviceUID: "headphones", nativeOutputStreamIndex: 1, nominalSampleRate: 48_000)
+
 private func roundTrip(_ message: SettingsPipeMessage) throws -> SettingsPipeMessage {
     let line = try SettingsPipeCodec.encodeLine(message)
     return try SettingsPipeCodec.decodeLine(Data(line.dropLast()))
@@ -541,8 +544,8 @@ struct SettingsIPCTests {
 
     @Test(arguments: [
         SettingsCommand.resetDiagnostics,
-        .setAggregateBufferMode(.automatic),
-        .retryAutomaticAggregateBuffer,
+        .setAggregateBufferMode(.automatic, route: bufferRoute),
+        .retryAutomaticAggregateBuffer(route: bufferRoute),
         .retryAudioEngine,
         .openPrivacySettings,
     ])
@@ -904,8 +907,8 @@ struct SettingsIPCTests {
     @Test
     func settingsCommandsRoundTrip() throws {
         let commands: [(String, SettingsCommand)] = [
-            ("buffer-mode", .setAggregateBufferMode(.frames128)),
-            ("buffer-retry", .retryAutomaticAggregateBuffer),
+            ("buffer-mode", .setAggregateBufferMode(.frames128, route: bufferRoute)),
+            ("buffer-retry", .retryAutomaticAggregateBuffer(route: bufferRoute)),
             ("comparison-0", .startProgrammeComparison(EQProfile(name: "Draft", mode: .parametric, filters: []))),
             ("comparison-1", .selectProgrammeComparison(.reference)),
             ("comparison-2", .stopProgrammeComparison),
@@ -943,7 +946,7 @@ struct SettingsIPCTests {
             mode: .frames128,
             automaticFrameSize: 128,
             defaultFrameSize: 64,
-            isAvailable: true
+            route: bufferRoute
         )
         let data = try JSONEncoder().encode(snapshot)
         #expect(try JSONDecoder().decode(SettingsAggregateBufferDTO.self, from: data) == snapshot)
@@ -972,7 +975,7 @@ struct SettingsIPCTests {
     func clampedFixedBufferExplanationDoesNotInventAnInstabilityEvent() {
         #expect(
             outputBufferExplanation(
-                aggregateBuffer: SettingsAggregateBufferDTO(mode: .frames32, isAvailable: true),
+                aggregateBuffer: SettingsAggregateBufferDTO(mode: .frames32, route: bufferRoute),
                 currentFrameSize: 256
             ) == "The active buffer is 256 frames. Your 32-frame preference is saved.")
     }
@@ -981,13 +984,18 @@ struct SettingsIPCTests {
         (SettingsAggregateBufferMode.frames16, 16, true, 16, "16 frames"),
         (.frames16, 16, true, 32, "16 selected, 32 frames active"),
         (.automatic, 64, true, 64, "Automatic, 64 frames active"),
-        (.automatic, 16, false, 480, "480 frames, compatibility path"),
+        (.automatic, 64, true, 256, "Automatic, 64 requested, 256 frames active"),
+        (.automatic, 32, true, 16, "Automatic, 32 requested, 16 frames active"),
+        (.automatic, 16, false, 480, "480 frames last reported"),
+        (.automatic, 16, false, 0, "Unavailable"),
+        (.frames32, 16, true, 0, "Unavailable"),
     ])
     func outputBufferSummaryInterpolatesFixedAndAutomaticFrameSizes(
         mode: SettingsAggregateBufferMode, automaticFrames: UInt32, available: Bool, activeFrames: UInt32,
         expected: String
     ) {
-        let buffer = SettingsAggregateBufferDTO(mode: mode, automaticFrameSize: automaticFrames, isAvailable: available)
+        let buffer = SettingsAggregateBufferDTO(
+            mode: mode, automaticFrameSize: automaticFrames, route: available ? bufferRoute : nil)
         #expect(outputBufferSummary(aggregateBuffer: buffer, currentFrameSize: activeFrames) == expected)
     }
 

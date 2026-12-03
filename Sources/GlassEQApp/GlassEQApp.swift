@@ -437,9 +437,11 @@ final class GlassEQAppModel {
     @ObservationIgnored private var saveGeneration = 0
     @ObservationIgnored private var pendingPreparedSave: ProfilePersistence.PreparedSave?
     private var lifecycleObserverTokens: [NSObjectProtocol] = []
+    private var observedDefaultOutput: AudioOutputDevice?
     private var lastHandledDefaultOutput: AudioOutputDevice?
     private var wakeReconnectAttempts = 0
     private var observerCallbackGeneration = 0
+    @ObservationIgnored private(set) var defaultOutputListenerIsRegistered = false
     private var assignmentGeneration = 0
     private var outputChangeGeneration = 0
     private var engineStartGeneration = 0
@@ -460,7 +462,6 @@ final class GlassEQAppModel {
     private var diagnosticsRuntimeStart: ObservationStart?
     private var diagnosticsHasStartedRuntime = false
     private var diagnosticsRecovery = SettingsAudioRecoveryDTO()
-    private var diagnosticsObservedDeviceSampleRate = 0.0
     private var diagnosticsTransportType: UInt32?
     private var diagnosticsLatencyMetadata: AudioEngineLatencyMetadata?
     private let storeURL: URL
@@ -834,6 +835,14 @@ final class GlassEQAppModel {
         return statusMessage
     }
 
+    fileprivate var confirmedDefaultOutput: AudioOutputDevice? {
+        guard !processingWasStopped, let observedDefaultOutput,
+            observedDefaultOutput.uid == currentOutputUID,
+            lastHandledDefaultOutput?.matchesRenderRoute(observedDefaultOutput) == true
+        else { return nil }
+        return observedDefaultOutput
+    }
+
     var currentOutputMappedProfileID: UUID? {
         profileStore.outputMappings.first(where: { $0.outputDeviceUID == currentOutputUID })?.profileID
     }
@@ -848,11 +857,13 @@ final class GlassEQAppModel {
         if isRunning { engineMetrics = engine.snapshotMetrics() }
         var snapshot = settingsSnapshot()
         snapshot.currentOutputUID = currentOutputUID
+        snapshot.currentOutputMappedProfileID = currentOutputMappedProfileID
         return snapshot
     }
 
     func settingsSnapshot() -> SettingsSnapshot {
-        SettingsSnapshot(
+        let output = confirmedDefaultOutput
+        return SettingsSnapshot(
             profiles: profileStore.profiles,
             draftProfile: draftProfile,
             runtime: SettingsRuntimeStateDTO(
@@ -861,12 +872,12 @@ final class GlassEQAppModel {
                 activeProfileMatchesLibrary: profileStore.profiles.contains(activeProfile),
                 activeProfileName: activeProfile.name,
                 currentOutputName: currentOutputName,
-                currentOutputUID: processingWasStopped ? "" : currentOutputUID,
+                currentOutputUID: output?.uid ?? "",
                 currentOutputSampleRate: currentOutputSampleRate,
                 currentProcessingSampleRate: processingSampleRateForSettings(),
                 currentOutputChannelCount: currentOutputChannelCount,
                 currentOutputBufferFrameSize: currentOutputBufferFrameSize,
-                currentOutputMappedProfileID: currentOutputMappedProfileID,
+                currentOutputMappedProfileID: output == nil ? nil : currentOutputMappedProfileID,
                 aggregateBuffer: aggregateBufferSnapshot(),
                 fallbackProfileID: profileStore.fallbackProfileID,
                 statusMessage: statusMessage,
@@ -893,24 +904,23 @@ final class GlassEQAppModel {
         return currentOutputSampleRate
     }
 
+    private var editableBufferOutput: (route: AggregateAudioRouteFingerprint, output: AudioOutputDevice)? {
+        guard outputChangeTask == nil, let route = activeAggregateRoute, let confirmedDefaultOutput,
+            let output = runningOutput(for: route), output.matchesRenderRoute(confirmedDefaultOutput)
+        else { return nil }
+        return (route, output)
+    }
+
     private func aggregateBufferSnapshot() -> SettingsAggregateBufferDTO {
         guard let activeAggregateRoute else {
             return SettingsAggregateBufferDTO()
         }
         let selection = aggregateBufferSelection(for: activeAggregateRoute)
-        let activeAutomaticFrameSize =
-            selection.mode == .automatic
-                && lifecycleState == .running
-                && currentOutputBufferFrameSize > 0
-            ? currentOutputBufferFrameSize
-            : selection.automaticFrameSize
         return SettingsAggregateBufferDTO(
             mode: selection.mode,
-            automaticFrameSize: activeAutomaticFrameSize,
+            automaticFrameSize: selection.automaticFrameSize,
             defaultFrameSize: AggregateBufferPolicyStore.defaultFrameSize(isBluetooth: currentOutputIsBluetooth),
-            isAvailable: isRunning
-                && engineStartTask == nil
-                && engineIsRunning
+            route: editableBufferOutput?.route
         )
     }
 
@@ -923,10 +933,12 @@ final class GlassEQAppModel {
 
     private func settingsAudioDiagnosticsSnapshot() -> SettingsAudioDiagnosticsDTO {
         let buffer = aggregateBufferSnapshot()
-        let selectedBufferIsSafer =
-            buffer.mode.fixedFrameSize.map { currentOutputBufferFrameSize > $0 }
-            ?? (buffer.automaticFrameSize > buffer.defaultFrameSize)
-        let isUsingSaferBuffer = buffer.isAvailable && selectedBufferIsSafer
+        let preferredFrameSize = buffer.mode.fixedFrameSize ?? buffer.defaultFrameSize
+        let isUsingSaferBuffer =
+            buffer.route.map { route in
+                currentOutputBufferFrameSize > preferredFrameSize
+                    && aggregateBufferFrameSize(for: route, isBluetooth: currentOutputIsBluetooth) > preferredFrameSize
+            } ?? false
         let health: SettingsAudioHealth
         if engineStartTask != nil || lifecycleState == .waking {
             health = .recovering
@@ -947,7 +959,7 @@ final class GlassEQAppModel {
             route: SettingsAudioRouteDTO(
                 transport: Self.transportDescription(diagnosticsTransportType),
                 isBluetoothTransport: currentOutputIsBluetooth,
-                observedDeviceSampleRate: diagnosticsObservedDeviceSampleRate,
+                observedDeviceSampleRate: observedDefaultOutput?.nominalSampleRate ?? 0,
                 activeDeviceSampleRate: currentOutputSampleRate,
                 processingSampleRate: processingSampleRate,
                 nativeOutputStreamIndex: activeAggregateRoute?.nativeOutputStreamIndex,
@@ -1442,10 +1454,38 @@ final class GlassEQAppModel {
     // Onboarding's permission step. The first call starts audio for the first time, which is
     // what triggers the macOS capture prompt; later calls retry after a denial or failure.
     func startAudioForOnboarding() {
-        if hasStartedAudio {
+        if hasStartedAudio && !isGloballyBypassed {
             retryAudioEngine()
         } else {
             start()
+        }
+    }
+
+    var onboardingCaptureLicenseMessage: String? {
+        processingIsLicensed ? nil : licenseBlockedStatusMessage()
+    }
+
+    var onboardingCompletionMessage: String {
+        if let onboardingCaptureLicenseMessage { return onboardingCaptureLicenseMessage }
+        let state = (isGloballyBypassed || processingWasStopped) ? .bypassed : onboardingAudioCaptureState
+        switch state {
+        case .idle where !hasStartedAudio:
+            return localized(
+                "When you finish setup, GlassEQ will try to start the equalizer. macOS may ask you to allow system audio capture."
+            )
+        case .idle:
+            return localized("Open GlassEQ in the menu bar to check the status of the equalizer.")
+        case .pending:
+            return localized("GlassEQ is waiting to start audio processing. You can check its status in the menu bar.")
+        case .running(let outputName):
+            return localized(
+                "GlassEQ is processing \(outputName) with \(activeProfileName). It lives in the menu bar from here on.")
+        case .permissionDenied:
+            return localized("Allow GlassEQ under System Audio Recording in Privacy & Security.")
+        case .failed(let message):
+            return message
+        case .bypassed:
+            return localized("The equalizer is off. You can turn it on from the menu bar or Settings.")
         }
     }
 
@@ -1502,6 +1542,7 @@ final class GlassEQAppModel {
                 try await observer.startAsync(sendInitialValue: sendInitialValue)
             } catch {
                 guard self.observer === observer, self.observerCallbackGeneration == generation else { return }
+                defaultOutputListenerIsRegistered = false
                 statusMessage = localized("Default output observer failed: \(error.localizedDescription)")
                 if lifecycleState == .waking {
                     scheduleWakeReconnectRetry(status: statusMessage)
@@ -1509,8 +1550,13 @@ final class GlassEQAppModel {
                     lifecycleState = .stopped
                     onboardingAudioCaptureState = .failed(message: statusMessage)
                 }
+                notifyModelDidChange()
+                return
             }
-            if self.observer === observer, self.observerCallbackGeneration == generation { notifyModelDidChange() }
+            if self.observer === observer, self.observerCallbackGeneration == generation {
+                defaultOutputListenerIsRegistered = true
+                notifyModelDidChange()
+            }
         }
     }
 
@@ -1587,10 +1633,9 @@ final class GlassEQAppModel {
         guard generation == assignmentGeneration else {
             throw SettingsCommandFailure(message: localized("A newer profile change replaced this assignment."))
         }
-        guard !processingWasStopped, lifecycleState.acceptsAudioWork,
-            !outputUID.isEmpty, outputUID == currentOutputUID, let output, output.uid == outputUID,
-            let lastHandledDefaultOutput,
-            output.matchesRenderRoute(lastHandledDefaultOutput)
+        guard lifecycleState.acceptsAudioWork, !outputUID.isEmpty,
+            let confirmedDefaultOutput, outputUID == confirmedDefaultOutput.uid,
+            let output, output.matchesRenderRoute(confirmedDefaultOutput)
         else {
             throw SettingsCommandFailure(
                 message: localized("The output changed. Choose a profile for the current output."))
@@ -1642,7 +1687,9 @@ final class GlassEQAppModel {
 
     func setBypass(_ bypass: Bool) {
         guard lifecycleState != .terminating, processingIsLicensed, licenseStopTask == nil else { return }
-        if !bypass && !processingWasStopped {
+        let needsInitialOutput = !hasStartedAudio || !defaultOutputListenerIsRegistered
+        let waitingForOutput = outputChangeTask != nil && confirmedDefaultOutput == nil
+        if !bypass && !needsInitialOutput && !waitingForOutput {
             do {
                 try ensureCompatibleWithCurrentOutput(activeProfile)
             } catch {
@@ -1668,8 +1715,10 @@ final class GlassEQAppModel {
                 disableActiveProfileProcessing(updateMetrics: true, onboardingState: .bypassed)
             }
             if wasWaking || observer == nil { startObserver(sendInitialValue: true) }
-        } else if processingWasStopped || !hasStartedAudio {
-            start()
+        } else if needsInitialOutput || waitingForOutput {
+            onboardingAudioCaptureState = .pending
+            statusMessage = localized("Reconnecting audio output...")
+            if needsInitialOutput { start() }
         } else {
             synchronizeActiveProfileProcessing()
         }
@@ -2057,19 +2106,20 @@ final class GlassEQAppModel {
         else {
             return
         }
+        let previousConfirmedUID = confirmedDefaultOutput?.uid
+        observedDefaultOutput = try? result.get()
         if isGloballyBypassed, lifecycleState == .waking, case .failure = result {
             // A fresh device lookup cannot confirm that the observer attached its device listeners.
             handleDefaultOutputChange(result)
             return
         }
         if processingIntent.awaitsRetry {
-            if case .success(let output) = result {
-                refreshCurrentOutputMetadata(from: output)
-                diagnosticsObservedDeviceSampleRate = output.nominalSampleRate
-                notifyModelDidChange()
-            }
+            if case .success(let output) = result { followDefaultOutput(output) }
+            notifyModelDidChange()
             return
         }
+        var shouldNotify = previousConfirmedUID != confirmedDefaultOutput?.uid
+        defer { if shouldNotify { notifyModelDidChange() } }
         if !reason.requiresFreshAudioGraph,
             case .success(let output) = result,
             let lastHandledDefaultOutput,
@@ -2091,7 +2141,7 @@ final class GlassEQAppModel {
                     statusMessage = processingStatus(outputName: output.name)
                     onboardingAudioCaptureState = .running(outputName: output.name)
                     startAggregateStabilityMonitoring()
-                    notifyModelDidChange()
+                    shouldNotify = true
                 }
                 return
             }
@@ -2116,7 +2166,7 @@ final class GlassEQAppModel {
         )
         if transition != .none {
             statusMessage = outputChangeStatusMessage(for: result)
-            notifyModelDidChange()
+            shouldNotify = true
         }
         let sleep = timing.outputChangeSleep
         outputChangeTask = Task { @MainActor [weak self] in
@@ -2199,6 +2249,17 @@ final class GlassEQAppModel {
         currentOutputBufferFrameSize = output.bufferFrameSize
     }
 
+    private func followDefaultOutput(_ output: AudioOutputDevice) {
+        if !processingIntent.awaitsRetry || lastHandledDefaultOutput?.matchesRenderRoute(output) != true {
+            activeProfile = profileStore.profile(forOutputUID: output.uid)
+            selectedProfileID = activeProfile.id
+            draftProfile = activeProfile
+        }
+        lastHandledDefaultOutput = output
+        observedDefaultOutput = output
+        refreshCurrentOutputMetadata(from: output)
+    }
+
     private func handleDefaultOutputChange(_ result: Result<AudioOutputDevice, Error>) {
         guard lifecycleState.acceptsAudioWork else { return }
 
@@ -2206,12 +2267,7 @@ final class GlassEQAppModel {
         let rollback = profileRollback()
         switch result {
         case .success(let output):
-            diagnosticsObservedDeviceSampleRate = output.nominalSampleRate
-            lastHandledDefaultOutput = output
-            refreshCurrentOutputMetadata(from: output)
-            activeProfile = profileStore.profile(forOutputUID: output.uid)
-            selectedProfileID = activeProfile.id
-            draftProfile = activeProfile
+            followDefaultOutput(output)
 
             if isGloballyBypassed {
                 disableActiveProfileProcessing(
@@ -2228,7 +2284,7 @@ final class GlassEQAppModel {
                 scheduleEngineStart(output: output, rollback: rollback)
             }
         case .failure(let error):
-            diagnosticsObservedDeviceSampleRate = 0
+            observedDefaultOutput = nil
             diagnosticsTransportType = nil
             diagnosticsLatencyMetadata = nil
             lastHandledDefaultOutput = nil
@@ -2257,6 +2313,9 @@ final class GlassEQAppModel {
         }
 
         guard !processingIntent.awaitsRetry, licenseStopTask == nil else { return }
+        if programmeComparison.isActive {
+            clearProgrammeComparisonSession(restoringEqualizedRendererIfRunning: true)
+        }
         processingIntent = .requested
         engineStartGeneration += 1
         let generation = engineStartGeneration
@@ -2888,8 +2947,8 @@ final class GlassEQAppModel {
         pendingAggregateBufferIncrease = PendingAggregateBufferIncrease(
             route: route, outputName: output.name, previousFrameSize: previousFrameSize,
             newFrameSize: nextFrameSize, kind: kind)
-        notifyModelDidChange()
         scheduleEngineStart(output: output, aggregateBufferFrameSize: nextFrameSize)
+        notifyModelDidChange()
         return true
     }
 
@@ -2921,8 +2980,8 @@ final class GlassEQAppModel {
             statusMessage = localized(
                 "Timing interruption detected; switching \(output.name) to \(nextFrameSize)-frame buffers..."
             )
-            notifyModelDidChange()
             scheduleEngineStart(output: output, aggregateBufferFrameSize: nextFrameSize)
+            notifyModelDidChange()
             return true
         } catch {
             statusMessage = localized(
@@ -2949,8 +3008,8 @@ final class GlassEQAppModel {
             statusMessage = localized(
                 "Revalidating \(output.name) with \(nextFrameSize)-frame buffers..."
             )
-            notifyModelDidChange()
             scheduleEngineStart(output: output, aggregateBufferFrameSize: nextFrameSize)
+            notifyModelDidChange()
             return true
         } catch {
             statusMessage = localized(
@@ -3318,7 +3377,7 @@ final class GlassEQAppModel {
             blockProcessingForLicense()
             return
         }
-        if processingIntent.awaitsRetry || retryPlayback != nil {
+        if processingIntent.awaitsRetry || needsMenuRecovery {
             renderWatchdog.reset()
             start()
             return
@@ -3338,24 +3397,53 @@ final class GlassEQAppModel {
             statusMessage = localized(
                 "Rebuilding \(output.name) with \(restoredFixedFrameSize)-frame buffers..."
             )
-            notifyModelDidChange()
             scheduleEngineStart(output: output, aggregateBufferFrameSize: restoredFixedFrameSize)
+            notifyModelDidChange()
             return
         }
         restartEngineWithActiveProfile()
     }
 
-    func setAggregateBufferMode(_ mode: SettingsAggregateBufferMode, retryAutomatic: Bool = false) throws {
-        guard let route = activeAggregateRoute, isRunning, engineStartTask == nil,
-            case .running(let output) = engine.state
+    @concurrent
+    private static func defaultOutputMatchesBufferRoute(
+        _ route: AggregateAudioRouteFingerprint, output: AudioOutputDevice,
+        lookup: any DefaultOutputLookingUp, engine: any AudioEngineControlling
+    ) async -> Bool {
+        guard let current = await lookup.readDefaultOutput(), current.matchesRenderRoute(output) else { return false }
+        return (try? engine.aggregateRouteFingerprint(for: current)) == route
+    }
+
+    func setAggregateBufferMode(
+        _ mode: SettingsAggregateBufferMode, for route: AggregateAudioRouteFingerprint, retryAutomatic: Bool = false
+    ) async throws {
+        guard let (displayedRoute, output) = editableBufferOutput, displayedRoute == route else {
+            throw SettingsCommandFailure(message: localized("Buffer settings are unavailable for the selected output."))
+        }
+        let generation = engineStartGeneration
+        let isCurrent = await Self.defaultOutputMatchesBufferRoute(
+            route, output: output, lookup: defaultOutputLookup, engine: engine)
+        try Task.checkCancellation()
+        guard acceptsSettingsCommands, isCurrent, generation == engineStartGeneration,
+            editableBufferOutput?.route == route
         else {
             throw SettingsCommandFailure(
-                message: localized("Automatic buffer tuning is unavailable on this output route."))
+                message: localized("The output changed. Choose a buffer size for the current output."))
+        }
+        let selection = aggregateBufferSelection(for: route)
+        if retryAutomatic {
+            guard selection.mode == .automatic else {
+                throw SettingsCommandFailure(
+                    message: localized("The buffer setting changed. Check the current setting and try again."))
+            }
+            guard
+                selection.automaticFrameSize
+                    > AggregateBufferPolicyStore.defaultFrameSize(isBluetooth: output.isBluetoothTransport)
+            else { return }
         }
         if profileStoreIsProtected && profileStore.fixedBuffers != nil { try ensureProfileStoreWritable() }
         var store = profileStore
         var prepared: ProfilePersistence.PreparedSave?
-        if !profileStoreIsProtected && aggregateBufferSelection(for: route).mode != mode {
+        if !profileStoreIsProtected && selection.mode != mode {
             var choices = aggregateBufferPolicyStore.fixedChoices.filter { $0.route != route }
             if mode != .automatic { choices.append(OutputBufferPreference(route: route, mode: mode)) }
             store.fixedBuffers = choices
@@ -3377,8 +3465,8 @@ final class GlassEQAppModel {
             retryAutomatic
             ? localized("Retrying \(frameSize)-frame buffers on \(output.name)...")
             : localized("Rebuilding \(output.name) with \(frameSize)-frame buffers...")
-        notifyModelDidChange()
         scheduleEngineStart(output: output, aggregateBufferFrameSize: frameSize)
+        notifyModelDidChange()
     }
 
     func openPrivacySettings() throws {
@@ -3505,8 +3593,8 @@ final class GlassEQAppModel {
             statusMessage = localized(
                 "Audio rendering stalled; rebuilding \(output.name)..."
             )
-            notifyModelDidChange()
             scheduleEngineWork(.recoverRenderStall(output: output, frameSize: frameSize))
+            notifyModelDidChange()
         case .stop:
             suspendUntilRetry(
                 localized(
@@ -3555,6 +3643,8 @@ final class GlassEQAppModel {
     }
 
     private func stopObserver() {
+        observedDefaultOutput = nil
+        defaultOutputListenerIsRegistered = false
         observerCallbackGeneration += 1
         let observerToStop = observer
         observer = nil
@@ -3853,8 +3943,11 @@ private struct MenuBarView: View {
 
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                 GridRow {
-                    Text(model.processingWasStopped ? localized("Last Output") : localized("Output"))
-                        .foregroundStyle(.secondary)
+                    Text(
+                        model.currentOutputUID.isEmpty || model.confirmedDefaultOutput != nil
+                            ? localized("Output") : localized("Last Output")
+                    )
+                    .foregroundStyle(.secondary)
                     Text(model.currentOutputName)
                         .lineLimit(2)
                 }
