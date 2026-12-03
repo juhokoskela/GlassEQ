@@ -29,8 +29,11 @@ struct ProfileImportSheet: View {
     var catalogueClient = AutoEQRepositoryClient()
     @State private var fileImport = ProfileImportModel()
     @State private var catalogueImport = ProfileImportModel()
+    // SwiftLint misses the projected bindings passed to each import pane.
+    // swiftlint:disable unused_declaration
     @State private var fileDraft = TextProfileImportPane.Draft()
     @State private var catalogueDraft = AutoEQImportPane.Draft()
+    // swiftlint:enable unused_declaration
 
     var body: some View {
         let isCommitting = fileImport.isCommitInFlight || catalogueImport.isCommitInFlight

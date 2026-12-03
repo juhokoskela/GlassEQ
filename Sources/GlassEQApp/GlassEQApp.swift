@@ -495,9 +495,13 @@ final class GlassEQAppModel {
     @ObservationIgnored private var visibleForegroundWindowCount = 0
     private var hasStartedAudio = false
     private var pendingRendererSuspensions = 0
-    private enum PendingMismatchMute {
-        case acquiring
-        case synchronize(output: AudioOutputDevice, rollback: ProfileRollback?, rebuildBuffer: Bool)
+    private struct PendingMismatchMute {
+        var output: AudioOutputDevice?
+        var synchronization: (rollback: ProfileRollback?, rebuildBuffer: Bool)?
+
+        func owns(_ device: AudioOutputDevice) -> Bool {
+            output?.id == device.id && output?.uid == device.uid
+        }
     }
     private var pendingMismatchMute: PendingMismatchMute?
     enum RetryPlayback { case muted, handedBack }
@@ -1094,7 +1098,7 @@ final class GlassEQAppModel {
     private var profileStoreIsProtected: Bool { storeProtection.editFailure != nil }
 
     func start(preservingProfileFor outputUID: String? = nil) {
-        guard lifecycleState.acceptsAudioWork else { return }
+        guard lifecycleState.acceptsAudioWork, pendingMismatchMute == nil else { return }
         retryProfileOutputUID = outputUID
         hasStartedAudio = true
         processingIntent = .requested
@@ -2144,6 +2148,7 @@ final class GlassEQAppModel {
             notifyModelDidChange()
             return
         }
+        if case .success(let output) = result, refreshOutputDuringMismatchMute(output) { return }
         var shouldNotify = previousConfirmedUID != confirmedDefaultOutput?.uid
         defer { if shouldNotify { notifyModelDidChange() } }
         if !reason.requiresFreshAudioGraph,
@@ -2222,7 +2227,9 @@ final class GlassEQAppModel {
     private func requiredTransition(
         for result: Result<AudioOutputDevice, Error>, reason: DefaultOutputDeviceChangeReason
     ) -> PendingOutputTransitionAction {
-        guard !isGloballyBypassed, isRunning || engineStartTask != nil || engineStateNeedsStop else { return .none }
+        guard pendingMismatchMute == nil, !isGloballyBypassed,
+            isRunning || engineStartTask != nil || engineStateNeedsStop
+        else { return .none }
         if reason.requiresFreshAudioGraph { return .stopped }
         guard case .success(let output) = result else { return engineStartTask == nil ? .none : .stopped }
         if engineStartTask != nil {
@@ -2284,8 +2291,27 @@ final class GlassEQAppModel {
             selectedProfileID = activeProfile.id
             draftProfile = activeProfile
         }
-        lastHandledDefaultOutput = output
+        recordDefaultOutput(output)
+    }
+
+    private func refreshOutputDuringMismatchMute(_ output: AudioOutputDevice) -> Bool {
+        guard let acquisition = pendingMismatchMute, acquisition.owns(output) else { return false }
+
+        // The outstanding suspension already owns this device's graph. Keep the latest format
+        // and selection for its completion, including a format that now fits the selected impulse.
+        invalidatePendingOutputChange()
+        recordDefaultOutput(output)
+        pendingMismatchMute?.output = output
+        if acquisition.output?.matchesRenderRoute(output) != true, acquisition.synchronization == nil {
+            pendingMismatchMute?.synchronization = (nil, false)
+        }
+        notifyModelDidChange()
+        return true
+    }
+
+    private func recordDefaultOutput(_ output: AudioOutputDevice) {
         observedDefaultOutput = output
+        lastHandledDefaultOutput = output
         refreshCurrentOutputMetadata(from: output)
     }
 
@@ -2296,6 +2322,8 @@ final class GlassEQAppModel {
         let rollback = profileRollback()
         switch result {
         case .success(let output):
+            if refreshOutputDuringMismatchMute(output) { return }
+            pendingMismatchMute = nil
             followDefaultOutput(output)
 
             if isGloballyBypassed {
@@ -2313,22 +2341,28 @@ final class GlassEQAppModel {
                 scheduleEngineStart(output: output, rollback: rollback)
             }
         case .failure(let error):
-            observedDefaultOutput = nil
-            diagnosticsTransportType = nil
-            diagnosticsLatencyMetadata = nil
-            lastHandledDefaultOutput = nil
-            if lifecycleState == .waking {
-                scheduleWakeReconnectRetry(
-                    status: localized("Waiting for audio output after wake: \(error.localizedDescription)"))
-                return
+            if lifecycleState != .waking {
+                invalidatePendingEngineStart()
+                if !isGloballyBypassed { scheduleRendererSuspension() }
             }
-            invalidatePendingEngineStart()
-            if !isGloballyBypassed { scheduleRendererSuspension() }
-            lifecycleState = .stopped
-            statusMessage = localized("Default output unavailable: \(error.localizedDescription)")
-            onboardingAudioCaptureState = .failed(message: statusMessage)
+            reportUnavailableDefaultOutput(error)
         }
         notifyModelDidChange()
+    }
+
+    private func reportUnavailableDefaultOutput(_ error: Error) {
+        observedDefaultOutput = nil
+        diagnosticsTransportType = nil
+        diagnosticsLatencyMetadata = nil
+        lastHandledDefaultOutput = nil
+        if lifecycleState == .waking {
+            scheduleWakeReconnectRetry(
+                status: localized("Waiting for audio output after wake: \(error.localizedDescription)"))
+            return
+        }
+        lifecycleState = .stopped
+        statusMessage = localized("Default output unavailable: \(error.localizedDescription)")
+        onboardingAudioCaptureState = .failed(message: statusMessage)
     }
 
     private func scheduleEngineWork(_ work: EngineWork, rollback: ProfileRollback? = nil) {
@@ -2342,11 +2376,11 @@ final class GlassEQAppModel {
         }
 
         guard !processingIntent.awaitsRetry, licenseStopTask == nil else { return }
+        guard !deferProfileSynchronizationDuringMismatchMute(rollback: rollback) else { return }
         if programmeComparison.isActive {
             clearProgrammeComparisonSession(restoringEqualizedRendererIfRunning: true)
         }
         processingIntent = .requested
-        pendingMismatchMute = nil
         engineStartGeneration += 1
         let generation = engineStartGeneration
         onboardingAudioCaptureState = .pending
@@ -2466,14 +2500,8 @@ final class GlassEQAppModel {
             return
         }
 
-        if pendingMismatchMute != nil {
-            if let output = observedDefaultOutput ?? outputForBufferRebuild {
-                pendingMismatchMute = .synchronize(output: output, rollback: rollback, rebuildBuffer: rebuildBuffer)
-            } else {
-                pendingMismatchMute = .acquiring
-            }
-            return
-        }
+        guard !deferProfileSynchronizationDuringMismatchMute(rollback: rollback, rebuildBuffer: rebuildBuffer)
+        else { return }
 
         if let message = impulseResponseCompatibilityFailureMessage(activeProfile) {
             disableActiveProfileProcessing(
@@ -2551,9 +2579,17 @@ final class GlassEQAppModel {
         }
     }
 
+    private func deferProfileSynchronizationDuringMismatchMute(
+        rollback: ProfileRollback?, rebuildBuffer: Bool = false
+    ) -> Bool {
+        guard pendingMismatchMute != nil else { return false }
+        pendingMismatchMute?.synchronization = (rollback, rebuildBuffer)
+        return true
+    }
+
     private func scheduleRendererSuspension(forProfileMismatch: Bool = false) {
         guard processingIsLicensed else { return }
-        if forProfileMismatch { pendingMismatchMute = .acquiring }
+        if forProfileMismatch { pendingMismatchMute = .init(output: observedDefaultOutput ?? outputForBufferRebuild) }
         pendingRendererSuspensions += 1
         recordDiagnosticsRuntimeStop()
         let engine = engine
@@ -2586,7 +2622,7 @@ final class GlassEQAppModel {
     }
 
     private func finishProfileMismatchMute(generation: Int) async {
-        guard case .synchronize = pendingMismatchMute else {
+        guard pendingMismatchMute?.synchronization != nil else {
             pendingMismatchMute = nil
             return
         }
@@ -2594,17 +2630,27 @@ final class GlassEQAppModel {
         guard generation == engineStartGeneration else { return }
         let request = pendingMismatchMute
         pendingMismatchMute = nil
-        guard case .synchronize(let expected, let rollback, let rebuildBuffer) = request,
-            let current, current.matchesRenderRoute(expected), confirmedDefaultOutput?.uid == expected.uid,
-            outputChangeTask == nil, processingIntent == .requested,
+        guard let request, let synchronization = request.synchronization,
+            outputChangeTask == nil, processingIntent == .requested, processingIsLicensed,
             case .incompatibleProfile = onboardingAudioCaptureState
         else { return }
+        guard let current else {
+            reportUnavailableDefaultOutput(AudioDeviceAvailabilityError.noDefaultOutput)
+            return
+        }
+        guard request.owns(current), confirmedDefaultOutput?.uid == current.uid else {
+            scheduleDefaultOutputChange(
+                .success(current), reason: .defaultOutputDevice, observerGeneration: observerCallbackGeneration)
+            return
+        }
+        recordDefaultOutput(current)
         if let message = impulseResponseCompatibilityFailureMessage(activeProfile) {
             onboardingAudioCaptureState = .incompatibleProfile(message: message)
             statusMessage = message
             return
         }
-        synchronizeActiveProfileProcessing(rollback: rollback, rebuildBuffer: rebuildBuffer)
+        synchronizeActiveProfileProcessing(
+            rollback: synchronization.rollback, rebuildBuffer: synchronization.rebuildBuffer)
     }
 
     private func scheduleEngineStop(updateMetrics: Bool) {
@@ -3464,7 +3510,7 @@ final class GlassEQAppModel {
     }
 
     func retryAudioEngine() {
-        guard !isGloballyBypassed, lifecycleState.acceptsAudioWork,
+        guard !isGloballyBypassed, lifecycleState.acceptsAudioWork, pendingMismatchMute == nil,
             pendingOutputTransitionAction == .none,
             licenseStopTask == nil
         else {
