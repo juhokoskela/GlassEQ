@@ -6089,7 +6089,7 @@ struct GlassEQAppModelLifecycleTests {
         coordinator.shutdown()
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func quitStopsAudioAndFinishesWithinBoundWhenSettingsHelperStopsReading() async throws {
         let output = makeOutput(name: "Quit Output")
         let engine = FakeAudioEngine()
@@ -6116,9 +6116,16 @@ struct GlassEQAppModelLifecycleTests {
             ))
         model.settingsCoordinator = coordinator
         #expect(coordinator.openSettings() == .helper)
-        let process = try #require(launcher.launchedProcesses.first)
+        let helper = try #require(launcher.helper)
+        let process = helper.process
         defer { if process.isRunning { process.terminate() } }
-        #expect(await waitUntil { coordinator.isHelperReadyForTesting })
+        let marker = try await withTaskCancellationHandler {
+            var lines = helper.stallSignal.bytes.lines.makeAsyncIterator()
+            return try await lines.next()
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+        try #require(marker == "stalled" && coordinator.isHelperReadyForTesting)
         // Enqueue an additional library snapshot so the unread stdin pipe buffer is guaranteed full.
         try model.createProfile(kind: .parametric)
 
@@ -6971,7 +6978,8 @@ private final class SleepingSettingsHelperLauncher: SettingsHelperLaunching {
 }
 
 private final class StallingSettingsHelperLauncher: SettingsHelperLaunching {
-    private(set) var launchedProcesses: [Process] = []
+    private(set) var helper: (process: Process, stallSignal: FileHandle)?
+    private let hostError = Pipe()
 
     func launch(
         executableURL: URL,
@@ -6985,11 +6993,17 @@ private final class StallingSettingsHelperLauncher: SettingsHelperLaunching {
                 sys.stdout.write(json.dumps({"request": {"id": kind, "kind": kind, "sessionToken": token}}) + "\\n")
                 sys.stdout.flush()
                 sys.stdin.readline()
-            time.sleep(60)
+            for line in sys.stdin:
+                if "focusRequested" in json.loads(line).get("event", {}).get("event", {}):
+                    print("stalled", file=sys.stderr, flush=True)
+                    time.sleep(60)
+                    break
             """
-        let launch = try ProcessSettingsHelperLauncher().launch(
+        var launch = try ProcessSettingsHelperLauncher().launch(
             executableURL: executableURL, arguments: ["-u", "-c", script], terminationHandler: terminationHandler)
-        launchedProcesses.append(launch.process)
+        helper = (launch.process, launch.error.fileHandleForReading)
+        // The child's stderr signals that it has read the host's post-ready focus event.
+        launch.error = hostError
         return launch
     }
 }
