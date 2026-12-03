@@ -131,23 +131,12 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
         segmentFrames = 0
         energyAccumulator = .zero
 
-        guard let gatedEnergy = gatedProgrammeEnergy() else {
-            readySegmentsRemaining = 0
-            return
-        }
-        let outputEnergy = gatedEnergy * currentGains * currentGains
-        let matched = max(outputEnergy.x, outputEnergy.y) <= min(outputEnergy.x, outputEnergy.y) * matchedEnergyRatio
-        readySegmentsRemaining = matched ? Self.matchHoldSegmentCount : max(readySegmentsRemaining - 1, 0)
-        let differenceDB = 10 * log10(gatedEnergy.x / gatedEnergy.y)
-        // Never boost the quieter branch: matching by attenuation preserves the profile's
-        // available headroom and cannot manufacture a new clipping path.
-        let attenuation = pow(10, max(-abs(differenceDB), Self.maximumAttenuationDB) / 20)
-        targetGains = differenceDB > 0 ? SIMD2(attenuation, 1) : SIMD2(1, attenuation)
+        updateProgrammeMatch()
     }
 
-    private func gatedProgrammeEnergy() -> SIMD2<Double>? {
+    private mutating func updateProgrammeMatch() {
         guard storedSegmentCount >= Self.gatingBlockSegmentCount else {
-            return nil
+            return
         }
 
         // Borrow inline storage once as a span so the gate scan does not copy the 480-byte buffer.
@@ -166,9 +155,12 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
                 absoluteGatedBlockCount += 1
             }
         }
-        guard absoluteGatedBlockCount > 0 else {
-            return nil
+        guard absoluteGatedBlockCount >= Self.minimumGatedBlockCount else {
+            readySegmentsRemaining = 0
+            return
         }
+        // A loud transient can lift the relative gate above programme that is still audible.
+        readySegmentsRemaining = max(readySegmentsRemaining - 1, 0)
 
         let relativeGate =
             absoluteGatedJointEnergy
@@ -189,10 +181,18 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
             gatedEnergy.x.isFinite, gatedEnergy.y.isFinite,
             gatedEnergy.x > 0, gatedEnergy.y > 0
         else {
-            return nil
+            return
         }
 
-        return gatedEnergy
+        let outputEnergy = gatedEnergy * currentGains * currentGains
+        if max(outputEnergy.x, outputEnergy.y) <= min(outputEnergy.x, outputEnergy.y) * matchedEnergyRatio {
+            readySegmentsRemaining = Self.matchHoldSegmentCount
+        }
+        let differenceDB = 10 * log10(gatedEnergy.x / gatedEnergy.y)
+        // Never boost the quieter branch: matching by attenuation preserves the profile's
+        // available headroom and cannot manufacture a new clipping path.
+        let attenuation = pow(10, max(-abs(differenceDB), Self.maximumAttenuationDB) / 20)
+        targetGains = differenceDB > 0 ? SIMD2(attenuation, 1) : SIMD2(1, attenuation)
     }
 
     private static func blockEnergy(

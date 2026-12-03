@@ -1414,6 +1414,30 @@ struct EQCoreTests {
         #expect(!matcher.isReady)
     }
 
+    @Test(arguments: [8_000, 44_100])
+    func sharedLevelSpikeKeepsASettledVolumeMatch(sampleRate: Int) {
+        let quiet = (0..<(sampleRate / 10)).map {
+            Float(0.008 * sin(2 * Double.pi * 1_000 * Double($0) / Double(sampleRate)))
+        }
+        let spike = quiet.map { $0 * 50 }
+        var matcher = RealtimeProgrammeLoudnessMatcher(sampleRate: Double(sampleRate), channelCount: 1)
+
+        func observe(_ samples: [Float]) -> Bool {
+            samples.withUnsafeBufferPointer { buffer in
+                for frame in buffer.indices {
+                    _ = matcher.observeFrame(equalized: buffer, reference: buffer, sampleOffset: frame, channelCount: 1)
+                }
+            }
+            return matcher.isReady
+        }
+
+        for _ in 0..<40 { _ = observe(quiet) }
+        #expect(matcher.isReady)
+        let readiness = [observe(spike)] + (0..<8).map { _ in observe(quiet) }
+        #expect(readiness.allSatisfy { $0 })
+        #expect(matcher.gains == ProgrammeLoudnessGains())
+    }
+
     @Test
     func kWeightingCoefficientsMatchBS1770At48KHz() {
         let shelf = KWeightingCoefficients.kWeightingShelf(sampleRate: 48_000)
