@@ -228,7 +228,9 @@ struct GlassEQAppModelLifecycleTests {
     }
 
     enum MismatchMuteEvent: CaseIterable {
-        case none, stop, observedRouteChange, unobservedRouteChange, editedProfile, incompatibleReplacement
+        case none, stop, bypass, licenseExpires, observedRouteChange, unobservedRouteChange, unavailableOutput
+        case bufferNotificationBeforeEngineFailure, formatNotificationBeforePermissionDenial, newSampleRate
+        case editedProfile, unobservedFormatChange, incompatibleReplacement
     }
 
     @Test(.serialized, arguments: [SettingsLibraryImportMode.merge, .replace], MismatchMuteEvent.allCases)
@@ -251,8 +253,11 @@ struct GlassEQAppModelLifecycleTests {
         engine.suspensionBlocker = blocker
         let lookup = FakeDefaultOutputLookup(.success(desk))
         let observers = FakeDefaultOutputObserverFactory()
+        let license = FakeLicenseSnapshotSource(initial: makeLicenseSnapshot(state: .monthlyActive))
         let model = makeModel(
-            store: local, storeURL: url, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero)
+            store: local, storeURL: url, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero,
+            licensing: .provider(license))
+        try #require(await waitUntil { model.licenseSnapshot != nil })
         model.start()
         defer {
             blocker.unblock()
@@ -270,14 +275,70 @@ struct GlassEQAppModelLifecycleTests {
 
         switch event {
         case .none:
+            model.retryAudioEngine()
             blocker.unblock()
             try #require(await waitUntil { model.isRunning })
             #expect(engine.startCalls.map(\.profile) == [plain])
-        case .stop:
-            model.stop()
+        case .stop, .bypass, .licenseExpires:
+            switch event {
+            case .stop: model.stop()
+            case .bypass: model.setBypass(true)
+            default:
+                license.emit(makeLicenseSnapshot(state: .monthlyExpired, sequence: 2))
+                try #require(await waitUntil { model.licenseSnapshot?.content.permitsProcessing == false })
+            }
             blocker.unblock()
             try #require(await waitUntil { engine.handbackCount > 0 })
             #expect(engine.startCalls.isEmpty && !engine.holdsProcessingMute)
+        case .unavailableOutput:
+            lookup.result = .failure(TestAudioError.defaultOutputUnavailable)
+            blocker.unblock()
+            try #require(await waitUntil { model.statusMessage.contains("Default output unavailable") })
+            #expect(model.needsMenuRecovery && model.retryPlayback == .muted)
+            #expect(model.activeProfile == plain && model.settingsSnapshot().currentOutputUID.isEmpty)
+            #expect(engine.startCalls.isEmpty && engine.stopCallCount == 1)
+            lookup.result = .success(desk)
+            model.retryAudioEngine()
+            observers.observers[0].emit(.success(desk))
+            try #require(await waitUntil { model.isRunning })
+            #expect(engine.startCalls.map(\.profile) == [plain])
+        case .bufferNotificationBeforeEngineFailure, .formatNotificationBeforePermissionDenial, .newSampleRate:
+            var changed = desk
+            let reason: DefaultOutputDeviceChangeReason
+            switch event {
+            case .bufferNotificationBeforeEngineFailure:
+                engine.suspensionError = TestAudioError.startFailed
+                changed.bufferFrameSize += 128
+                reason = .bufferFrameSize
+            case .formatNotificationBeforePermissionDenial:
+                engine.suspensionError = CoreAudioError(
+                    operation: "AudioHardwareCreateProcessTap(processing mute)", status: kAudioDevicePermissionsError)
+                changed.outputChannelCount += 2
+                reason = .streamConfiguration
+            default:
+                changed.nominalSampleRate = 96_000
+                reason = .nominalSampleRate
+            }
+            lookup.result = .success(changed)
+            observers.observers[0].emit(.success(changed), reason: reason)
+            try #require(
+                await waitUntil {
+                    model.currentOutputBufferFrameSize == changed.bufferFrameSize
+                        && model.currentOutputChannelCount == changed.outputChannelCount
+                        && model.currentOutputSampleRate == changed.nominalSampleRate
+                })
+            #expect(engine.startCalls.isEmpty && model.activeProfile == plain)
+            blocker.unblock()
+            if event == .newSampleRate {
+                try #require(await waitUntil { model.isRunning })
+                #expect(engine.startCalls.map(\.output) == [changed] && engine.startCalls.map(\.profile) == [plain])
+            } else {
+                let denied = event == .formatNotificationBeforePermissionDenial
+                try #require(
+                    await waitUntil { model.statusMessage.contains(denied ? "then retry" : "Audio engine failed") })
+                #expect(engine.startCalls.isEmpty)
+                #expect(model.settingsSnapshot().equalizer == (denied ? .permissionDenied : .needsRecovery))
+            }
         case .observedRouteChange, .unobservedRouteChange:
             lookup.result = .success(headset)
             if event == .observedRouteChange {
@@ -293,20 +354,26 @@ struct GlassEQAppModelLifecycleTests {
             try #require(await waitUntil { model.isRunning })
             #expect(engine.startCalls.map(\.output.uid) == [headset.uid])
             #expect(engine.startCalls.map(\.profile) == [headphones])
-        case .editedProfile, .incompatibleReplacement:
+        case .editedProfile, .unobservedFormatChange, .incompatibleReplacement:
             let gate = OutputSettlementGate()
             gate.hold()
             defer { gate.release() }
             lookup.blockNextLookup(gate)
             blocker.unblock()
             try #require(await waitUntil { gate.waitCount == 1 })
-            if event == .editedProfile {
-                var edited = plain
+            if event != .incompatibleReplacement {
+                var edited = headphones
                 edited.preampDB = -4
                 try model.apply(profile: edited)
+                var current = desk
+                if event == .unobservedFormatChange {
+                    current.nominalSampleRate = 96_000
+                    lookup.result = .success(current)
+                }
                 gate.release()
                 try #require(await waitUntil { model.isRunning })
                 #expect(engine.startCalls.map(\.profile) == [edited])
+                #expect(engine.startCalls.map(\.output) == [current])
             } else {
                 let replacement = makeImpulseResponseProfile(name: "Room 192 kHz", sampleRate: 192_000)
                 let newer = ProfileLibraryBackup(
@@ -1316,33 +1383,28 @@ struct GlassEQAppModelLifecycleTests {
         let observers = FakeDefaultOutputObserverFactory()
         let model = makeModel(
             engine: engine,
+            lookup: FakeDefaultOutputLookup(.success(output)),
             observers: observers,
             outputDelay: .zero,
+            renderWatchdogPollInterval: .seconds(30),
             aggregateBufferNotifier: notifier
         )
+        defer { model.stop() }
 
         await startOnOutput(output, model: model, engine: engine, observers: observers)
         try await model.setAggregateBufferMode(.frames16, for: #require(model.settingsSnapshot().aggregateBuffer.route))
-        await waitUntil {
-            engine.startCalls.count == 2
-                && engine.startCalls[1].aggregateBufferFrameSize == 16
-        }
-        try? await Task.sleep(for: .milliseconds(50))
+        try #require(
+            await waitUntil { engine.startCalls.count == 2 && model.settingsSnapshot().aggregateBuffer.isAvailable })
 
-        engine.metrics.renderDeadlineMisses = 3
-        await waitUntil {
-            engine.startCalls.count == 3
-                && engine.startCalls[2].aggregateBufferFrameSize == 16
-                && notifier.calls.last?.kind == .fixedRebuild
+        for expectedNotifications in 1...2 {
+            let reads = engine.snapshotMetricsCallCount
+            try #require(await waitUntil { engine.snapshotMetricsCallCount > reads })
+            engine.metrics.renderDeadlineMisses += 3
+            try #require(await waitUntil { notifier.calls.count == expectedNotifications })
         }
-        try? await Task.sleep(for: .milliseconds(50))
 
-        engine.metrics.renderDeadlineMisses = 6
-        await waitUntil {
-            engine.startCalls.count == 4
-                && engine.startCalls[3].aggregateBufferFrameSize == 32
-                && notifier.calls.last?.kind == .fixedTemporaryIncrease
-        }
+        #expect(notifier.calls.map(\.kind) == [.fixedRebuild, .fixedTemporaryIncrease])
+        #expect(engine.startCalls.map(\.aggregateBufferFrameSize) == [16, 16, 16, 32])
 
         let temporarySnapshot = model.settingsSnapshot()
         #expect(temporarySnapshot.aggregateBuffer.mode == .frames16)
@@ -1350,13 +1412,15 @@ struct GlassEQAppModelLifecycleTests {
         #expect(temporarySnapshot.metrics.diagnostics.status.isUsingSaferBuffer)
 
         model.retryAudioEngine()
-        await waitUntil {
-            engine.startCalls.count == 5
-                && engine.startCalls[4].aggregateBufferFrameSize == 16
-                && model.settingsSnapshot().currentOutputBufferFrameSize == 16
-        }
-        #expect(model.settingsSnapshot().aggregateBuffer.mode == .frames16)
-        #expect(model.settingsSnapshot().currentOutputBufferFrameSize == 16)
+        try #require(
+            await waitUntil {
+                engine.startCalls.count == 5 && model.settingsSnapshot().aggregateBuffer.isAvailable
+            })
+        let restoredSnapshot = model.settingsSnapshot()
+        #expect(engine.startCalls.last?.aggregateBufferFrameSize == 16)
+        #expect(restoredSnapshot.aggregateBuffer.mode == .frames16)
+        #expect(restoredSnapshot.currentOutputBufferFrameSize == 16)
+        #expect(!restoredSnapshot.metrics.diagnostics.status.isUsingSaferBuffer)
     }
 
     @Test
@@ -2789,7 +2853,7 @@ struct GlassEQAppModelLifecycleTests {
     }
 
     @Test
-    func formatChangeDuringInFlightStartStopsThatGraphBeforeSettledRebuild() async {
+    func formatChangeDuringInFlightStartStopsThatGraphBeforeSettledRebuild() async throws {
         let initialOutput = makeOutput(
             uid: "in-flight-format-output",
             name: "USB DAC",
@@ -2800,50 +2864,53 @@ struct GlassEQAppModelLifecycleTests {
             name: initialOutput.name,
             nominalSampleRate: 48_000
         )
+        let settlement = OutputSettlementGate()
+        defer { settlement.release() }
         let engine = FakeAudioEngine()
         engine.block(.start(outputUID: initialOutput.uid))
+        defer { engine.unblock(.start(outputUID: initialOutput.uid)) }
         let lookup = FakeDefaultOutputLookup(.success(initialOutput))
         let observers = FakeDefaultOutputObserverFactory()
         let model = makeModel(
             engine: engine,
             lookup: lookup,
-            observers: observers
+            observers: observers,
+            outputSleep: { await settlement.sleep(for: $0) }
         )
+        defer { model.stop() }
 
         model.start()
         let observer = observers.observers[0]
         observer.emit(.success(initialOutput))
-        await waitUntil {
-            engine.startCalls.count == 1
-        }
-        #expect(
+        try #require(await waitUntil { engine.startCalls.count == 1 })
+        try #require(
             engine.waitUntilBlocked(
                 .start(outputUID: initialOutput.uid),
                 timeout: .now() + 1
             ))
 
+        settlement.hold()
         lookup.result = .success(changedOutput)
         observer.emit(.success(changedOutput))
-        await waitUntil {
-            model.lifecycleState == .stopped
-                && !model.isRunning
-                && model.statusMessage == "Audio output format changed; rebuilding..."
-        }
+        try #require(
+            await waitUntil {
+                settlement.waitCount == 1 && model.lifecycleState == .stopped && !model.isRunning
+                    && model.statusMessage == "Audio output format changed; rebuilding..."
+            })
         engine.unblock(.start(outputUID: initialOutput.uid))
-        await waitUntil {
-            engine.stopCallCount == 1
-        }
-        try? await Task.sleep(for: .milliseconds(100))
+        try #require(await waitUntil { engine.stopCallCount == 1 })
 
         #expect(engine.startCalls.count == 1)
         #expect(engine.events == ["start:\(initialOutput.uid)", "stop"])
+        #expect(engine.holdsProcessingMute)
 
-        let rebuilt = await waitUntil {
-            model.lifecycleState == .running
-                && engine.startCalls.count == 2
-                && model.currentOutputSampleRate == changedOutput.nominalSampleRate
-        }
-        #expect(rebuilt)
+        settlement.release()
+        try #require(
+            await waitUntil {
+                model.lifecycleState == .running && engine.startCalls.count == 2
+                    && model.currentOutputSampleRate == changedOutput.nominalSampleRate
+            })
+        #expect(engine.startCalls.map(\.output) == [initialOutput, changedOutput])
         #expect(
             engine.events == [
                 "start:\(initialOutput.uid)",
@@ -3519,7 +3586,7 @@ struct GlassEQAppModelLifecycleTests {
     }
 
     @Test
-    func userStoppedEngineBeforeSleepDoesNotReconnectOnWake() async {
+    func userStoppedEngineBeforeSleepDoesNotReconnectOnWake() async throws {
         let output = makeOutput(uid: "stopped-before-sleep-output", name: "Stopped Before Sleep Output")
         let (model, engine, _, observers) = makeRouteModel(output: output, wakeDelay: .zero)
 
@@ -3528,11 +3595,13 @@ struct GlassEQAppModelLifecycleTests {
         model.stop()
         model.handleWillSleep()
         model.handleDidWake()
-        await settleAsyncWork()
+        try #require(await waitUntil { observer.stopCallCount == 1 && engine.state == .stopped })
 
         #expect(engine.startCalls.map(\.output) == [output])
         #expect(observers.observers.count == 1)
-        #expect(observer.stopCallCount == 1)
+        #expect(observer.startCalls == [true])
+        #expect(!engine.holdsProcessingMute)
+        #expect(model.processingWasStopped)
         #expect(!model.isRunning)
         #expect(model.lifecycleState == .stopped)
         #expect(model.statusMessage == localized("Stopped"))
@@ -5174,8 +5243,9 @@ struct GlassEQAppModelLifecycleTests {
         #expect(model.needsMenuRecovery)
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func permissionRetryKeepsTheAppliedProfileOnlyOnTheSameOutput(switchOutput: Bool, changeRate: Bool) async throws {
+    @Test(arguments: [false, true], RetryFormat.allCases)
+    func permissionRetryKeepsTheAppliedProfileOnlyOnTheSameOutput(switchOutput: Bool, format: RetryFormat) async throws
+    {
         let speakers = makeOutput(uid: "speakers", name: "Speakers")
         let headset = makeOutput(uid: "headset", name: "Headphones", id: 401)
         let fallback = makeProfile(name: "Fallback")
@@ -5195,20 +5265,55 @@ struct GlassEQAppModelLifecycleTests {
             await waitUntil { model.onboardingAudioCaptureState.isFailure && model.defaultOutputListenerIsRegistered })
         requested.preampDB = -7.5
         _ = try await model.performSettingsCommand(.applyProfile(requested))
-        try #require(await waitUntil { engine.startCalls.count == 2 && model.onboardingAudioCaptureState.isFailure })
+        try #require(
+            await waitUntil { engine.startCalls.count == 2 && model.settingsSnapshot().equalizer == .permissionDenied })
         try #require(!engine.holdsProcessingMute && model.activeProfile == requested)
+
+        model.selectProfile(fallback.id)
+        var draft = fallback
+        draft.preampDB = -4
+        model.draftProfile = draft
+        let attempts = engine.startCalls.count
+        let permissionMessage = model.statusMessage
+        var destination = switchOutput ? headset : speakers
+        if format != .unchanged {
+            destination.nominalSampleRate = 96_000
+            destination.outputChannelCount = 1
+        }
+        let expectedProfile = switchOutput ? headsetProfile : requested
+        let expectedDraft = switchOutput ? headsetProfile : draft
+        let reason: DefaultOutputDeviceChangeReason = switchOutput ? .defaultOutputDevice : .streamConfiguration
+        lookup.result = .success(destination)
+        if format == .changeBeforeRetry {
+            observer.emit(.success(destination), reason: reason)
+            try #require(await waitUntil { model.currentOutputSampleRate == 96_000 })
+            let runtime = model.settingsSnapshot().runtime
+            #expect(runtime.currentOutputUID == destination.uid)
+            #expect(runtime.currentOutputChannelCount == 1)
+            #expect(runtime.currentProcessingSampleRate == 96_000)
+            #expect(runtime.equalizer == .permissionDenied)
+            #expect(model.statusMessage == permissionMessage)
+            #expect(model.activeProfile == expectedProfile)
+            #expect(model.selectedProfileID == expectedDraft.id)
+            #expect(model.draftProfile == expectedDraft)
+            #expect(engine.startCalls.count == attempts)
+            #expect(!engine.holdsProcessingMute)
+        }
 
         engine.startError = nil
         engine.startAcquiresMute = true
-        var destination = switchOutput ? headset : speakers
-        if changeRate { destination.nominalSampleRate = 96_000 }
-        lookup.result = .success(destination)
         _ = try await model.performSettingsCommand(.retryAudioEngine)
-        try #require(await waitUntil { model.isRunning })
+        if format == .changeDuringRetry {
+            observer.emit(.success(destination), reason: reason)
+        }
+        try #require(await waitUntil { model.isRunning && model.currentOutputUID == destination.uid })
         #expect(observer.startCalls.count(where: { $0 }) == 1)
+        #expect(engine.startCalls.count == attempts + 1)
         #expect(engine.startCalls.last?.output == destination)
-        #expect(engine.startCalls.last?.profile == (switchOutput ? headsetProfile : requested))
-        #expect(model.activeProfile == (switchOutput ? headsetProfile : requested))
+        #expect(engine.startCalls.last?.profile == expectedProfile)
+        #expect(model.activeProfile == expectedProfile)
+        #expect(model.selectedProfileID == expectedDraft.id)
+        #expect(model.draftProfile == expectedDraft)
     }
 
     @Test(arguments: [false, true])
@@ -7338,7 +7443,8 @@ struct LicenseEnforcementTests {
         initialState: LicenseState = .monthlyActive,
         outputDelay: Duration = .zero,
         licenseStopTransitionTimeout: Duration = .milliseconds(500),
-        configureEngine: (FakeAudioEngine) -> Void = { _ in }
+        configureEngine: (FakeAudioEngine) -> Void = { _ in },
+        outputSleep: @escaping @MainActor @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async -> RunningModel {
         let output = makeOutput(uid: "licensed-output", name: "Licensed Output")
         let engine = FakeAudioEngine()
@@ -7350,6 +7456,7 @@ struct LicenseEnforcementTests {
             lookup: FakeDefaultOutputLookup(.success(output)),
             observers: observers,
             outputDelay: outputDelay,
+            outputSleep: outputSleep,
             wakeDelay: .zero,
             licensing: .provider(source),
             licenseStopTransitionTimeout: licenseStopTransitionTimeout
@@ -7799,15 +7906,24 @@ struct LicenseEnforcementTests {
     }
 
     @Test
-    func expiryDuringAStoppedOutputChangeDoesNotRestartAfterSettling() async {
-        let running = await makeRunningModel(outputDelay: .milliseconds(100))
+    func expiryDuringAStoppedOutputChangeDoesNotRestartAfterSettling() async throws {
+        let settlement = OutputSettlementGate()
+        defer { settlement.release() }
+        var formatWaitEnded = false
+        let running = await makeRunningModel(outputSleep: { delay in
+            await settlement.sleep(for: delay)
+            formatWaitEnded = settlement.waitCount > 0
+        })
         let changed = makeOutput(
             uid: running.output.uid, name: running.output.name, nominalSampleRate: 44_100, bufferFrameSize: 512)
 
+        settlement.hold()
         running.observers.observers[0].emit(.success(changed))
-        await waitUntil { running.engine.stopCallCount == 1 }
+        try #require(await waitUntil { settlement.waitCount == 1 && running.engine.stopCallCount == 1 })
         running.source.emit(makeLicenseSnapshot(state: .monthlyExpired, sequence: 2))
-        try? await Task.sleep(for: .milliseconds(300))
+        try #require(await waitUntil { running.model.licenseSnapshot?.sequence == 2 })
+        settlement.release()
+        try #require(await waitUntil { formatWaitEnded && running.engine.handbackCount == 1 })
 
         #expect(running.engine.startCalls.count == 1)
         #expect(running.model.lifecycleState == .stopped)
