@@ -411,6 +411,17 @@ public struct SettingsLibraryImportAssignmentsDTO: Codable, Equatable, Sendable 
     }
 }
 
+extension SettingsRuntimeStateDTO {
+    package var libraryImportOutputUID: String? {
+        guard currentProcessingSampleRate > 0 else { return nil }
+        return SettingsLibraryImportPreviewDTO.outputIdentifier(currentOutputUID)
+    }
+
+    package var libraryImportProcessingRate: Double? {
+        isRunning && equalizer != .off && libraryImportOutputUID != nil ? currentProcessingSampleRate : nil
+    }
+}
+
 /// What importing a saved library would do, shown before the user chooses merge or replace.
 public struct SettingsLibraryImportPreviewDTO: Codable, Equatable, Sendable {
     public var filename: String
@@ -430,6 +441,13 @@ public struct SettingsLibraryImportPreviewDTO: Codable, Equatable, Sendable {
 
     package static func outputIdentifier(_ uid: String) -> String? {
         !uid.isEmpty && uid.utf8.count <= ProfilePersistence.maxOutputUIDUTF8Bytes ? uid : nil
+    }
+
+    package func matchesOutput(_ runtime: SettingsRuntimeStateDTO) -> Bool {
+        guard mergeAssignments != nil || replaceAssignments != nil else { return true }
+        return outputUID == runtime.libraryImportOutputUID
+            && processingSampleRate == runtime.libraryImportProcessingRate
+            && (processingSampleRate == nil || outputChannelCount == runtime.currentOutputChannelCount)
     }
 
     public init(

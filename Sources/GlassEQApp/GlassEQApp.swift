@@ -3091,17 +3091,17 @@ final class GlassEQAppModel {
         try Task.checkCancellation()
         guard pending.generation == saveGeneration else { throw Self.libraryPreviewChanged }
         let route = settingsSnapshot().runtime
-        pending.describeAssignments(
-            for: SettingsLibraryImportPreviewDTO.outputIdentifier(route.currentOutputUID),
-            processingRate: isRunning && !isGloballyBypassed && route.currentProcessingSampleRate > 0
-                ? route.currentProcessingSampleRate : nil,
-            channelCount: route.currentOutputChannelCount)
+        pending.describeAssignments(for: route, current: profileStore)
         pendingLibraryImport = pending
         return pending.preview
     }
 
     private static var libraryPreviewChanged: SettingsCommandFailure {
         SettingsCommandFailure(message: localized("The library changed after the preview. Open the file again."))
+    }
+
+    private static var libraryOutputChanged: SettingsCommandFailure {
+        SettingsCommandFailure(message: localized("The output changed. Reopen this backup to review its assignments."))
     }
 
     func cancelLibraryImport() { pendingLibraryImport = nil }
@@ -3122,6 +3122,7 @@ final class GlassEQAppModel {
         pendingLibraryImport = nil
         let previous = try makeLibraryBackup()
         guard pending.generation == saveGeneration else { throw Self.libraryPreviewChanged }
+        guard pending.preview.matchesOutput(settingsSnapshot().runtime) else { throw Self.libraryOutputChanged }
         guard let chosen = mode == .replace ? pending.replacement : pending.addition else {
             throw SettingsCommandFailure(
                 message: (mode == .replace ? pending.preview.replaceFailure : pending.preview.mergeFailure)
@@ -3146,8 +3147,16 @@ final class GlassEQAppModel {
         // Let every earlier disk write finish before the one final rename. No suspension between
         // the revision check, atomic replacement and publication to other Settings commands.
         await pendingSaveTask?.value
+        let output = hasStartedAudio && !processingWasStopped ? await defaultOutputLookup.readDefaultOutput() : nil
         try Task.checkCancellation()
         guard pending.generation == saveGeneration else { throw Self.libraryPreviewChanged }
+        let preview = pending.preview
+        guard preview.matchesOutput(settingsSnapshot().runtime),
+            preview.outputUID == output.flatMap({ SettingsLibraryImportPreviewDTO.outputIdentifier($0.uid) }),
+            preview.processingSampleRate == nil
+                || (preview.processingSampleRate == output?.nominalSampleRate
+                    && preview.outputChannelCount == output?.outputChannelCount)
+        else { throw Self.libraryOutputChanged }
         guard rename(staged.path, storeURL.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         uncommittedBackup = nil
         let choicesChanged = previous.profileStore.fixedBuffers != candidate.fixedBuffers
@@ -3163,7 +3172,7 @@ final class GlassEQAppModel {
         lastLibraryImportGeneration = committedGeneration
         pendingPreparedSave = nil
         profileStore = candidate
-        let changeProfile = mode == .replace || oldProfile != nextProfile
+        let changeProfile = mode.selectsProfile(nextProfile, replacing: oldProfile)
         if let recovery = fixedBufferRecovery,
             !recovery.matches(route: recovery.route, selection: aggregateBufferSelection(for: recovery.route))
         {

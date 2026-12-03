@@ -12,6 +12,76 @@ import Testing
 @MainActor
 @Suite
 struct GlassEQAppModelLifecycleTests {
+    @Test(arguments: [SettingsLibraryImportMode.merge, .replace])
+    func libraryRestoreRejectsAnOutputChangeAfterPreview(mode: SettingsLibraryImportMode) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let desk = makeOutput(uid: "desk", name: "Desk DAC")
+        let headset = makeOutput(uid: "headset", name: "Headset", id: 302)
+        let current = makeProfile(name: "Room speakers")
+        let impulse = makeImpulseResponseProfile(name: "Studio headphones", sampleRate: 96_000)
+        let local = ProfileStore(profiles: [current, impulse], fallbackProfileID: current.id)
+        try ProfilePersistence.save(local, to: url)
+        let original = try Data(contentsOf: url)
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let lookup = FakeDefaultOutputLookup(.success(desk))
+        let model = makeModel(
+            store: local, storeURL: url, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero)
+        await startOnOutput(desk, model: model, engine: engine, observers: observers)
+        defer { model.stop() }
+        var incoming = local
+        incoming.outputMappings = [.init(outputDeviceUID: headset.uid, profileID: impulse.id)]
+        let backup = ProfileLibraryBackup(createdAt: Date(), appVersion: nil, profileStore: incoming)
+        let preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        #expect(preview.outputUID == desk.uid)
+        #expect(preview.mergeAssignments?.incompatibleImpulseRate == nil)
+        #expect(preview.replaceAssignments?.incompatibleImpulseRate == nil)
+
+        let gate = OutputSettlementGate()
+        gate.hold()
+        lookup.blockNextLookup(gate)
+        let apply = Task { try await model.performSettingsCommand(.applyLibraryImport(mode)) }
+        defer { gate.release() }
+        try #require(await waitUntil { gate.waitCount == 1 })
+        lookup.result = .success(headset)
+        gate.release()
+        await #expect(throws: SettingsCommandFailure.self) { _ = try await apply.value }
+        #expect(model.profileStore == local)
+        #expect(try Data(contentsOf: url) == original)
+        observers.observers[0].emit(.success(headset))
+        try #require(await waitUntil { model.currentOutputUID == headset.uid && model.isRunning })
+        #expect(model.activeProfile == current)
+        let updated = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        #expect(updated.mergeAssignments?.incompatibleImpulseRate == 96_000)
+        #expect(updated.replaceAssignments?.incompatibleImpulseRate == 96_000)
+    }
+
+    @Test
+    func addingUnrelatedProfilesKeepsTheCurrentBankAndOmitsTheMuteWarning() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let current = makeProfile(name: "Room speakers")
+        let fallback = makeImpulseResponseProfile(name: "Studio headphones", sampleRate: 96_000)
+        let local = ProfileStore(profiles: [current, fallback], fallbackProfileID: current.id)
+        let output = makeOutput()
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(store: local, storeURL: url, engine: engine, observers: observers, outputDelay: .zero)
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        defer { model.stop() }
+        try model.setFallbackProfile(fallback.id)
+        var incoming = try model.makeLibraryBackup()
+        incoming.profileStore.profiles.append(makeProfile(name: "Unrelated"))
+        let preview = try await model.stageLibraryImport(incoming, filename: "Studio.json")
+        #expect(preview.mergeAssignments?.fallbackName == fallback.name)
+        #expect(preview.mergeAssignments?.incompatibleImpulseRate == nil)
+        #expect(preview.replaceAssignments?.incompatibleImpulseRate == 96_000)
+        _ = try await model.performSettingsCommand(.applyLibraryImport(.merge))
+        #expect(model.isRunning && model.activeProfile == current)
+        #expect(engine.updateDSPCalls.isEmpty && engine.stopCallCount == 0)
+    }
+
     @Test(arguments: [false, true])
     func libraryPreviewShowsAssignmentsAndAnIncompatibleRestoredFallback(bypassed: Bool) async throws {
         let url = temporaryAppStoreURL()
@@ -39,6 +109,17 @@ struct GlassEQAppModelLifecycleTests {
         let preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
 
         #expect(preview.outputUID == output.uid && preview.processingSampleRate == (bypassed ? nil : 48_000))
+        var route = model.settingsSnapshot().runtime
+        route.currentOutputName = "Renamed"
+        route.currentOutputBufferFrameSize += 128
+        #expect(preview.matchesOutput(route))
+        route.currentOutputChannelCount += 1
+        #expect(preview.matchesOutput(route) == bypassed)
+        route.currentOutputChannelCount -= 1
+        route.currentProcessingSampleRate *= 2
+        #expect(preview.matchesOutput(route) == bypassed)
+        route.currentOutputUID = ""
+        #expect(!preview.matchesOutput(route))
         #expect(
             preview.mergeAssignments
                 == .init(fallbackName: fallback.name, assignedProfileName: current.name, incompatibleImpulseRate: nil))

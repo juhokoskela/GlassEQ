@@ -5,6 +5,12 @@ import GlassEQSettingsIPC
 import GlassEQSettingsUI
 import UniformTypeIdentifiers
 
+extension SettingsLibraryImportMode {
+    func selectsProfile(_ profile: EQProfile, replacing current: EQProfile) -> Bool {
+        self == .replace || profile != current
+    }
+}
+
 /// A library the user chose to import, kept until they pick merge or replace, or cancel.
 struct PendingLibraryImport {
     struct Candidate: Sendable {
@@ -22,23 +28,28 @@ struct PendingLibraryImport {
     var preview: SettingsLibraryImportPreviewDTO
     let generation: Int
 
-    mutating func describeAssignments(for outputUID: String?, processingRate: Double?, channelCount: Int) {
+    mutating func describeAssignments(for output: SettingsRuntimeStateDTO, current: ProfileStore) {
+        let outputUID = output.libraryImportOutputUID
         preview.outputUID = outputUID
-        preview.processingSampleRate = processingRate
-        preview.outputChannelCount = channelCount
-        func profiles(in candidate: Candidate) -> SettingsLibraryImportAssignmentsDTO {
-            let profile = outputUID.map { candidate.store.profile(forOutputUID: $0) }
-            let mismatch = processingRate.flatMap {
-                profile?.incompatibleImpulseResponse(at: $0, outputChannelCount: channelCount)
+        preview.processingSampleRate = output.libraryImportProcessingRate
+        preview.outputChannelCount = output.currentOutputChannelCount
+        let currentProfile = current.profile(forOutputUID: outputUID)
+        func profiles(in candidate: Candidate, mode: SettingsLibraryImportMode) -> SettingsLibraryImportAssignmentsDTO {
+            let profile = candidate.store.profile(forOutputUID: outputUID)
+            let mismatch = output.libraryImportProcessingRate.flatMap { rate in
+                mode.selectsProfile(profile, replacing: currentProfile)
+                    ? profile.incompatibleImpulseResponse(
+                        at: rate, outputChannelCount: output.currentOutputChannelCount)
+                    : nil
             }
             return SettingsLibraryImportAssignmentsDTO(
                 fallbackName: candidate.store.profile(forOutputUID: nil).name,
                 assignedProfileName: candidate.store.outputMappings.contains { $0.outputDeviceUID == outputUID }
-                    ? profile?.name : nil,
+                    ? profile.name : nil,
                 incompatibleImpulseRate: mismatch?.sourceRate)
         }
-        preview.mergeAssignments = addition.map(profiles)
-        preview.replaceAssignments = replacement.map(profiles)
+        preview.mergeAssignments = addition.map { profiles(in: $0, mode: .merge) }
+        preview.replaceAssignments = replacement.map { profiles(in: $0, mode: .replace) }
     }
 
     @concurrent static func prepare(

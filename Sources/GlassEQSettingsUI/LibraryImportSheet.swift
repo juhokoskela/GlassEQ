@@ -23,11 +23,11 @@ struct LibraryImportSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button(localized("Replace"), role: .destructive, action: onReplace)
-                    .disabled(preview.replaceFailure != nil)
+                    .disabled(preview.replaceFailure != nil || routeNeedsRefresh)
                 Button(localized("Add"), action: onMerge)
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
-                    .disabled(preview.merge == nil)
+                    .disabled(preview.merge == nil || routeNeedsRefresh)
             }
             .controlSize(.large)
         }
@@ -49,10 +49,8 @@ struct LibraryImportSheet: View {
                     .foregroundStyle(.secondary)
                 if let commonAssignments { assignmentLabels(commonAssignments) }
                 if routeNeedsRefresh {
-                    Text(
-                        localized("Reopen this backup to preview \(output.currentOutputName) at its current settings.")
-                    )
-                    .font(.callout)
+                    Text(localized("The output changed. Reopen this backup to review its assignments."))
+                        .font(.callout)
                 }
             }
 
@@ -106,20 +104,14 @@ struct LibraryImportSheet: View {
     }
 
     private var routeNeedsRefresh: Bool {
-        guard preview.mergeAssignments != nil || preview.replaceAssignments != nil,
-            SettingsLibraryImportPreviewDTO.outputIdentifier(output.currentOutputUID) != nil
-        else { return false }
-        if output.currentOutputUID != preview.outputUID { return true }
-        return output.isRunning && output.equalizer != .off
-            && (output.currentProcessingSampleRate != preview.processingSampleRate
-                || output.currentOutputChannelCount != preview.outputChannelCount)
+        !preview.matchesOutput(output)
     }
 
     @ViewBuilder
     private func assignmentLabels(_ assignments: SettingsLibraryImportAssignmentsDTO) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(localized("Uses \(assignments.fallbackName) as the fallback."))
-            if !output.currentOutputUID.isEmpty, output.currentOutputUID == preview.outputUID {
+            if let uid = preview.outputUID, uid == output.libraryImportOutputUID {
                 if let profile = assignments.assignedProfileName {
                     Text(localized("Assigns \(profile) to \(output.currentOutputName)."))
                 } else {
