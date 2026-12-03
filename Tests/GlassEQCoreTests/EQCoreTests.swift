@@ -657,17 +657,27 @@ struct EQCoreTests {
     }
 
     @Test
-    func linearRenderReportsAnOutputBeyondTheFloatRange() {
-        let boost = EQFilter(kind: .peak, frequency: 4_000, gainDB: 24, q: 1)
+    func biquadRecoversOnTheNextFrameAfterAnOutputOverflowsFloat() {
+        let boost = EQFilter(kind: .peak, frequency: 100, gainDB: 12, q: 5)
         let profile = EQProfile(name: "Gain", mode: .parametric, filters: [boost])
-        var processor = monoProcessor(profile, sampleRate: 48_000)
-        var samples = [Float.greatestFiniteMagnitude]
-        let result = samples.withUnsafeMutableBufferPointer {
-            processor.processInterleavedLinearlyWithDiagnostics($0, frameCount: 1, channelCount: 1)
-        }
+        let input: [Float] = [.greatestFiniteMagnitude, 0, 0, 0, 0, 0.125, -0.25, 0]
+        var expected = input
+        expected[0] = 0
+        var reference = monoProcessor(profile, sampleRate: 48_000)
+        reference.processInterleaved(&expected, channelCount: 1)
 
-        #expect(samples == [0])
+        var samples = input
+        var linear = monoProcessor(profile, sampleRate: 48_000)
+        let result = samples.withUnsafeMutableBufferPointer {
+            linear.processInterleavedLinearlyWithDiagnostics($0, frameCount: $0.count, channelCount: 1)
+        }
         #expect(result.nonFiniteSamples == 1)
+        #expect(samples == expected)
+
+        samples = input
+        var protected = monoProcessor(profile, sampleRate: 48_000)
+        protected.processInterleaved(&samples, channelCount: 1)
+        #expect(samples == expected)
     }
 
     @Test

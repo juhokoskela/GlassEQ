@@ -166,10 +166,14 @@ struct RenderBiquadState: Sendable {
     ) -> (sample: Float, encounteredNonFinite: Bool) {
         let x = Double(input)
         let y = z1.addingProduct(c.b0, x)
+        let sample = Float(y)
+        guard sample.isFinite else {
+            self = Self()
+            return (0, true)
+        }
         let nextZ1 = z2.addingProduct(c.b1, x).addingProduct(-c.a1, y)
         let nextZ2 = (c.b2 * x).addingProduct(-c.a2, y)
-        let sample = Float(y)
-        let encounteredNonFinite = !input.isFinite || !sample.isFinite || !nextZ1.isFinite || !nextZ2.isFinite
+        let encounteredNonFinite = !nextZ1.isFinite || !nextZ2.isFinite
         z1 = flushBiquadDenormal(nextZ1)
         z2 = flushBiquadDenormal(nextZ2)
         return (flushBiquadDenormal(sample), encounteredNonFinite)
