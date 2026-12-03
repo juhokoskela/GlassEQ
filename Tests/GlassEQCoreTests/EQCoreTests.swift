@@ -612,6 +612,20 @@ struct EQCoreTests {
     }
 
     @Test
+    func renderBiquadClearsSubthresholdAndNonFiniteFeedback() {
+        let coefficients = BiquadCoefficients(b0: 1, b1: 0.5, b2: -0.5, a1: 0, a2: 0)
+        let threshold: Float = 1e-20
+        for input in [threshold / 2, .nan, .infinity] {
+            var state = RenderBiquadState()
+            let first = state.processWithDiagnostics(input, coefficients: coefficients)
+            #expect(first.sample == 0)
+            #expect(first.encounteredNonFinite == !input.isFinite)
+            #expect(state.process(threshold, coefficients: coefficients) == threshold)
+            #expect(state.process(threshold, coefficients: coefficients) == threshold)
+        }
+    }
+
+    @Test
     func neutralBandsPreserveTheInputFlushAndLeavePassFiltersActive() throws {
         let neutral = [FilterKind.peak, .lowShelf, .highShelf].map {
             EQFilter(kind: $0, frequency: 1, gainDB: 0, q: 100)
