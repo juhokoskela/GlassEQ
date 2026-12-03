@@ -6634,7 +6634,8 @@ struct LicenseEnforcementTests {
         initialState: LicenseState = .monthlyActive,
         outputDelay: Duration = .zero,
         licenseStopTransitionTimeout: Duration = .milliseconds(500),
-        configureEngine: (FakeAudioEngine) -> Void = { _ in }
+        configureEngine: (FakeAudioEngine) -> Void = { _ in },
+        outputSleep: @escaping @MainActor @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async -> RunningModel {
         let output = makeOutput(uid: "licensed-output", name: "Licensed Output")
         let engine = FakeAudioEngine()
@@ -6646,6 +6647,7 @@ struct LicenseEnforcementTests {
             lookup: FakeDefaultOutputLookup(.success(output)),
             observers: observers,
             outputDelay: outputDelay,
+            outputSleep: outputSleep,
             wakeDelay: .zero,
             licensing: .provider(source),
             licenseStopTransitionTimeout: licenseStopTransitionTimeout
@@ -7063,15 +7065,24 @@ struct LicenseEnforcementTests {
     }
 
     @Test
-    func expiryDuringAStoppedOutputChangeDoesNotRestartAfterSettling() async {
-        let running = await makeRunningModel(outputDelay: .milliseconds(100))
+    func expiryDuringAStoppedOutputChangeDoesNotRestartAfterSettling() async throws {
+        let settlement = OutputSettlementGate()
+        defer { settlement.release() }
+        var formatWaitEnded = false
+        let running = await makeRunningModel(outputSleep: { delay in
+            await settlement.sleep(for: delay)
+            formatWaitEnded = settlement.waitCount > 0
+        })
         let changed = makeOutput(
             uid: running.output.uid, name: running.output.name, nominalSampleRate: 44_100, bufferFrameSize: 512)
 
+        settlement.hold()
         running.observers.observers[0].emit(.success(changed))
-        await waitUntil { running.engine.stopCallCount == 1 }
+        try #require(await waitUntil { settlement.waitCount == 1 && running.engine.stopCallCount == 1 })
         running.source.emit(makeLicenseSnapshot(state: .monthlyExpired, sequence: 2))
-        try? await Task.sleep(for: .milliseconds(300))
+        try #require(await waitUntil { running.model.licenseSnapshot?.sequence == 2 })
+        settlement.release()
+        try #require(await waitUntil { formatWaitEnded && running.engine.handbackCount == 1 })
 
         #expect(running.engine.startCalls.count == 1)
         #expect(running.model.lifecycleState == .stopped)
