@@ -829,7 +829,7 @@ struct SettingsIPCTests {
         #expect(cancelCallCount == 1)
     }
 
-    @Test(arguments: [false, true]) @MainActor
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) @MainActor
     func coalescedCommandReplyCannotUndoALaterComparisonPatch(picker: Bool) async throws {
         let harness = try await PipeClientHarness(label: "com.glasseq.tests.reply-order")
         let initial = SettingsSnapshotDTO.disconnected
@@ -840,7 +840,7 @@ struct SettingsIPCTests {
             pending.cancel()
             harness.tearDown()
         }
-        let message = try await harness.awaitMessage(at: 1)
+        let message = try await harness.nextMessage()
         guard case let .request(_, id, .command, _) = message else {
             Issue.record("Expected a Settings command")
             return
@@ -867,14 +867,17 @@ struct SettingsIPCTests {
         #expect(harness.model.snapshot.programmeComparison == comparison)
     }
 
-    @Test @MainActor
+    @Test(.timeLimit(.minutes(1))) @MainActor
     func settingsPipeClientCancellationSendsCancelForOriginalRequest() async throws {
         let harness = try await PipeClientHarness(label: "com.glasseq.tests.settings-cancellation")
-        defer { harness.tearDown() }
         let requestTask = Task { @MainActor in
             try await harness.client.perform(.chooseImportFiles(mode: .single))
         }
-        let commandMessage = try await harness.awaitMessage(at: 1)
+        defer {
+            requestTask.cancel()
+            harness.tearDown()
+        }
+        let commandMessage = try await harness.nextMessage()
         guard case let .request(_, requestID, .command, _) = commandMessage else {
             Issue.record("Expected the file-picker command request")
             return
@@ -885,7 +888,7 @@ struct SettingsIPCTests {
         await #expect(throws: CancellationError.self) {
             try await requestTask.value
         }
-        let cancelMessage = try await harness.awaitMessage(at: 2)
+        let cancelMessage = try await harness.nextMessage()
         #expect(cancelMessage == .request(sessionToken: "token", id: requestID, kind: .cancel, command: nil))
     }
 
@@ -1652,13 +1655,25 @@ struct SettingsIPCTests {
 private final class PipeClientHarness {
     let pipe = Pipe()
     let input = Pipe()
-    let recorder = RecordedEvents<Result<SettingsPipeMessage, any Error>>()
+    private let requests = AsyncThrowingStream<SettingsPipeMessage, any Error>.makeStream()
     let readPump: SettingsPipeReadPump
     let model = GlassEQSettingsViewModel()
     let client: SettingsPipeClient
 
     init(label: String) async throws {
-        readPump = SettingsPipeReadPump(label: label, onMessages: recorder.recordMessages, onEndOfFile: {})
+        let incoming = requests.continuation
+        readPump = SettingsPipeReadPump(
+            label: label,
+            onMessages: { result in
+                switch result {
+                case .success(let messages):
+                    for message in messages { incoming.yield(message) }
+                case .failure(let error):
+                    incoming.finish(throwing: error)
+                }
+            },
+            onEndOfFile: { incoming.finish() }
+        )
         let launch = try #require(SettingsLaunchInfo(commandLineArguments: launchArguments()))
         let host = try ValidatedSettingsHost(launchInfo: launch) { pid in
             SettingsHostProcessSnapshot(
@@ -1668,13 +1683,18 @@ private final class PipeClientHarness {
             host: host, model: model, input: input.fileHandleForReading, output: pipe.fileHandleForWriting)
         readPump.install(on: pipe.fileHandleForReading)
         async let snapshot = { @MainActor in
-            try Task.checkCancellation()
-            return try await self.client.connect()
+            do {
+                try Task.checkCancellation()
+                return try await self.client.connect()
+            } catch {
+                incoming.finish(throwing: error)
+                throw error
+            }
         }()
         do {
             try input.fileHandleForWriting.write(
                 contentsOf: SettingsPipeCodec.encodeLine(.bootstrap(sessionToken: "token")))
-            guard case let .request(token, id, .connect, nil) = try await awaitMessage(at: 0) else {
+            guard case let .request(token, id, .connect, nil) = try await nextMessage() else {
                 throw SettingsCommandFailure(message: "Expected the Settings connection request.")
             }
             let reply = SettingsPipeMessage.response(
@@ -1687,14 +1707,15 @@ private final class PipeClientHarness {
         }
     }
 
-    func awaitMessage(at index: Int) async throws -> SettingsPipeMessage {
-        let recorder = recorder
-        let count = index + 1
-        try #require(await Task.detached { recorder.wait(for: count, timeout: .now() + 5) }.value)
-        return try recorder.events[index].get()
+    func nextMessage() async throws -> SettingsPipeMessage {
+        var iterator = requests.stream.makeAsyncIterator()
+        let message = try await iterator.next()
+        try Task.checkCancellation()
+        return try #require(message, "The Settings request pipe closed before the next request.")
     }
 
     func tearDown() {
+        requests.continuation.finish()
         client.disconnect()
         readPump.invalidate(handle: pipe.fileHandleForReading)
     }
