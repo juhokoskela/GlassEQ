@@ -3,8 +3,8 @@ import SwiftUI
 
 extension Binding {
     // A native control can finish editing after its row moves or disappears.
-    func binding<Row: Identifiable>(to displayed: Row, at index: Int) -> Binding<Row> where Value == [Row] {
-        func currentIndex(in rows: [Row]) -> Int? {
+    func binding<Row: Identifiable & Sendable>(to displayed: Row, at index: Int) -> Binding<Row> where Value == [Row] {
+        @Sendable func currentIndex(in rows: [Row]) -> Int? {
             if rows.indices.contains(index), rows[index].id == displayed.id { return index }
             return rows.firstIndex { $0.id == displayed.id }
         }
