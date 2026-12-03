@@ -5,6 +5,7 @@ import GlassEQCore
 import GlassEQLicensing
 import GlassEQSettingsIPC
 import GlassEQSettingsUI
+import Observation
 import Synchronization
 import Testing
 @testable import GlassEQApp
@@ -6308,6 +6309,37 @@ struct LicenseEnforcementTests {
 
     private func expiredText() -> String {
         localized("Subscription ended. GlassEQ has returned to unprocessed playback.")
+    }
+
+    @Test
+    func applyDuringLicenseExpiryDoesNotWaitForAnEarlierProfile() async throws {
+        let running = await makeRunningModel { $0.updateDSPResult = false }
+        let first = makeProfile(name: "Rendering")
+        let next = makeProfile(name: "Saved while expired")
+        let operation = FakeAudioEngine.Operation.update(profileID: first.id)
+        running.engine.block(operation)
+        defer { running.engine.unblock(operation) }
+        try running.model.apply(profile: first)
+        let pending = try #require(running.model.latestProfileActivation)
+        try #require(await waitUntil { running.engine.updateCalls == [first] })
+
+        // Resume at expiry so the edit can run before the queued handback starts.
+        await withCheckedContinuation { changed in
+            withObservationTracking {
+                _ = running.model.licenseSnapshot
+            } onChange: {
+                changed.resume()
+            }
+            running.source.emit(makeLicenseSnapshot(state: .monthlyExpired, sequence: 2))
+        }
+        try #require(running.model.licenseSnapshot?.content.state == .monthlyExpired)
+        try running.model.apply(profile: next)
+        try #require(running.model.latestProfileActivation == nil)
+        try await running.model.confirmProfileActivation(pending)
+        #expect(running.model.profileStore.profiles.contains(next))
+        #expect(running.engine.updateCalls == [first])
+        running.engine.unblock(operation)
+        #expect(await waitUntil { running.engine.handbackCount > 0 })
     }
 
     @Test
