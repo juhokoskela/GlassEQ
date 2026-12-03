@@ -4489,7 +4489,9 @@ struct GlassEQAppModelLifecycleTests {
         #expect(coordinator.openSettings() == .helper)
 
         #expect(await waitUntil { model.inProcessSettingsPresentationGeneration == 1 })
-        #expect(model.statusMessage.contains("exited before connecting"))
+        // A fast exit may close the bootstrap writer before the termination notification arrives.
+        #expect(model.statusMessage.contains("before connecting"))
+        #expect(model.statusMessage.hasSuffix("Opened Settings in GlassEQ instead."))
         #expect(!coordinator.hasActiveSessionResourcesForTesting)
     }
 
