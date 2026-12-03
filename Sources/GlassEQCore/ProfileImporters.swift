@@ -208,7 +208,7 @@ public enum EQProfileTextImporter {
             let lineNumber = index + 1
             let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty, !line.hasPrefix("#") else { continue }
-            let fields = isGraphic ? tokens(in: line) : equalizerAPOTokens(in: line)
+            let fields = tokens(in: line, groupingEqualizerAPOFrequency: !isGraphic)
             let command = fields.first
             if command?.caseInsensitiveCompare("Channel") == .orderedSame {
                 selection = try ImportChannel(selectors: fields.dropFirst(), line: lineNumber)
@@ -326,19 +326,16 @@ public enum EQProfileTextImporter {
         case rew = "REW"
     }
 
-    private static func tokens(in line: String) -> [String] {
-        line.replacingOccurrences(of: ":", with: " ").split(whereSeparator: \.isWhitespace).map(String.init)
-    }
-
-    private static func equalizerAPOTokens(in line: String) -> [String] {
-        guard line.contains("\u{00A0}"),
-            let match = line.firstMatch(of: /(?i)\bFc\s*+([-+0-9.,eE\u{00A0}]++)\s*+Hz\b/),
+    private static func tokens(in line: String, groupingEqualizerAPOFrequency: Bool = false) -> [String] {
+        var normalized = line.replacingOccurrences(of: ":", with: " ")
+        if groupingEqualizerAPOFrequency, normalized.contains("\u{00A0}"),
+            let match = normalized.firstMatch(of: /(?i)\bFc\s*+([-+0-9.,eE\u{00A0}]++)\s*+Hz\b/),
             match.1.contains("\u{00A0}")
-        else { return tokens(in: line) }
-        var normalized = line
-        let frequency = match.1.filter { $0 != "\u{00A0}" }
-        normalized.replaceSubrange(match.range, with: "Fc \(frequency) Hz")
-        return tokens(in: normalized)
+        {
+            let frequency = match.1.filter { $0 != "\u{00A0}" }
+            normalized.replaceSubrange(match.range, with: "Fc \(frequency) Hz")
+        }
+        return normalized.split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
     private static func parseFilter(

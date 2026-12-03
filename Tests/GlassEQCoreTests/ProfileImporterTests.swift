@@ -493,14 +493,16 @@ struct ProfileImporterTests {
         #expect(try EQProfileTextImporter.importAutoEQ(text).filters.map(\.frequency) == filters.map(\.frequency))
     }
 
-    @Test(arguments: [
-        ("1.000 Hz", 1_000.0), ("1.001 Hz", 1_001), ("1,003 Hz", 1_003), ("8.001 Hz", 8_001),
-        ("1,250 Hz", 1_250), ("12.345 Hz", 12_345), ("1\u{00A0}000Hz", 1_000), ("1\u{00A0}000\u{00A0}Hz", 1_000),
-        ("1\u{00A0}234,5 Hz", 1_234.5), ("1.0000 Hz", 1), ("12,3450 Hz", 12.345), ("1.250e1 Hz", 12.5),
-        ("1.250E1 Hz", 12.5), ("1.2e3 Hz", 1_200), ("1,2E3 Hz", 1_200),
-    ])
-    func importsEqualizerAPOFrequencyNotation(written: String, expected: Double) throws {
-        let text = "Filter 1: ON PK Fc \(written) Gain -1.125 dB Q 1.375"
+    @Test(
+        arguments: [
+            ("1.000 Hz", 1_000.0), ("1.001 Hz", 1_001), ("1,003 Hz", 1_003), ("8.001 Hz", 8_001),
+            ("1,250 Hz", 1_250), ("12.345 Hz", 12_345), ("1\u{00A0}000Hz", 1_000), ("1\u{00A0}000\u{00A0}Hz", 1_000),
+            ("1\u{00A0}234,5 Hz", 1_234.5), ("1.0000 Hz", 1), ("12,3450 Hz", 12.345), ("1.250e1 Hz", 12.5),
+            ("1.250E1 Hz", 12.5), ("1.2e3 Hz", 1_200), ("1,2E3 Hz", 1_200),
+        ], ["Fc", "Fc:"])
+    func importsEqualizerAPOFrequencyNotation(_ notation: (String, Double), label: String) throws {
+        let (written, expected) = notation
+        let text = "Filter 1: ON PK \(label) \(written) Gain -1.125 dB Q 1.375"
         let profile = try EQProfileTextImporter.importAutoEQ(text)
         let filter = try #require(profile.filters.first)
         #expect(filter.frequency == expected)
