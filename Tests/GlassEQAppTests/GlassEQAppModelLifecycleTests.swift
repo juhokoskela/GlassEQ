@@ -3194,11 +3194,37 @@ struct GlassEQAppModelLifecycleTests {
         #expect(protection.isProtected)
         #expect(protection.resetButtonTitle.isEmpty)
         #expect(!protection.canExportLibrary)
+        #expect(throws: SettingsCommandFailure.self) { try model.makeLibraryBackup() }
         #expect(throws: SettingsCommandFailure.self) { try model.createProfile(kind: .parametric) }
         await #expect(throws: SettingsCommandFailure.self) { try await model.resetUnsupportedProfileStore() }
         #expect(await model.flushStoreBeforeQuit())
         #expect(try Data(contentsOf: url) == data)
         #expect(makeModel(loadFromDisk: true, storeURL: url).profileStore == store)
+    }
+
+    @Test
+    func failedMigrationBackupAllowsExportAndKeepsTheOriginalReadOnly() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let profile = makeProfile(name: "Room")
+        let older = ProfileStore(schemaVersion: 1, profiles: [profile], fallbackProfileID: profile.id)
+        let original = try ProfilePersistence.encoder.encode(older)
+        try original.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+        let model = makeModel(loadFromDisk: true, storeURL: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+
+        let protection = model.settingsSnapshot().profileStoreProtection
+        #expect(protection.isProtected && protection.resetButtonTitle.isEmpty && protection.canExportLibrary)
+        let exported = try ProfileLibraryBackupCodec.decode(ProfileLibraryBackupCodec.encode(model.makeLibraryBackup()))
+        #expect(
+            exported.profileStore.profiles == older.profiles && exported.profileStore.fallbackProfileID == profile.id)
+        #expect(throws: SettingsCommandFailure.self) { try model.createProfile(kind: .parametric) }
+        await #expect(throws: SettingsCommandFailure.self) { try await model.resetUnsupportedProfileStore() }
+        #expect(await model.flushStoreBeforeQuit())
+        #expect(try Data(contentsOf: url) == original)
     }
 
     @Test
@@ -3220,7 +3246,9 @@ struct GlassEQAppModelLifecycleTests {
 
         let model = makeModel(loadFromDisk: true, storeURL: storeURL)
 
-        #expect(model.settingsSnapshot().profileStoreProtection.isProtected)
+        let protection = model.settingsSnapshot().profileStoreProtection
+        #expect(protection.isProtected && !protection.resetButtonTitle.isEmpty && !protection.canExportLibrary)
+        #expect(throws: SettingsCommandFailure.self) { try model.makeLibraryBackup() }
         #expect(model.profileStore.profiles == ProfileStore.defaultProfiles)
         #expect(await model.flushStoreBeforeQuit())
         #expect(try Data(contentsOf: storeURL) == futureData)
@@ -3278,7 +3306,9 @@ struct GlassEQAppModelLifecycleTests {
             lookup: FakeDefaultOutputLookup(.success(output)), observers: observers)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
 
-        #expect(model.settingsSnapshot().profileStoreProtection.isProtected)
+        let protection = model.settingsSnapshot().profileStoreProtection
+        #expect(protection.isProtected && !protection.resetButtonTitle.isEmpty && !protection.canExportLibrary)
+        #expect(throws: SettingsCommandFailure.self) { try model.makeLibraryBackup() }
         model.start()
         observers.observers[0].emit(.success(output))
         try #require(await waitUntil { model.isRunning })

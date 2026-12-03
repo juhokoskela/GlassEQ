@@ -467,7 +467,20 @@ final class GlassEQAppModel {
     private var lastLibraryImportGeneration = 0
     private(set) var pendingLibraryImport: PendingLibraryImport?
     private let storeWriter: ProfileStoreWriter
-    private var profileStoreLoadStatus: ProfileStoreLoadStatus
+    private struct StoreProtection {
+        var editFailure: String?
+        var detail: String?
+        var resetButtonTitle: String?
+        var allowsReadOnlyExport = false
+
+        var settings: SettingsProfileStoreProtectionDTO {
+            .init(
+                isProtected: editFailure != nil, message: detail ?? editFailure ?? "",
+                resetButtonTitle: resetButtonTitle ?? "", canExportLibrary: allowsReadOnlyExport)
+        }
+    }
+
+    private var storeProtection: StoreProtection
     @ObservationIgnored private let engineWorkExecutor = EngineWorkExecutor()
     @ObservationIgnored private let confirmedEngineProfileState = ConfirmedEngineProfileState()
     @ObservationIgnored lazy var settingsCoordinator = SettingsCoordinator(model: self)
@@ -739,7 +752,7 @@ final class GlassEQAppModel {
         self.aggregateBufferNotifier =
             aggregateBufferNotifier
             ?? (registerAppDelegate ? AggregateBufferNotifier.shared : nil)
-        self.profileStoreLoadStatus = loadResult?.status ?? .loaded
+        self.storeProtection = Self.storeProtection(for: loadResult?.status ?? .loaded)
         if registerAppDelegate {
             lifecycleLog.record("GlassEQ launched. " + statusMessage)
             GlassEQAppDelegate.model = self
@@ -874,7 +887,7 @@ final class GlassEQAppModel {
                 offersPlaybackHandback: retryPlayback == .muted,
                 equalizer: settingsEqualizerState,
                 programmeComparison: programmeComparison,
-                profileStoreProtection: profileStoreProtectionSnapshot()
+                profileStoreProtection: storeProtection.settings
             ),
             metrics: settingsMetricsSnapshot()
         )
@@ -1014,62 +1027,39 @@ final class GlassEQAppModel {
         return false
     }
 
-    private func profileStoreProtectionSnapshot() -> SettingsProfileStoreProtectionDTO {
-        switch profileStoreLoadStatus {
+    private static func storeProtection(for status: ProfileStoreLoadStatus) -> StoreProtection {
+        switch status {
         case .loaded, .missingStore, .repairedReferences, .repairedInvalidStore, .recoveredDefaults:
-            return .unprotected
+            return .init()
         case .readFailed:
-            return SettingsProfileStoreProtectionDTO(isProtected: true, message: Self.profileReadFailureMessage)
+            return .init(editFailure: profileReadFailureMessage)
         case .migrationBackupFailed:
-            return SettingsProfileStoreProtectionDTO(
-                isProtected: true, message: Self.migrationFailureMessage, canExportLibrary: true)
+            return .init(editFailure: migrationFailureMessage, allowsReadOnlyExport: true)
         case .backupFailed:
-            return SettingsProfileStoreProtectionDTO(
-                isProtected: true,
-                message: Self.profileRecoveryFailureMessage,
-                resetButtonTitle: localized("Back up and reset profiles")
-            )
+            return .init(
+                editFailure: profileRecoveryFailureMessage, resetButtonTitle: localized("Back up and reset profiles"))
         case let .unsupportedSchemaVersion(version, maximumSupported):
-            return SettingsProfileStoreProtectionDTO(
-                isProtected: true,
-                message: localized(
+            return .init(
+                editFailure: localized("Profile store is protected; reset profiles before editing it."),
+                detail: localized(
                     "Profiles are read-only because this store was written by a newer GlassEQ schema \(version). This build supports schema \(maximumSupported)."
                 ),
-                resetButtonTitle: localized("Reset profiles for this version")
-            )
+                resetButtonTitle: localized("Reset profiles for this version"))
         case let .oversizedStore(byteCount, maximum):
-            return SettingsProfileStoreProtectionDTO(
-                isProtected: true,
-                message: localized(
+            return .init(
+                editFailure: localized("Profile store is protected; reset profiles before editing it."),
+                detail: localized(
                     "Profiles are read-only because this store is at least \(byteCount) bytes, above this build's \(maximum)-byte limit."
                 ),
-                resetButtonTitle: localized("Reset profiles for this version")
-            )
+                resetButtonTitle: localized("Reset profiles for this version"))
         }
     }
 
     func ensureProfileStoreWritable() throws {
-        if let message = profileStoreEditFailure {
-            throw SettingsCommandFailure(message: message)
-        }
+        if let message = storeProtection.editFailure { throw SettingsCommandFailure(message: message) }
     }
 
-    private var profileStoreIsProtected: Bool { profileStoreEditFailure != nil }
-
-    private var profileStoreEditFailure: String? {
-        switch profileStoreLoadStatus {
-        case .loaded, .missingStore, .repairedReferences, .repairedInvalidStore, .recoveredDefaults:
-            return nil
-        case .readFailed:
-            return Self.profileReadFailureMessage
-        case .migrationBackupFailed:
-            return Self.migrationFailureMessage
-        case .backupFailed:
-            return Self.profileRecoveryFailureMessage
-        case .unsupportedSchemaVersion, .oversizedStore:
-            return localized("Profile store is protected; reset profiles before editing it.")
-        }
-    }
+    private var profileStoreIsProtected: Bool { storeProtection.editFailure != nil }
 
     func start() {
         guard lifecycleState.acceptsAudioWork else { return }
@@ -3071,7 +3061,7 @@ final class GlassEQAppModel {
     }
 
     func makeLibraryBackup() throws -> ProfileLibraryBackup {
-        if profileStoreLoadStatus != .migrationBackupFailed { try ensureProfileStoreWritable() }
+        if !storeProtection.allowsReadOnlyExport { try ensureProfileStoreWritable() }
         var store = profileStore
         store.fixedBuffers = aggregateBufferPolicyStore.fixedChoices
         return ProfileLibraryBackup(
@@ -3303,12 +3293,9 @@ final class GlassEQAppModel {
     }
 
     func resetUnsupportedProfileStore() async throws {
-        switch profileStoreLoadStatus {
-        case .backupFailed, .oversizedStore, .unsupportedSchemaVersion:
-            break
-        default:
+        guard storeProtection.resetButtonTitle != nil else {
             throw SettingsCommandFailure(
-                message: profileStoreEditFailure
+                message: storeProtection.editFailure
                     ?? localized("Profile store reset is only available while the current store is protected."))
         }
         pendingSaveTask?.cancel()
@@ -3316,7 +3303,7 @@ final class GlassEQAppModel {
         pendingSaveTask = nil
 
         let result = try await storeWriter.resetUnsupportedStore()
-        profileStoreLoadStatus = .loaded
+        storeProtection = .init()
         profileStore = result.store
         activeProfile = result.store.profile(forOutputUID: currentOutputUID.isEmpty ? nil : currentOutputUID)
         selectedProfileID = activeProfile.id
