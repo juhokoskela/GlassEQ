@@ -13,7 +13,7 @@ The normal-rate runtime flow is:
 5. Use the physical output as the aggregate clock source. A complete-composition aggregate requests high-quality drift compensation for the taps; the physical-first attachment path accepts the tap metadata published by `setSubtaps`.
 6. Disable every aggregate input stream except the tap stream for GlassEQ's I/O callback.
 7. Process tap buffers and write the result to the physical output in one aggregate-device callback.
-8. Retain the global tap across route changes and retries. Rebuild the renderer for the selected output and its mapped profile.
+8. Keep the global tap while rebuilding the renderer for the current output after a route change or retry.
 
 Normal-rate cold starts use physical-first ordering. GlassEQ starts a physical-only private aggregate at the incumbent buffer size with all inputs disabled. It attaches the device-scoped taps using `setSubtaps`, enables only their input streams and requests the preferred callback size on the private aggregate.
 
