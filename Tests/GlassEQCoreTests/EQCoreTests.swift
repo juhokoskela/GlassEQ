@@ -1533,6 +1533,51 @@ struct EQCoreTests {
         #expect(render(16).allSatisfy { abs($0 - held) < 0.000_001 })
     }
 
+    @Test(arguments: [1, 480])
+    func aFrozenFiltersOffComparisonStopsRunningItsConvolution(chunk: Int) throws {
+        let rate = 48_000.0
+        let warmup = 48
+        let fade = 16
+        var transition = monoTransition(
+            .flatParametric, sampleRate: rate, maximumFrames: 480,
+            warmupSeconds: Double(warmup) / rate, blendSeconds: Double(fade) / rate)
+        var taps = Array(repeating: Float.zero, count: 16_384)
+        taps[16_383] = 1
+        let impulse = EQProfile(
+            name: "Delay IR", mode: .convolution, filters: [],
+            convolution: .impulseResponse(.init(sampleRate: rate, samples: taps)))
+        var first: EQProcessor? = monoProcessor(impulse, sampleRate: rate)
+        let began = transition.beginProgrammeComparison(equalizedProcessor: &first)
+        try #require(began)
+        transition.setProgrammeComparisonSelection(.reference)
+        var frame = 0
+        func render(_ count: Int) -> (work: EQRenderWorkTiming, error: Float) {
+            var samples = (0..<count).map { Float((frame + $0) % 127 - 63) / 512 }
+            let input = samples
+            frame += count
+            let result = transition.render(&samples, channels: 1)
+            return (result.workTiming, zip(input, samples).map { abs($0 - $1) }.max() ?? 0)
+        }
+        for _ in 0..<35 { _ = render(480) }
+        let live = render(480)
+        #expect(live.work.directHeadHostTicks > 0)
+        #expect(live.error == 0)
+        var next: EQProcessor? = monoProcessor(.flatParametric, sampleRate: rate)
+        let startedNext = transition.beginProgrammeComparison(equalizedProcessor: &next)
+        try #require(startedNext)
+        _ = render(warmup + fade / 2)
+        transition.reverseComparisonEntry()
+        var frozenWork = EQRenderWorkTiming()
+        var frozenError: Float = 0
+        for _ in 0..<(480 / chunk) {
+            let result = render(chunk)
+            frozenWork.merge(result.work)
+            frozenError = max(frozenError, result.error)
+        }
+        #expect(frozenError == 0)
+        #expect(frozenWork == EQRenderWorkTiming())
+    }
+
     @Test
     func comparisonReturnFollowsSampleTimeAcrossCallbackBoundaries() {
         let rate = 16_000.0

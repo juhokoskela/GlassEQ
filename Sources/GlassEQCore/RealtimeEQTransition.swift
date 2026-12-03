@@ -452,25 +452,23 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
                 start: alternateStorage.baseAddress,
                 count: sampleCount
             )
-            let referenceNonFinite = activeProcessor.forEachFiltersOffSample(
-                in: UnsafeBufferPointer(samples), frameCount: frameCount, channelCount: channelCount
-            ) { index, value in alternate[index] = value }
-            let equalizedDiagnostics = activeProcessor.processInterleavedLinearlyWithDiagnostics(
-                samples,
-                frameCount: frameCount,
-                channelCount: channelCount
-            )
-            let equalized = UnsafeBufferPointer(samples)
-            let reference = UnsafeBufferPointer(alternate)
+            let diagnostics: EQLinearRenderDiagnostics
             if entryDestination == .incumbent {
-                // A rewind finished inside this buffer. Keep the incumbent's branch and gains
-                // frozen through the suffix and any callback before the replacement is adopted.
-                let match = programmeLoudnessMatcher.gains
-                for index in 0..<sampleCount {
-                    samples[index] = comparison.mix(
-                        equalized: samples[index], reference: alternate[index], gains: match)
-                }
+                alternate.baseAddress!.update(from: samples.baseAddress!, count: sampleCount)
+                diagnostics = activeProcessor.renderComparisonMix(
+                    samples, original: UnsafeBufferPointer(alternate), frameCount: frameCount,
+                    channelCount: channelCount, referenceWeight: comparison.weight,
+                    gains: programmeLoudnessMatcher.gains)
             } else {
+                let referenceNonFinite = activeProcessor.forEachFiltersOffSample(
+                    in: UnsafeBufferPointer(samples), frameCount: frameCount, channelCount: channelCount
+                ) { index, value in alternate[index] = value }
+                var linear = activeProcessor.processInterleavedLinearlyWithDiagnostics(
+                    samples, frameCount: frameCount, channelCount: channelCount)
+                linear.nonFiniteSamples &+= referenceNonFinite
+                diagnostics = linear
+                let equalized = UnsafeBufferPointer(samples)
+                let reference = UnsafeBufferPointer(alternate)
                 var sampleIndex = 0
                 for _ in 0..<frameCount {
                     let match = programmeLoudnessMatcher.observeFrame(
@@ -489,11 +487,10 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
             }
 
             result = EQTransitionRenderResult(
-                saturatedSamples: equalizedDiagnostics.nonFiniteSamples
-                    &+ referenceNonFinite
+                saturatedSamples: diagnostics.nonFiniteSamples
                     &+ EQProcessor.protectInterleavedWithDiagnostics(
                         samples, frameCount: frameCount, channelCount: channelCount),
-                workTiming: equalizedDiagnostics.workTiming
+                workTiming: diagnostics.workTiming
             )
         }
         result.programmeComparison = programmeComparisonSnapshot
