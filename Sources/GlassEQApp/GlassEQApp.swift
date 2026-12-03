@@ -3137,7 +3137,7 @@ final class GlassEQAppModel {
         // Let every earlier disk write finish before the one final rename. No suspension between
         // the revision check, atomic replacement and publication to other Settings commands.
         await pendingSaveTask?.value
-        let output = hasStartedAudio && !processingWasStopped ? await defaultOutputLookup.readDefaultOutput() : nil
+        let output = processingIntent == .stopped ? nil : await defaultOutputLookup.readDefaultOutput()
         try Task.checkCancellation()
         guard pending.generation == saveGeneration else { throw Self.libraryPreviewChanged }
         let preview = pending.preview

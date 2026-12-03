@@ -57,6 +57,35 @@ struct GlassEQAppModelLifecycleTests {
         #expect(updated.replaceAssignments?.incompatibleImpulseRate == 96_000)
     }
 
+    @Test(arguments: [false, true])
+    func libraryRestoreWithoutAnOutputRequiresThePreviewToRemainCurrent(outputAppears: Bool) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let lookup = FakeDefaultOutputLookup(.failure(TestAudioError.defaultOutputUnavailable))
+        let observers = FakeDefaultOutputObserverFactory()
+        let engine = FakeAudioEngine()
+        let model = makeModel(storeURL: url, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero)
+        model.start()
+        observers.observers[0].emit(.failure(TestAudioError.defaultOutputUnavailable))
+        try #require(await waitUntil { lookup.defaultOutputCalls > 0 && model.onboardingAudioCaptureState.isFailure })
+        defer { model.stop() }
+        var backup = try model.makeLibraryBackup()
+        let added = makeProfile(name: "Room")
+        backup.profileStore.profiles.append(added)
+        let preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        #expect(preview.outputUID == nil)
+        if outputAppears {
+            lookup.result = .success(makeOutput())
+            await #expect(throws: SettingsCommandFailure.self) { _ = try await model.applyLibraryImport(mode: .merge) }
+            #expect(!model.profileStore.profiles.contains(added))
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        } else {
+            _ = try await model.applyLibraryImport(mode: .merge)
+            #expect(ProfilePersistence.load(from: url).store.profiles.contains(added))
+        }
+        #expect(engine.startCalls.isEmpty)
+    }
+
     @Test
     func addingUnrelatedProfilesKeepsTheCurrentBankAndOmitsTheMuteWarning() async throws {
         let url = temporaryAppStoreURL()
