@@ -5,6 +5,7 @@ import GlassEQSettingsIPC
 
 package enum ImpulseResponseWAVImportError: Error, Equatable, LocalizedError {
     case empty
+    case incompleteFile(String)
     case unsupportedChannelCount(Int)
     case tooManyFrames(count: Int, maximum: Int)
     case invalidSampleRate(Double)
@@ -17,6 +18,8 @@ package enum ImpulseResponseWAVImportError: Error, Equatable, LocalizedError {
         switch self {
         case .empty:
             "The WAV file does not contain an impulse response."
+        case .incompleteFile(let filename):
+            "“\(filename)” is incomplete. Copy or export the WAV file again."
         case .unsupportedChannelCount(let count):
             "The WAV file has \(count) channels. GlassEQ currently supports mono and stereo impulse responses."
         case let .tooManyFrames(count, maximum):
@@ -26,7 +29,7 @@ package enum ImpulseResponseWAVImportError: Error, Equatable, LocalizedError {
         case let .separateFilesMustBeMono(leftChannels, rightChannels):
             "Separate left and right imports require two mono WAV files. The selected files have \(leftChannels) and \(rightChannels) channels."
         case let .channelSampleRateMismatch(left, right):
-            "The left and right files use different sample rates: \(ImportedImpulseResponse.sampleRateLabel(left)) and \(ImportedImpulseResponse.sampleRateLabel(right))."
+            "The left and right files use different sample rates: \(ImpulseResponseSource.sampleRateLabel(left)) and \(ImpulseResponseSource.sampleRateLabel(right))."
         case .unreadableSamples:
             "GlassEQ could not read PCM samples from the WAV file."
         case let .nonFiniteSample(channel, frame):
@@ -41,6 +44,7 @@ package struct ImportedImpulseResponse: Equatable, Sendable {
     package var profile: EQProfile
     package private(set) var channels: [Channel]
     package var sourceFileCount: Int
+    private var stereoChannelsSwapped = false
 
     package init?(profile: EQProfile, channels: [Channel], sourceFileCount: Int) {
         guard (1...2).contains(channels.count) else { return nil }
@@ -53,22 +57,16 @@ package struct ImportedImpulseResponse: Equatable, Sendable {
         channels[0].sampleRate
     }
 
+    package func stereoFileChannelNumber(at index: Int) -> Int? {
+        guard sourceFileCount == 1, channels.count == 2 else { return nil }
+        return stereoChannelsSwapped ? 2 - index : index + 1
+    }
+
     package mutating func swapStereoChannels() {
         guard channels.count == 2 else { return }
         profile.swapStereoChannels()
         channels.swapAt(0, 1)
-    }
-
-    package static func sampleRateLabel(_ sampleRate: Double) -> String {
-        let kilohertz = sampleRate >= 1_000
-        return Measurement(
-            value: kilohertz ? sampleRate / 1_000 : sampleRate,
-            unit: kilohertz ? UnitFrequency.kilohertz : .hertz
-        )
-        .formatted(
-            .measurement(
-                width: .abbreviated, usage: .asProvided,
-                numberFormatStyle: .number.precision(.fractionLength(kilohertz ? 1 : 0))))
+        stereoChannelsSwapped.toggle()
     }
 }
 
@@ -81,6 +79,7 @@ package enum ImpulseResponseWAVImporter {
             }
         }
 
+        try checkRIFFLength(at: url)
         let file = try AVAudioFile(
             forReading: url,
             commonFormat: .pcmFormatFloat32,
@@ -119,10 +118,10 @@ package enum ImpulseResponseWAVImporter {
             throw ImpulseResponseWAVImportError.unreadableSamples
         }
         try file.read(into: buffer, frameCount: capacity)
-        let frameCount = Int(buffer.frameLength)
-        guard frameCount > 0 else {
-            throw ImpulseResponseWAVImportError.empty
+        guard buffer.frameLength == capacity else {
+            throw ImpulseResponseWAVImportError.incompleteFile(url.lastPathComponent)
         }
+        let frameCount = Int(buffer.frameLength)
         guard let channelData = buffer.floatChannelData else {
             throw ImpulseResponseWAVImportError.unreadableSamples
         }
@@ -158,6 +157,22 @@ package enum ImpulseResponseWAVImporter {
             throw ImpulseResponseWAVImportError.unsupportedChannelCount(channelCount)
         }
         return imported
+    }
+
+    private static func checkRIFFLength(at url: URL) throws {
+        // AVAudioFile reports only the available frames when a copy ends partway through its samples.
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard let header = try handle.read(upToCount: 12), header.count == 12,
+            header.starts(with: "RIFF".utf8), header.suffix(4).elementsEqual("WAVE".utf8)
+        else { return }
+
+        let size = header.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)) }
+        // Streamed WAV files can leave the RIFF size unspecified.
+        guard size != .max else { return }
+        guard try handle.seekToEnd() >= UInt64(size) + 8 else {
+            throw ImpulseResponseWAVImportError.incompleteFile(url.lastPathComponent)
+        }
     }
 
     package static func loadStereoPair(

@@ -1,10 +1,11 @@
 import Foundation
 import GlassEQCore
 import GlassEQSettingsIPC
+import UniformTypeIdentifiers
 
 package enum SettingsFileImportLoader {
     package static func load(from url: URL) throws -> SettingsFileImportSelectionDTO {
-        if isWAV(url) {
+        if try isWAV(url) {
             return selection(for: try ImpulseResponseWAVImporter.load(from: url))
         }
         return .text(
@@ -18,10 +19,11 @@ package enum SettingsFileImportLoader {
         leftURL: URL,
         rightURL: URL
     ) throws -> SettingsFileImportSelectionDTO {
-        guard isWAV(leftURL) == isWAV(rightURL) else {
+        let leftIsWAV = try isWAV(leftURL)
+        guard try isWAV(rightURL) == leftIsWAV else {
             throw StereoTextPairImportError.filesMustUseSameFormat
         }
-        if isWAV(leftURL) {
+        if leftIsWAV {
             return selection(
                 for: try ImpulseResponseWAVImporter.loadStereoPair(
                     leftURL: leftURL,
@@ -39,8 +41,15 @@ package enum SettingsFileImportLoader {
         )
     }
 
-    private static func isWAV(_ url: URL) -> Bool {
-        url.pathExtension.lowercased() == "wav"
+    private static func isWAV(_ url: URL) throws -> Bool {
+        try Task.checkCancellation()
+        let hasAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if hasAccess { url.stopAccessingSecurityScopedResource() }
+        }
+        let resourceType = try url.resourceValues(forKeys: [.contentTypeKey]).contentType
+        let type = resourceType ?? UTType(filenameExtension: url.pathExtension)
+        return type?.conforms(to: .wav) == true
     }
 
     private static func selection(
