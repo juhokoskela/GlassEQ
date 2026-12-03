@@ -1365,15 +1365,52 @@ struct EQCoreTests {
 
         if abs(differenceDB) > 0.5 {
             var neededRematch = false
-            for _ in 0..<10 {
+            for _ in 0..<40 {
                 observe(tone, shaped)
                 if !matcher.isReady { neededRematch = true }
             }
             #expect(neededRematch)
-            for _ in 0..<40 { observe(tone, shaped) }
+            for _ in 0..<10 { observe(tone, shaped) }
             #expect(matcher.isReady)
         }
         for _ in 0..<40 { observe(silence, silence) }
+        #expect(!matcher.isReady)
+    }
+
+    @Test(arguments: [8_000, 44_100])
+    func matchedProgrammeHoldsBriefExcursionsAndClearsAfterSustainedMismatch(sampleRate: Int) {
+        let tone = (0..<(sampleRate / 10)).map {
+            Float(0.1 * sin(2 * Double.pi * 1_000 * Double($0) / Double(sampleRate)))
+        }
+        let boosted = tone.map { $0 * 4 }
+        var matcher = RealtimeProgrammeLoudnessMatcher(sampleRate: Double(sampleRate), channelCount: 1)
+
+        func observe(_ equalized: [Float], segments: Int) -> [Bool] {
+            var readiness: [Bool] = []
+            equalized.withUnsafeBufferPointer { wet in
+                tone.withUnsafeBufferPointer { dry in
+                    for _ in 0..<segments {
+                        for frame in tone.indices {
+                            _ = matcher.observeFrame(
+                                equalized: wet, reference: dry, sampleOffset: frame, channelCount: 1)
+                        }
+                        readiness.append(matcher.isReady)
+                    }
+                }
+            }
+            return readiness
+        }
+
+        _ = observe(tone, segments: 30)
+        #expect(matcher.isReady)
+        let brief = observe(boosted, segments: 1) + observe(tone, segments: 80)
+        #expect(brief.allSatisfy { $0 })
+
+        let sustained = observe(boosted, segments: 50)
+        #expect(sustained.prefix(24).allSatisfy { $0 })
+        #expect(!sustained[24])
+        #expect(matcher.isReady)
+        matcher.reset()
         #expect(!matcher.isReady)
     }
 
