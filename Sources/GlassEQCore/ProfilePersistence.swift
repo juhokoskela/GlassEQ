@@ -13,6 +13,7 @@ public struct ProfileStoreLoadResult: Equatable, Sendable {
 public enum ProfileStoreLoadStatus: Equatable, Sendable {
     case loaded
     case missingStore
+    case readFailed
     case repairedReferences(ProfileStoreRepairSummary)
     case repairedInvalidStore(backupURL: URL, ProfileStoreRepairSummary)
     case recoveredDefaults(backupURL: URL)
@@ -126,6 +127,18 @@ public enum ProfilePersistence {
     public static let preampRange: ClosedRange<Double> = -120...120
     public static let qRange: ClosedRange<Double> = 0.01...100
 
+    package static func boundedProfileName(_ name: String, format: (String) -> String) -> String {
+        let formatted = format(name)
+        let overflow = formatted.utf8.count - maxProfileNameUTF8Bytes
+        guard overflow > 0 else { return formatted }
+        let budget = name.utf8.count - overflow
+        var base = name
+        while base.utf8.count > budget, !base.isEmpty {
+            base.removeLast()
+        }
+        return format(base)
+    }
+
     public static var decoder: JSONDecoder { JSONDecoder() }
 
     public static var encoder: JSONEncoder {
@@ -224,24 +237,27 @@ public enum ProfilePersistence {
     }
 
     public static func load(from url: URL, timestamp: Date = Date()) -> ProfileStoreLoadResult {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            return ProfileStoreLoadResult(store: ProfileStore(), status: .missingStore)
-        }
-
         let data: Data
-        let schemaVersion: Int
         do {
             data = try Data(contentsOf: url, maximumBytes: maxStoreBytes) {
                 ProfileStoreValidationError.inputTooLarge(byteCount: $0, maximum: maxStoreBytes)
             }
-            schemaVersion =
-                try decoder.decode(ProfileStoreSchemaEnvelope.self, from: data).schemaVersion
-                ?? ProfileStore.initialSchemaVersion
+        } catch CocoaError.fileNoSuchFile, CocoaError.fileReadNoSuchFile {
+            return ProfileStoreLoadResult(store: ProfileStore(), status: .missingStore)
         } catch let ProfileStoreValidationError.inputTooLarge(byteCount, _) {
             return ProfileStoreLoadResult(
                 store: ProfileStore(),
                 status: .oversizedStore(byteCount: byteCount, maximum: maxStoreBytes)
             )
+        } catch {
+            return ProfileStoreLoadResult(store: ProfileStore(), status: .readFailed)
+        }
+
+        let schemaVersion: Int
+        do {
+            schemaVersion =
+                try decoder.decode(ProfileStoreSchemaEnvelope.self, from: data).schemaVersion
+                ?? ProfileStore.initialSchemaVersion
         } catch {
             return recoverInvalidStore(at: url, timestamp: timestamp)
         }

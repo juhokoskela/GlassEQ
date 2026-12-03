@@ -27,6 +27,21 @@ private func roundTrip(_ message: SettingsPipeMessage) throws -> SettingsPipeMes
 @Suite
 struct SettingsIPCTests {
     @Test
+    func olderLibraryPreviewDecodesWithoutAssignmentDetails() throws {
+        let line = Data(
+            """
+            {"response":{"sessionToken":"token","id":"request","response":{"libraryImportPreview":{"filename":"Archive.json","createdAt":0,"profileCount":3,"outputMappingCount":1,"hasBufferPreferences":false,"mergeFailure":"Library full"}}}}
+            """.utf8)
+        guard case let .response(_, _, reply?, _) = try SettingsPipeCodec.decodeLine(line) else {
+            Issue.record("Expected a library preview response")
+            return
+        }
+        let preview = try #require(reply.libraryImportPreview)
+        #expect(preview.profileCount == 3 && preview.mergeFailure == "Library full" && preview.replaceFailure == nil)
+        #expect(preview.outputUID == nil && preview.mergeAssignments == nil && preview.replaceAssignments == nil)
+    }
+
+    @Test
     func graphReadoutFollowsTheDrawnLogFrequencySegment() {
         let points = [
             FrequencyResponsePoint(frequency: 100, magnitudeDB: -6),
@@ -1638,6 +1653,16 @@ struct SettingsIPCTests {
         #expect(throws: SettingsPipeError.frameTooLarge(byteCount: 5, maximum: 4)) {
             _ = try buffer.append(Data("\nx\n".utf8))
         }
+    }
+
+    @Test(arguments: ["3456", "345\n"])
+    func oversizedSegmentLeavesTheBufferedPrefixIntact(_ chunk: String) throws {
+        var buffer = SettingsPipeLineBuffer(maximumLineBytes: 4)
+        #expect(try buffer.append(Data("12".utf8)).isEmpty)
+        #expect(throws: SettingsPipeError.frameTooLarge(byteCount: 6, maximum: 4)) {
+            _ = try buffer.append(Data(chunk.utf8))
+        }
+        #expect(buffer.bufferedByteCount == 2)
     }
 
     @Test

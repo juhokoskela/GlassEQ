@@ -6,13 +6,17 @@ struct AutoEQImportPane: View {
     var model: ProfileImportModel
     let client: AutoEQRepositoryClient
 
+    struct Draft {
+        var entries: [AutoEQCatalogueEntry] = []
+        var filteredEntries: [AutoEQCatalogueEntry] = []
+        var searchText = ""
+        var selection: AutoEQCatalogueEntry?
+        var profileKind = AutoEQProfileKind.responseCurve
+        var isLoading = true
+    }
+
+    @Binding var draft: Draft
     @Environment(\.dismiss) private var dismiss
-    @State private var entries: [AutoEQCatalogueEntry] = []
-    @State private var filteredEntries: [AutoEQCatalogueEntry] = []
-    @State private var searchText = ""
-    @State private var selection: AutoEQCatalogueEntry?
-    @State private var profileKind = AutoEQProfileKind.responseCurve
-    @State private var isLoading = true
     @State private var reloadToken = 0
 
     var body: some View {
@@ -20,7 +24,7 @@ struct AutoEQImportPane: View {
             title: localized("Find your headphones"),
             subtitle: localized("Search AutoEq's recommended results and add one directly to GlassEQ."),
             note: localized("Profiles are downloaded from the official AutoEq repository."),
-            canImport: selection != nil && !controller.isProfileStoreProtected,
+            canImport: draft.selection != nil && !controller.isProfileStoreProtected,
             model: model,
             onImport: importSelection
         ) {
@@ -29,16 +33,16 @@ struct AutoEQImportPane: View {
                 .controlSize(.large)
                 .accessibilityHint(Text(localized("Searches the AutoEq headphone catalogue")))
 
-            if isLoading || entries.isEmpty || query.isEmpty || filteredEntries.isEmpty {
+            if draft.isLoading || draft.entries.isEmpty || query.isEmpty || draft.filteredEntries.isEmpty {
                 Group {
-                    if isLoading {
+                    if draft.isLoading {
                         VStack(spacing: 10) {
                             ProgressView()
                             Text(localized("Loading AutoEq catalogue…"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                    } else if entries.isEmpty {
+                    } else if draft.entries.isEmpty {
                         ContentUnavailableView {
                             Label(localized("AutoEq is unavailable"), systemImage: "wifi.exclamationmark")
                         } actions: {
@@ -50,64 +54,66 @@ struct AutoEQImportPane: View {
                         } description: {
                             Text(
                                 localized(
-                                    "Type a manufacturer or model name to search \(entries.count) recommended profiles."
+                                    "Type a manufacturer or model name to search \(draft.entries.count) recommended profiles."
                                 ))
                         }
                     } else {
-                        ContentUnavailableView.search(text: searchText)
+                        ContentUnavailableView.search(text: draft.searchText)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: 170)
             } else {
-                AutoEQResultsList(entries: filteredEntries, selection: model.selectionBinding($selection))
+                AutoEQResultsList(entries: draft.filteredEntries, selection: model.selectionBinding($draft.selection))
             }
 
-            if let selection {
-                AutoEQImportOptions(entry: selection, profileKind: model.selectionBinding($profileKind))
+            if let selection = draft.selection {
+                AutoEQImportOptions(entry: selection, profileKind: model.selectionBinding($draft.profileKind))
             }
         }
         .task(id: reloadToken) {
-            if entries.isEmpty { await loadCatalogue() }
+            if draft.entries.isEmpty { await loadCatalogue() }
         }
     }
 
     private var searchBinding: Binding<String> {
-        let input = Binding(get: { searchText }) { newText in
-            searchText = newText
-            selection = nil
+        let input = Binding(get: { draft.searchText }) { newText in
+            draft.searchText = newText
+            draft.selection = nil
             updateFilteredEntries()
         }
         return model.selectionBinding(input)
     }
 
     private var query: String {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func updateFilteredEntries() {
-        filteredEntries = AutoEQCatalogueEntry.matching(query, in: entries)
+        draft.filteredEntries = AutoEQCatalogueEntry.matching(query, in: draft.entries)
     }
 
     private func loadCatalogue() async {
-        isLoading = true
+        draft.isLoading = true
         model.errorMessage = nil
         do {
-            entries = try await client.catalogue()
+            let entries = try await client.catalogue()
+            try Task.checkCancellation()
+            draft.entries = entries
         } catch  where Task.isCancelled {
             return
         } catch {
-            entries = []
+            draft.entries = []
             model.errorMessage = error.localizedDescription
         }
-        isLoading = false
+        draft.isLoading = false
         updateFilteredEntries()
     }
 
     private func importSelection() {
-        guard let selection else {
+        guard let selection = draft.selection else {
             return
         }
-        let kind = profileKind
+        let kind = draft.profileKind
         model.commit(
             preparing: { try await client.profileText(for: selection, kind: kind) },
             { text in await controller.importProfile(format: .autoEQ, name: selection.name, text: text) },

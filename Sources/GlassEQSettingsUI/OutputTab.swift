@@ -1,9 +1,11 @@
+import GlassEQCore
 import GlassEQSettingsIPC
 import SwiftUI
 
 struct OutputTab: View {
     @Bindable var controller: SettingsController
     @State private var isShowingDiagnostics = false
+    @State private var lastBufferRoute: AggregateAudioRouteFingerprint?
 
     private var snapshot: SettingsSnapshot {
         controller.snapshot
@@ -82,8 +84,11 @@ struct OutputTab: View {
                             Text(localized("64 frames")).tag(SettingsAggregateBufferMode.frames64)
                             Text(localized("128 frames")).tag(SettingsAggregateBufferMode.frames128)
                         }
-                        // A native popup can stay open while Settings receives a new route.
-                        .id(buffer.route)
+                        // Keep focus through a rebuild. A route change must retire the popup and its captured destination.
+                        .id(buffer.route ?? lastBufferRoute)
+                        .onChange(of: buffer.route, initial: true) {
+                            if let route = buffer.route { lastBufferRoute = route }
+                        }
                         .labelsHidden()
 
                         if let route = buffer.route, buffer.mode == .automatic,
@@ -235,6 +240,7 @@ struct OutputTab: View {
             if let preview = controller.libraryImportPreview {
                 LibraryImportSheet(
                     preview: preview,
+                    output: snapshot.runtime,
                     hasUnsavedDraft: controller.hasUnsavedDraft,
                     onMerge: { controller.applyLibraryImport(.merge) },
                     onReplace: { controller.applyLibraryImport(.replace) },
