@@ -139,6 +139,44 @@ struct GlassEQAppModelLifecycleTests {
         #expect(model.activeProfile == restored && model.onboardingAudioCaptureState.isFailure)
     }
 
+    @Test(arguments: [SettingsLibraryImportMode.merge, .replace], [false, true])
+    func restoringACompatibleProfileWaitsForRetryIfAcquiringTheMuteFailed(
+        mode: SettingsLibraryImportMode, permissionDenied: Bool
+    ) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let output = makeOutput()
+        let impulse = makeImpulseResponseProfile(name: "Studio 96 kHz", sampleRate: 96_000)
+        let plain = makeProfile(name: "Studio speakers")
+        let local = ProfileStore(profiles: [impulse, plain], fallbackProfileID: impulse.id)
+        let engine = FakeAudioEngine()
+        engine.suspensionError =
+            permissionDenied
+            ? CoreAudioError(
+                operation: "AudioHardwareCreateProcessTap(processing mute)", status: kAudioDevicePermissionsError)
+            : TestAudioError.startFailed
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(store: local, storeURL: url, engine: engine, observers: observers, outputDelay: .zero)
+        model.start()
+        defer { model.stop() }
+        observers.observers[0].emit(.success(output))
+        try #require(
+            await waitUntil { model.statusMessage.contains(permissionDenied ? "then retry" : "Audio engine failed") })
+        let failure = model.statusMessage
+        #expect(!engine.holdsProcessingMute && engine.startCalls.isEmpty)
+        #expect(model.settingsSnapshot().equalizer == (permissionDenied ? .permissionDenied : .needsRecovery))
+        var backup = try model.makeLibraryBackup()
+        backup.profileStore.outputMappings = [.init(outputDeviceUID: output.uid, profileID: plain.id)]
+        _ = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        _ = try await model.performSettingsCommand(.applyLibraryImport(mode))
+        #expect(model.activeProfile == plain && model.statusMessage == failure)
+        #expect(model.needsMenuRecovery && engine.startCalls.isEmpty)
+        engine.suspensionError = nil
+        model.retryAudioEngine()
+        try #require(await waitUntil { model.isRunning })
+        #expect(engine.startCalls.map(\.profile) == [plain])
+    }
+
     @Test(arguments: [SettingsLibraryImportMode.merge, .replace])
     func libraryRestoreResumesPlaybackWhenItResolvesTheImpulseRateMismatch(mode: SettingsLibraryImportMode) async throws
     {
@@ -6008,6 +6046,7 @@ private final class FakeAudioEngine: AudioEngineControlling {
     struct Storage {
         var state: AudioEngineState = .stopped
         var startError: Error?
+        var suspensionError: Error?
         var startErrorProfileID: UUID?
         var startErrorPreservesRunningState = false
         var updateError: Error?
@@ -6091,7 +6130,8 @@ private final class FakeAudioEngine: AudioEngineControlling {
         blocker?.unblock()
     }
 
-    func suspendRenderer() {
+    func suspendRenderer() throws {
+        if let error = storage.withLock({ $0.suspensionError }) { throw error }
         tearDownRenderer(keepingMute: true)
     }
 

@@ -2492,6 +2492,10 @@ final class GlassEQAppModel {
             guard self.engineStartGeneration == generation else { return }
             if case .failure(let error) = result {
                 self.statusMessage = self.audioEngineStatusMessage(error)
+                if case .incompatibleProfile = self.onboardingAudioCaptureState {
+                    self.onboardingAudioCaptureState = self.onboardingAudioFailureState(
+                        for: error, message: self.statusMessage)
+                }
             }
             self.notifyModelDidChange()
         }
