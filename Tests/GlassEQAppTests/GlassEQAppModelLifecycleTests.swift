@@ -1258,12 +1258,12 @@ struct GlassEQAppModelLifecycleTests {
         try model.startProgrammeComparison(profile: draft)
 
         #expect(engine.programmeComparisonCalls == [draft])
-        #expect(engine.programmeComparisonSelections == [.equalized])
+        #expect(engine.programmeComparisonSelections.isEmpty)
         #expect(model.activeProfile == active)
         #expect(model.settingsSnapshot().programmeComparison.isActive)
 
         model.selectProgrammeComparison(.reference)
-        #expect(engine.programmeComparisonSelections == [.equalized, .reference])
+        #expect(engine.programmeComparisonSelections == [.reference])
         #expect(model.settingsSnapshot().programmeComparison.selection == .reference)
         model.inProcessSettingsDidAppear()
         let settingsModel = try #require(model.fallbackEditor)
@@ -1296,7 +1296,7 @@ struct GlassEQAppModelLifecycleTests {
 
         model.stopProgrammeComparison()
 
-        #expect(engine.programmeComparisonSelections.last == .equalized)
+        #expect(engine.programmeComparisonSelections.last == .reference)
         #expect(engine.updateDSPCalls.last == active)
         #expect(!model.settingsSnapshot().programmeComparison.isActive)
         #expect(model.activeProfile == active)
@@ -1326,7 +1326,7 @@ struct GlassEQAppModelLifecycleTests {
         try model.apply(profile: draft)
 
         #expect(!model.settingsSnapshot().programmeComparison.isActive)
-        #expect(engine.programmeComparisonSelections.last == .equalized)
+        #expect(engine.programmeComparisonSelections.last == .reference)
         #expect(engine.updateDSPCalls.last == draft)
         #expect(model.activeProfile == draft)
     }
@@ -1359,7 +1359,6 @@ struct GlassEQAppModelLifecycleTests {
         #expect(model.activeProfile == secondProfile)
         #expect(
             engine.programmeComparisonSelections == [
-                .equalized,
                 .reference,
                 .equalized,
             ])
@@ -4017,6 +4016,7 @@ struct GlassEQAppModelLifecycleTests {
         #expect(model.programmeComparison.selection == .reference)
         try launcher.closeHelperOutput()
         #expect(await waitUntil { !model.programmeComparison.isActive })
+        #expect(engine.programmeComparisonSelections.last == .reference)
         #expect(engine.updateDSPCalls.last == active)
         #expect(model.activeProfile == active)
         model.stop()

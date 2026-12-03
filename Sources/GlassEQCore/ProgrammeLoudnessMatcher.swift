@@ -33,6 +33,7 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
 
     // Precomputed off the audio thread so the first gate never triggers lazy static initialization.
     private let absoluteGateEnergy: Double
+    private let matchedEnergyRatio: Double
     private var equalizedWeighting: [KWeightingChannel]
     private var referenceWeighting: [KWeightingChannel]
     // Each vector holds equalized and reference values for the same programme window.
@@ -53,6 +54,7 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
         gainSmoothingSeconds: Double = 0.5
     ) {
         self.absoluteGateEnergy = pow(10, (-70.0 + 0.691) / 10)
+        self.matchedEnergyRatio = pow(10, 0.5 / 10)
         let validSampleRate =
             sampleRate.isFinite && sampleRate > 0
             ? sampleRate
@@ -119,6 +121,7 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
     }
 
     private mutating func finishSegment() {
+        isReady = false
         let divisor = Double(max(segmentFrames, 1))
         segmentEnergy[segmentWriteIndex] = energyAccumulator / divisor
         segmentWriteIndex = (segmentWriteIndex + 1) % segmentEnergy.count
@@ -175,7 +178,8 @@ struct RealtimeProgrammeLoudnessMatcher: Sendable {
             return
         }
 
-        isReady = true
+        let outputEnergy = gatedEnergy * currentGains * currentGains
+        isReady = max(outputEnergy.x, outputEnergy.y) <= min(outputEnergy.x, outputEnergy.y) * matchedEnergyRatio
         let differenceDB = 10 * log10(gatedEnergy.x / gatedEnergy.y)
         // Never boost the quieter branch: matching by attenuation preserves the profile's
         // available headroom and cannot manufacture a new clipping path.

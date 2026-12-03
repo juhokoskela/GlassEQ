@@ -1751,7 +1751,6 @@ final class GlassEQAppModel {
             )
         }
 
-        engine.setProgrammeComparisonSelection(.equalized)
         guard engine.beginProgrammeComparison(profile: profile) else {
             throw SettingsCommandFailure(
                 message: localized("The audio engine could not start A/B comparison.")
@@ -1780,7 +1779,6 @@ final class GlassEQAppModel {
         guard programmeComparison.isActive else {
             return
         }
-        engine.setProgrammeComparisonSelection(.equalized)
         clearProgrammeComparisonSession()
         if isRunning,
             engineStartTask == nil
@@ -2374,8 +2372,7 @@ final class GlassEQAppModel {
     }
 
     private func synchronizeActiveProfileProcessing(rollback: ProfileRollback? = nil, rebuildBuffer: Bool = false) {
-        // A new active profile replaces whatever the comparison was returning to.
-        clearProgrammeComparisonSession(restoringEqualizedRendererIfRunning: true)
+        clearProgrammeComparisonSession()
         guard lifecycleState.acceptsAudioWork else { return }
 
         guard !processingWasStopped, !isGloballyBypassed, !processingIntent.awaitsRetry else { return }
