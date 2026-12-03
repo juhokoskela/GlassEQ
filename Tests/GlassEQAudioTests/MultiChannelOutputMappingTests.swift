@@ -536,6 +536,56 @@ struct MultiChannelOutputMappingTests {
         #expect(render(16).allSatisfy { $0 == 0.25 })
     }
 
+    @Test
+    func aNewComparisonWaitsForItsOwnLoudnessMatchWhileTheSavedBankWarms() throws {
+        let rate = 16_000.0
+        let flat = try EQRenderConfiguration.prepare(profile: .flatParametric, sampleRate: rate, channelCount: 2)
+        let saved = try EQRenderConfiguration.prepare(
+            profile: EQProfile(
+                name: "Saved IR", mode: .convolution, filters: [],
+                convolution: .impulseResponse(.init(sampleRate: rate, samples: [1]))),
+            sampleRate: rate, channelCount: 2)
+        let runtime = SystemTapAudioEngine.AudioRuntime(
+            renderConfiguration: saved, inputChannelOffset: 0, systemSoundInputChannelOffset: 2,
+            expectedCallbackFrames: 128, maxCallbackFrames: 128)
+        runtime.setOutputMuted(false)
+        func renderTone(blocks: Int) {
+            for _ in 0..<blocks {
+                _ = withMappedBuffers(channelLayout: [2, 2], frames: 128, prefill: 0) { input in
+                    let programme = input[0].mData!.assumingMemoryBound(to: Float.self)
+                    for frame in 0..<128 {
+                        let sample = Float(0.125 * sin(Double(frame) * .pi / 8))
+                        programme[frame * 2] = sample
+                        programme[frame * 2 + 1] = sample
+                    }
+                    _ = withMappedBuffers(channelLayout: [2], frames: 128) { output in
+                        runtime.render(
+                            inputData: UnsafePointer(input.unsafeMutablePointer), inputTime: AudioTimeStamp(),
+                            outputData: output.unsafeMutablePointer, outputTime: AudioTimeStamp())
+                    }
+                }
+            }
+        }
+        let first = runtime.publishPendingDSPConfig(flat, for: .compare)
+        renderTone(blocks: 512)
+        try #require(runtime.dspTransitionProgress().hasCompleted(first))
+        try #require(runtime.snapshotProgrammeComparison().isReady)
+        let restore = runtime.publishPendingDSPConfig(saved, for: .restore)
+        #expect(!runtime.snapshotProgrammeComparison().isReady)
+        renderTone(blocks: 1)
+        let next = runtime.publishPendingDSPConfig(flat, for: .compare)
+        runtime.setProgrammeComparisonSelection(.reference)
+        renderTone(blocks: 13)
+        #expect(runtime.dspTransitionProgress().hasCompleted(first))
+        #expect(!runtime.dspTransitionProgress().hasCompleted(restore))
+        #expect(!runtime.snapshotProgrammeComparison().isReady)
+        #expect(runtime.snapshotProgrammeComparison().selection == .reference)
+        renderTone(blocks: 640)
+        #expect(runtime.dspTransitionProgress().hasCompleted(next))
+        #expect(runtime.snapshotProgrammeComparison().isReady)
+        #expect(runtime.snapshotProgrammeComparison().selection == .reference)
+    }
+
     enum FiltersOffExit: CaseIterable { case done, doneAfterEarlierApply, applySaved, applyDraft }
 
     @Test(

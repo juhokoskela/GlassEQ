@@ -230,7 +230,7 @@ public struct RealtimeEQTransition: ~Copyable, Sendable {
         }
         return EQProgrammeComparisonSnapshot(
             isActive: true,
-            isReady: incomingComparison == nil && programmeLoudnessMatcher.isReady,
+            isReady: incomingProcessor == nil && programmeLoudnessMatcher.isReady,
             selection: incomingComparison?.selection ?? comparison.selection
         )
     }

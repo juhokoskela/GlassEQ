@@ -807,7 +807,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         private let outputIsMuted = Atomic<Bool>(true)
         private let filtersOffComparisonID = Atomic<UInt64>(0)
         private let programmeComparisonActive = Atomic<Bool>(false)
-        private let programmeComparisonReady = Atomic<Bool>(false)
+        private let readyComparisonID = Atomic<UInt64>(0)
         private let pendingDSPConfigPointer = Atomic<UInt>(0)
         private let retiredDSPConfigHeadPointer = Atomic<UInt>(0)
         private var activeDSPConfigPointer: UInt = 0
@@ -1085,13 +1085,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                     channelCount: channelCount
                 )
                 renderWorkTiming = transitionResult.workTiming
-                if transitionResult.programmeComparison.isActive
-                    || programmeComparisonActive.load(ordering: .relaxed)
-                {
-                    publishProgrammeComparisonSnapshot(
-                        transitionResult.programmeComparison
-                    )
-                }
                 if transitionResult.saturatedSamples > 0 {
                     saturatedSamples.wrappingAdd(
                         transitionResult.saturatedSamples,
@@ -1142,6 +1135,13 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                     to: outputBuffers
                 )
                 finishDSPTransition(&transitionResult)
+                if transitionResult.programmeComparison.isActive
+                    || programmeComparisonActive.load(ordering: .relaxed)
+                {
+                    publishProgrammeComparisonSnapshot(
+                        transitionResult.programmeComparison
+                    )
+                }
             }
             #if DEBUG
                 if !freezePlayedFramesForTesting.load(ordering: .relaxed) {
@@ -1356,10 +1356,12 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         }
 
         func snapshotProgrammeComparison() -> EQProgrammeComparisonSnapshot {
-            EQProgrammeComparisonSnapshot(
+            let published = publishedDSPTransition.load(ordering: .acquiring)
+            return EQProgrammeComparisonSnapshot(
                 isActive: programmeComparisonActive.load(ordering: .acquiring),
-                isReady: programmeComparisonReady.load(ordering: .acquiring),
-                selection: selectedProgrammeComparisonBranch()
+                isReady: published != 0 && readyComparisonID.load(ordering: .acquiring) == published,
+                selection: published != 0 && filtersOffComparisonID.load(ordering: .acquiring) == published
+                    ? .reference : .equalized
             )
         }
 
@@ -1450,11 +1452,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             if result.completedTransition { completedDSPTransitions.store(transitionID, ordering: .releasing) }
         }
 
-        private func selectedProgrammeComparisonBranch() -> EQProgrammeComparisonSelection {
-            let id = filtersOffComparisonID.load(ordering: .acquiring)
-            return id != 0 && id == publishedDSPTransition.load(ordering: .acquiring) ? .reference : .equalized
-        }
-
         private func updateProgrammeComparisonSelection() {
             guard dspTransition.isProgrammeComparisonActive else { return }
             let published = publishedDSPTransition.load(ordering: .acquiring)
@@ -1472,7 +1469,8 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
             _ snapshot: EQProgrammeComparisonSnapshot
         ) {
             programmeComparisonActive.store(snapshot.isActive, ordering: .releasing)
-            programmeComparisonReady.store(snapshot.isReady, ordering: .releasing)
+            let readyID = snapshot.isReady ? completedDSPTransitions.load(ordering: .relaxed) : 0
+            readyComparisonID.store(readyID, ordering: .releasing)
         }
 
         private func incomingSystemSoundPreampGains() -> (left: Float, right: Float)? {
