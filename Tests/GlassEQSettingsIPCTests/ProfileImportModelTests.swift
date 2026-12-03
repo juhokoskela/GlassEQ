@@ -21,21 +21,25 @@ struct ProfileImportModelTests {
             contentRect: NSRect(x: 0, y: 0, width: 820, height: 580),
             styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
-        func textArea(in view: NSView) -> NSTextView? {
-            if let text = view as? NSTextView, !text.isFieldEditor { return text }
-            return view.subviews.lazy.compactMap { textArea(in: $0) }.first
+        func descendants(of view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(descendants)
+        }
+        func textArea() -> NSTextView? {
+            descendants(of: host).compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor }
         }
 
         host.layoutSubtreeIfNeeded()
-        let editor = try #require(textArea(in: host))
+        let frame = try #require(host.superview)
+        #expect(descendants(of: frame).allSatisfy { !($0 is NSSegmentedControl) })
+        let editor = try #require(textArea())
         let settings = "Preamp: -6 dB\nFilter 1: ON PK Fc 80 Hz Gain 4 dB Q 1.4"
         editor.insertText(settings, replacementRange: editor.selectedRange())
         controller.importRoute = .autoEQ
         host.layoutSubtreeIfNeeded()
-        #expect(textArea(in: host) == nil)
+        #expect(textArea() == nil)
         controller.importRoute = .text
         host.layoutSubtreeIfNeeded()
-        #expect(textArea(in: host)?.string == settings)
+        #expect(textArea()?.string == settings)
     }
 
     @Test

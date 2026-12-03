@@ -29,6 +29,8 @@ struct ProfileImportSheet: View {
     var catalogueClient = AutoEQRepositoryClient()
     @State private var fileImport = ProfileImportModel()
     @State private var catalogueImport = ProfileImportModel()
+    @State private var fileDraft = TextProfileImportPane.Draft()
+    @State private var catalogueDraft = AutoEQImportPane.Draft()
 
     var body: some View {
         let isCommitting = fileImport.isCommitInFlight || catalogueImport.isCommitInFlight
@@ -38,13 +40,12 @@ struct ProfileImportSheet: View {
             }
             .disabled(isCommitting)
         } detail: {
-            TabView(selection: $controller.importRoute) {
-                Tab(value: ProfileImportRoute.autoEQ) {
-                    AutoEQImportPane(controller: controller, model: catalogueImport, client: catalogueClient)
-                }
-                Tab(value: ProfileImportRoute.text) {
-                    TextProfileImportPane(controller: controller, model: fileImport)
-                }
+            switch controller.importRoute {
+            case .autoEQ:
+                AutoEQImportPane(
+                    controller: controller, model: catalogueImport, client: catalogueClient, draft: $catalogueDraft)
+            case .text:
+                TextProfileImportPane(controller: controller, model: fileImport, draft: $fileDraft)
             }
         }
         .interactiveDismissDisabled(isCommitting)
