@@ -25,7 +25,7 @@ struct OutputTab: View {
                     .accessibilityHint(Text(localized("Turns equalization on or off for all outputs and profiles")))
                 }
                 LabeledContent(
-                    snapshot.currentOutputUID.isEmpty ? localized("Last Known Output") : localized("Current Output"),
+                    snapshot.runtime.hasCurrentOutput ? localized("Current Output") : localized("Last Known Output"),
                     value: snapshot.currentOutputName)
             }
 

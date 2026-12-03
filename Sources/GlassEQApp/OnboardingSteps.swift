@@ -287,7 +287,7 @@ struct OnboardingAudioCaptureStep: View {
                 }
                 .controlSize(.large)
             }
-        case .failed(let message):
+        case .failed(let message), .incompatibleProfile(let message):
             VStack(spacing: 10) {
                 onboardingNote(message, style: Color.macOSSystemOrange)
                 Button(localized("Try Again"), action: requestAudio)
