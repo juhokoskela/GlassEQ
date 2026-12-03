@@ -902,7 +902,7 @@ extension GlassEQAppModel {
 
         case .applyProfile(let profile):
             try apply(profile: profile)
-            pendingActivation = pendingProfileActivation
+            pendingActivation = latestProfileActivation
 
         case let .useProfileForCurrentOutput(profile, outputUID):
             pendingActivation = try await assignEditedProfile(profile, to: outputUID)

@@ -437,7 +437,11 @@ final class GlassEQAppModel {
     private var outputChangeTask: Task<Void, Never>?
     private var pendingOutputTransitionAction = PendingOutputTransitionAction.none
     private var engineStartTask: Task<Void, Never>?
-    @ObservationIgnored private(set) var pendingProfileActivation: PendingProfileActivation?
+    // The renderer task and its caller own the confirmation through delivery. A later accepted change
+    // releases the earlier waiter even if the worker is still inside Core Audio.
+    @ObservationIgnored private(set) weak var latestProfileActivation: PendingProfileActivation? {
+        willSet { latestProfileActivation?.failures.continuation.finish() }
+    }
     private var activeSettingsCommandCount = 0
     private var acceptsSettingsCommands = true
     private var settingsCommandDrainWaiters: [CheckedContinuation<Void, Never>] = []
@@ -1616,6 +1620,7 @@ final class GlassEQAppModel {
             upsertProfile(profile, in: &store)
             try commitProfileStore(store)
         }
+        latestProfileActivation = nil
         activeProfile = profile
         assignmentGeneration &+= 1
         selectedProfileID = activeProfile.id
@@ -1652,7 +1657,7 @@ final class GlassEQAppModel {
                 message: localized("The output changed. Choose a profile for the current output."))
         }
         try assign()
-        return pendingProfileActivation
+        return latestProfileActivation
     }
 
     func assignEditedProfile(_ profile: EQProfile, to outputUID: String) async throws -> PendingProfileActivation? {
@@ -1690,6 +1695,7 @@ final class GlassEQAppModel {
             )
         }
         try commitProfileStore(store)
+        latestProfileActivation = nil
         activeProfile = profile
         selectedProfileID = profile.id
         draftProfile = profile
@@ -2360,10 +2366,8 @@ final class GlassEQAppModel {
             )
         }
 
-        let activation =
-            isRunning && rollback != nil
-            ? PendingProfileActivation(engineGeneration: generation, assignmentGeneration: assignmentGeneration) : nil
-        pendingProfileActivation = activation
+        let activation = isRunning && rollback != nil ? PendingProfileActivation() : nil
+        latestProfileActivation = activation
         engineStartTask = Task { @MainActor [weak self] in
             defer { activation?.failures.continuation.finish() }
             let result = await withTaskCancellationHandler {
@@ -2387,9 +2391,7 @@ final class GlassEQAppModel {
         }
     }
 
-    struct PendingProfileActivation {
-        fileprivate let engineGeneration: Int
-        fileprivate let assignmentGeneration: Int
+    final class PendingProfileActivation: Sendable {
         fileprivate let failures = AsyncStream<SettingsCommandFailure>.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
 
@@ -2398,9 +2400,7 @@ final class GlassEQAppModel {
         var outcomes = activation.failures.stream.makeAsyncIterator()
         let failure = await outcomes.next()
         try Task.checkCancellation()
-        if activation.engineGeneration == engineStartGeneration,
-            activation.assignmentGeneration == assignmentGeneration, let failure
-        {
+        if activation === latestProfileActivation, let failure {
             throw failure
         }
     }
@@ -2765,7 +2765,6 @@ final class GlassEQAppModel {
         }
 
         engineStartTask = nil
-        pendingProfileActivation = nil
         pendingEngineStartOutput = nil
 
         switch result {
@@ -3708,7 +3707,7 @@ final class GlassEQAppModel {
         engineStartGeneration += 1
         engineStartTask?.cancel()
         engineStartTask = nil
-        pendingProfileActivation = nil
+        latestProfileActivation = nil
         clearFixedBufferRecoveryAndRestorePreference()
         pauseEngineMonitoring()
         pendingEngineStartOutput = nil

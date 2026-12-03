@@ -3391,8 +3391,38 @@ struct GlassEQAppModelLifecycleTests {
         model.stop()
     }
 
-    @Test
-    func supersededProfileCommandDoesNotReportThePriorRendererFailure() async throws {
+    @Test(arguments: [false, true])
+    func rejectedAssignmentLeavesThePendingRendererFailureVisible(assignDraft: Bool) async throws {
+        let running = makeProfile(name: "Current")
+        var requested = makeProfile(name: "Edited")
+        let output = makeOutput()
+        let store = ProfileStore(profiles: [running, requested], fallbackProfileID: running.id)
+        let (model, engine, _, observers) = makeRouteModel(output: output, store: store)
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        engine.rejectProfileUpdates()
+        let operation = FakeAudioEngine.Operation.update(profileID: requested.id)
+        engine.block(operation)
+        defer { engine.unblock(operation) }
+
+        requested.preampDB = -7.5
+        let first = Task { try await model.performSettingsCommand(.applyProfile(requested)) }
+        try #require(await waitUntil { engine.updateCalls.count == 1 })
+        let staleAssignment: SettingsCommand =
+            assignDraft
+            ? .useProfileForCurrentOutput(running, outputUID: "previous-output")
+            : .setOutputAssignment(outputUID: "previous-output", profileID: running.id)
+        await #expect(throws: SettingsCommandFailure.self) { try await model.performSettingsCommand(staleAssignment) }
+        engine.unblock(operation)
+
+        let failure = await #expect(throws: SettingsCommandFailure.self) { try await first.value }
+        #expect(failure?.message.contains(running.name) == true)
+        #expect(model.settingsSnapshot().activeProfileID == running.id)
+        #expect(model.profileStore == store)
+        model.stop()
+    }
+
+    @Test(arguments: [false, true])
+    func supersededProfileCommandDoesNotReportThePriorRendererFailure(assign: Bool) async throws {
         let running = makeProfile(name: "Current")
         let requested = makeProfile(name: "First choice")
         let newer = makeProfile(name: "Second choice")
@@ -3404,17 +3434,58 @@ struct GlassEQAppModelLifecycleTests {
         let operation = FakeAudioEngine.Operation.update(profileID: requested.id)
         engine.block(operation)
         defer { engine.unblock(operation) }
-        let first = Task { try await model.performSettingsCommand(.applyProfile(requested)) }
+        var firstReplied = false
+        let first = Task {
+            defer { firstReplied = true }
+            return try await model.performSettingsCommand(.applyProfile(requested))
+        }
         try #require(await waitUntil { engine.updateCalls.count == 1 })
         engine.updateError = nil
-        let second = Task { try await model.performSettingsCommand(.applyProfile(newer)) }
+        let replacement: SettingsCommand =
+            assign ? .setOutputAssignment(outputUID: output.uid, profileID: newer.id) : .applyProfile(newer)
+        let second = Task { try await model.performSettingsCommand(replacement) }
         try #require(await waitUntil { model.activeProfile == newer })
+        #expect(await waitUntil { firstReplied })
         engine.unblock(operation)
         _ = try await first.value
         _ = try await second.value
         #expect(model.settingsSnapshot().activeProfileID == newer.id)
-        #expect(model.profileStore == store)
+        var expected = store
+        if assign {
+            expected.outputMappings = [OutputDeviceProfileMapping(outputDeviceUID: output.uid, profileID: newer.id)]
+        }
+        #expect(model.profileStore == expected)
         model.stop()
+    }
+
+    @Test
+    func turningOffEQSettlesApplyBeforeTheObsoleteRendererReturns() async throws {
+        let running = makeProfile(name: "Current")
+        let requested = makeProfile(name: "Requested")
+        let output = makeOutput()
+        let store = ProfileStore(profiles: [running, requested], fallbackProfileID: running.id)
+        let (model, engine, _, observers) = makeRouteModel(output: output, store: store)
+        await startOnOutput(output, model: model, engine: engine, observers: observers)
+        engine.updateDSPResult = false
+        let operation = FakeAudioEngine.Operation.update(profileID: requested.id)
+        engine.block(operation)
+        defer { engine.unblock(operation) }
+
+        let launcher = ControllableSettingsHelperLauncher()
+        let coordinator = makeSettingsCoordinator(model: model, launcher: launcher)
+        model.settingsCoordinator = coordinator
+        let token = try await connectSettingsHelper(coordinator: coordinator, launcher: launcher)
+        defer { coordinator.shutdown() }
+        try launcher.sendRequest(token: token, id: "apply", kind: .command, command: .applyProfile(requested))
+        try #require(await waitUntil { engine.updateCalls.count == 1 })
+        try launcher.sendRequest(token: token, id: "off", kind: .command, command: .setEqualizerEnabled(false))
+        try #require(await launcher.awaitResponse(id: "off"))
+        #expect(model.isGloballyBypassed)
+        let reply = SettingsPipeMessage.response(sessionToken: token, id: "apply", response: .init(), error: nil)
+        #expect(await waitUntil { launcher.receivedAppMessages.contains(reply) })
+        engine.unblock(operation)
+        #expect(await waitUntil { engine.handbackCount > 0 })
+        #expect(!engine.holdsProcessingMute)
     }
 
     @Test
@@ -3428,7 +3499,7 @@ struct GlassEQAppModelLifecycleTests {
         await startOnOutput(output, model: model, engine: engine, observers: observers)
         engine.rejectProfileUpdates()
         try model.apply(profile: requested)
-        let first = try #require(model.pendingProfileActivation)
+        let first = try #require(model.latestProfileActivation)
         try #require(await waitUntil { model.activeProfile == running && model.statusMessage.contains("not applied") })
         engine.updateDSPResult = true
         _ = try await model.performSettingsCommand(.applyProfile(newer))
