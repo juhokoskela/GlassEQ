@@ -57,11 +57,16 @@ final class SettingsController {
     // The stored copy of the selected profile as of the last reconciled snapshot. Comparing the
     // draft against it separates local edits from stored changes that arrived from the app.
     private var storedProfile: EQProfile { didSet { updateDirtyState() } }
-    private var draftDiffersFromStore = false
+    private enum DraftState {
+        case clean, edited, awaitingConfirmation
+    }
+    private var draftState = DraftState.clean
     var hasUnsavedDraft: Bool {
-        if draftDiffersFromStore { return true }
-        guard let unconfirmed = model.unconfirmedDraft else { return false }
-        return draftProfile == unconfirmed
+        switch draftState {
+        case .clean: false
+        case .edited: true
+        case .awaitingConfirmation: model.unconfirmedDraft != nil
+        }
     }
     @ObservationIgnored private var editorRevision = 0
     @ObservationIgnored private var lastLocalEdit: Int?
@@ -98,7 +103,11 @@ final class SettingsController {
         } else {
             dirty = draftProfile != storedProfile
         }
-        if draftDiffersFromStore != dirty { draftDiffersFromStore = dirty }
+        let state: DraftState =
+            if dirty { .edited } else if let unconfirmed = model.unconfirmedDraft, draftProfile == unconfirmed {
+                .awaitingConfirmation
+            } else { .clean }
+        if draftState != state { draftState = state }
     }
 
     var canAssignDraftToOutput: Bool {
@@ -406,7 +415,7 @@ final class SettingsController {
         // The app may publish a library edit and then roll it back before the renderer replies.
         // Keep the submitted draft and any newer edit until the save finishes.
         if draftProfile != latestStored,
-            draftWasSaved || (!draftDiffersFromStore && !shouldPreserveDraftDuringSave)
+            draftWasSaved || (!hasUnsavedDraft && !shouldPreserveDraftDuringSave)
         {
             loadDraft(latestStored)
         } else {
@@ -416,7 +425,7 @@ final class SettingsController {
     }
 
     private var shouldPreserveDraftDuringSave: Bool {
-        if pendingDraftSaves[editorRevision] != nil || model.unconfirmedDraft == draftProfile { return true }
+        if pendingDraftSaves[editorRevision] != nil { return true }
         guard let lastLocalEdit else { return false }
         return pendingDraftSaves.contains { revision, submitted in
             revision < lastLocalEdit && submitted.id == selectedProfileID
