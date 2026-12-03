@@ -54,6 +54,22 @@ struct FilterEditorLimitsTests {
     }
 
     @Test
+    func lateCurveEditsFollowPointIdentityWhenFrequenciesCoincide() {
+        let first = EQMagnitudePoint(frequency: 500, gainDB: 0)
+        let second = EQMagnitudePoint(frequency: 500, gainDB: 3)
+        let last = EQMagnitudePoint(frequency: 1_000, gainDB: 6)
+        var points = [first, second, last]
+        let binding = Binding(get: { points }, set: { points = $0 })
+        let removed = binding.binding(to: first, at: 0)
+        let moved = binding.binding(to: second, at: 1)
+
+        MagnitudeCurveEditor(points: binding).removePoint(first.id)
+        removed.frequency.wrappedValue = 400
+        moved.gainDB.wrappedValue = 4
+        #expect(points == [EQMagnitudePoint(id: second.id, frequency: 500, gainDB: 4), last])
+    }
+
+    @Test
     func queuedRemovalsOnlyDeleteTheirOriginalPointsAndKeepTheMinimum() {
         let original = [20.0, 100, 1_000, 20_000].map { EQMagnitudePoint(frequency: $0, gainDB: 0) }
         var points = original

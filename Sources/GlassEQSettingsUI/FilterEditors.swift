@@ -1,6 +1,26 @@
 import GlassEQCore
 import SwiftUI
 
+extension Binding {
+    // A native control can finish editing after its row moves or disappears.
+    func binding<Row: Identifiable>(to displayed: Row, at index: Int) -> Binding<Row> where Value == [Row] {
+        func currentIndex(in rows: [Row]) -> Int? {
+            if rows.indices.contains(index), rows[index].id == displayed.id { return index }
+            return rows.firstIndex { $0.id == displayed.id }
+        }
+        return Binding<Row>(
+            get: {
+                let rows = wrappedValue
+                return currentIndex(in: rows).map { rows[$0] } ?? displayed
+            },
+            set: { row in
+                guard let index = currentIndex(in: wrappedValue) else { return }
+                wrappedValue[index] = row
+            }
+        )
+    }
+}
+
 struct MagnitudeCurveEditor: View {
     @Binding var points: [EQMagnitudePoint]
     @State private var isExpanded = false
@@ -10,20 +30,21 @@ struct MagnitudeCurveEditor: View {
             DisclosureGroup(isExpanded: $isExpanded) {
                 if isExpanded {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach($points) { $point in
+                        ForEach(points.enumerated(), id: \.element.id) { index, point in
+                            let row = $points.binding(to: point, at: index)
                             HStack(spacing: 10) {
                                 EditableValueText(
                                     title: localized("Frequency"),
-                                    value: $point.frequency,
+                                    value: row.frequency,
                                     range: ProfilePersistence.frequencyRange,
                                     display: point.frequency.frequencyLabel
                                 )
-                                Slider(value: $point.gainDB[quantizedTo: 0.1], in: -24...12)
+                                Slider(value: row.gainDB[quantizedTo: 0.1], in: -24...12)
                                     .accessibilityLabel(Text(localized("Gain at \(point.frequency.frequencyLabel)")))
                                     .accessibilityValue(Text(point.gainDB.dbLabel))
                                 EditableValueText(
                                     title: localized("Gain"),
-                                    value: $point.gainDB,
+                                    value: row.gainDB,
                                     range: ProfilePersistence.gainRange,
                                     display: point.gainDB.dbLabel
                                 )
@@ -106,19 +127,6 @@ struct ImportedImpulseResponseEditor: View {
     }
 }
 
-extension Binding<[EQFilter]> {
-    // A native text field can finish editing after its row moves or disappears.
-    func binding(to displayed: EQFilter) -> Binding<EQFilter> {
-        Binding<EQFilter>(
-            get: { wrappedValue.first { $0.id == displayed.id } ?? displayed },
-            set: { filter in
-                guard let index = wrappedValue.firstIndex(where: { $0.id == displayed.id }) else { return }
-                wrappedValue[index] = filter
-            }
-        )
-    }
-}
-
 struct GraphicFilterEditor: View {
     @Binding var filters: [EQFilter]
 
@@ -126,8 +134,8 @@ struct GraphicFilterEditor: View {
         Section(localized("Bands")) {
             // Graphic bands are fixed slots; switching profiles only replaces their values.
             LazyVStack(spacing: 12) {
-                ForEach(filters.enumerated(), id: \.offset) { _, displayed in
-                    GraphicFilterRow(filter: $filters.binding(to: displayed))
+                ForEach(filters.enumerated(), id: \.offset) { index, displayed in
+                    GraphicFilterRow(filter: $filters.binding(to: displayed, at: index))
                 }
             }
         }
@@ -201,7 +209,7 @@ struct ParametricFilterEditor: View {
                 if let index = selectedFilterIndex {
                     let displayed = filters[index]
                     ParametricFilterInspector(
-                        filter: $filters.binding(to: displayed),
+                        filter: $filters.binding(to: displayed, at: index),
                         isEnabled: enabledBinding(for: displayed),
                         selection: selectionBinding(for: displayed),
                         onDelete: deleteSelectedFilter

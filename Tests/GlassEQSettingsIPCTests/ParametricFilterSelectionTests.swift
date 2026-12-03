@@ -74,7 +74,7 @@ struct ParametricFilterSelectionTests {
         let second = EQFilter(kind: .peak, frequency: 200)
         var filters = [first, second]
         let binding = Binding(get: { filters }, set: { filters = $0 })
-        let typedFrequency = binding.binding(to: first).frequency
+        let typedFrequency = binding.binding(to: first, at: 0).frequency
 
         filters.swapAt(0, 1)
         typedFrequency.wrappedValue = 175
@@ -98,7 +98,7 @@ struct ParametricFilterSelectionTests {
         let tab = EditorTab(controller: controller)
         let context = controller.editorContextID
         let priorChannel = tab.editorBinding($controller.draftProfile[channel: context.channel], in: context)
-        let priorBand = priorChannel.filters.binding(to: graphic.filters[30])
+        let priorBand = priorChannel.filters.binding(to: graphic.filters[30], at: 30)
 
         controller.selectProfile(empty.id)
         #expect(priorChannel.wrappedValue.filters == graphic.filters)
