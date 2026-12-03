@@ -20,8 +20,10 @@ struct ProfileSidebar: View {
         let isReadOnly = controller.isEditingLocked
         let isComparing = controller.isComparisonInProgress
         let selectedProfileID = controller.selectedProfileID
-        let matches = EQProfile.matching(searchText, in: controller.snapshot.profiles)
-        let selectionIsVisible = searchText.isEmpty || matches.contains { $0.id == selectedProfileID }
+        let profiles = controller.snapshot.profiles
+        let matches = EQProfile.matching(searchText, in: profiles)
+        let isFiltered = matches.count < profiles.count
+        let selectionIsVisible = !isFiltered || matches.contains { $0.id == selectedProfileID }
         let canDeleteSelectedProfile = controller.canDeleteProfile(selectedProfileID)
         return List(selection: selection(isVisible: selectionIsVisible)) {
             Section(localized("Profiles")) {
@@ -37,7 +39,7 @@ struct ProfileSidebar: View {
                         isRunning: controller.snapshot.isRunning
                     )
                     .tag(profile.id)
-                    .selectionDisabled(isComparing)
+                    .selectionDisabled(isComparing && profile.id != selectedProfileID)
                     .contextMenu {
                         Button(localized("Duplicate Saved Profile")) {
                             controller.perform(.duplicateProfile(profile.id))
@@ -60,7 +62,7 @@ struct ProfileSidebar: View {
             if let id { reader.scrollTo(id) }
         }
         // Keep AppKit's row selection separate when switching between search results and the full library.
-        .id(searchText.isEmpty)
+        .id(isFiltered)
         .alert(
             localized("Discard unapplied changes?"),
             isPresented: $controller.isDiscardSelectionPresented, presenting: controller.pendingSelection
@@ -73,6 +75,9 @@ struct ProfileSidebar: View {
         .searchFocused(searchFocused)
         .onChange(of: selectedProfileID) {
             if !selectionIsVisible { searchText = "" }
+        }
+        .onChange(of: isComparing && !selectionIsVisible) { _, isComparisonHidden in
+            if isComparisonHidden { searchText = "" }
         }
         .disabled(isComparing)
         .safeAreaInset(edge: .bottom, spacing: 0) {
