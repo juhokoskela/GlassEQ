@@ -147,6 +147,44 @@ final class ImpulseResponseWAVImporterTests {
         #expect(try requireImpulse(imported.profile.convolution).samples == [1, -0.5, 0.25])
     }
 
+    @Test(arguments: [
+        "UklGRiTw/39XQVZFZm10IBAAAAABAAEAgLsAAAB3AQACABAAZGF0YQDw/38AQADgABA=",
+        "UklGRkTw/39XQVZFZm10ICgAAAD+/wIAgLsAAABlBAAGABgAFgAYAAMAAAABAAAAAAAQAIAAAKoA"
+            + "OJtxZmFjdAQAAACqUlUVZGF0Yfzv/38AAEAAAEAAAOAAAOAAABAAABA=",
+    ])
+    func importsSoXStreamsWithWholePCMFrames(fixture: String) throws {
+        // SoX 14.4.2 wrote these 16-bit mono and 24-bit stereo fixtures to a pipe.
+        let contents = try #require(Data(base64Encoded: fixture))
+        let url = directory.appendingPathComponent("stream.wav")
+        try contents.write(to: url)
+        let imported = try ImpulseResponseWAVImporter.load(from: url)
+        #expect(try requireImpulse(imported.profile.leftConvolution).samples == [0.5, -0.25, 0.125])
+        #expect(try requireImpulse(imported.profile.rightConvolution).samples == [0.5, -0.25, 0.125])
+
+        try contents.dropLast().write(to: url)
+        #expect(throws: ImpulseResponseWAVImportError.incompleteFile(url.lastPathComponent)) {
+            try ImpulseResponseWAVImporter.load(from: url)
+        }
+    }
+
+    @Test
+    func checksThe64BitLengthOfRF64BroadcastWAVs() throws {
+        // FFmpeg wrote three signed 16-bit PCM frames with -rf64 always.
+        let contents = try #require(
+            Data(
+                base64Encoded: "UkY2NP////9XQVZFZHM2NBwAAABOAAAAAAAAAAYAAAAAAAAAAwAAAAAAAAAAAAAA"
+                    + "Zm10IBAAAAABAAEAgLsAAAB3AQACABAAZGF0Yf////8AQADgABA="))
+        let url = directory.appendingPathComponent("impulse.bwf")
+        try contents.write(to: url)
+        let imported = try ImpulseResponseWAVImporter.load(from: url)
+        #expect(try requireImpulse(imported.profile.convolution).samples == [0.5, -0.25, 0.125])
+
+        try contents.dropLast(2).write(to: url)
+        #expect(throws: ImpulseResponseWAVImportError.incompleteFile(url.lastPathComponent)) {
+            try SettingsFileImportLoader.load(from: url)
+        }
+    }
+
     @Test
     func importsStereoWAVWithoutCombiningChannels() throws {
         let url = try writeWAV(channels: [
