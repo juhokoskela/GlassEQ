@@ -11,6 +11,7 @@ struct ProfileImporterTests {
         ("Filter 1: ON LS Fc 100 Hz Gain 12 dB Q 0.7", .autoEQ),
         ("# Preamp: -8 dB\nFilter 1: ON HSQ Fc 2000 Hz Gain 3 dB Q 0.7", .rew),
         ("Filter Settings file\nNotes: Measurement channels\nChannel: Right\nEqualiser: Generic", .rew),
+        ("Preamp: -8 dB\r\nEqualiser: Generic", .rew),
         ("# Room EQ Wizard V5.40\nFilter 1: ON LS Fc 100 Hz Gain 12 dB Q 0.7", .rew),
         ("# Filter Settings file\nFilter 1: ON Unknown Fc 100 Hz", .rew),
     ])
