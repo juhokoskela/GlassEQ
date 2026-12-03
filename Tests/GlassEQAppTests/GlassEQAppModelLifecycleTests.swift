@@ -18,6 +18,334 @@ import Testing
 @Suite
 struct GlassEQAppModelLifecycleTests {
     @Test(arguments: [SettingsLibraryImportMode.merge, .replace])
+    func libraryRestoreAfterObserverRegistrationFailsUsesTheFallback(mode: SettingsLibraryImportMode) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let output = makeOutput()
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory(startError: TestAudioError.startFailed)
+        let lookup = FakeDefaultOutputLookup(.success(output))
+        let model = makeModel(storeURL: url, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero)
+        model.start()
+        defer { model.stop() }
+        try #require(await waitUntil { model.onboardingAudioCaptureState.isFailure })
+        let restored = makeProfile(name: "Restored")
+        var backup = try model.makeLibraryBackup()
+        backup.profileStore.profiles.append(restored)
+        backup.profileStore.outputMappings = [.init(outputDeviceUID: output.uid, profileID: restored.id)]
+        let preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        #expect(preview.outputUID == nil && preview.processingSampleRate == nil)
+        let before = lookup.defaultOutputCalls
+        _ = try await model.performSettingsCommand(.applyLibraryImport(mode))
+        #expect(lookup.defaultOutputCalls == before && engine.startCalls.isEmpty)
+        let saved = ProfilePersistence.load(from: url).store
+        #expect(saved.profile(forOutputUID: output.uid) == restored)
+        #expect(model.activeProfile == saved.profile(forOutputUID: nil))
+    }
+
+    @Test(arguments: [512, 513], [false, true])
+    func libraryRestoreKeepsThePlayingOutputWhenItsUIDExceedsTheMappingLimit(bytes: Int, bypassed: Bool) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let output = makeOutput(uid: String(repeating: "a", count: bytes), name: "Studio DAC")
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let lookup = FakeDefaultOutputLookup(.success(output))
+        let model = makeModel(
+            initiallyBypassed: bypassed, storeURL: url, engine: engine, lookup: lookup,
+            observers: observers, outputDelay: .zero)
+        model.start()
+        defer { model.stop() }
+        observers.observers[0].emit(.success(output))
+        try #require(await waitUntil { model.currentOutputUID == output.uid && (bypassed || model.isRunning) })
+        let restored = makeImpulseResponseProfile(name: "Studio 96 kHz", sampleRate: 96_000)
+        var backup = try model.makeLibraryBackup()
+        backup.profileStore.profiles.append(restored)
+        backup.profileStore.fallbackProfileID = restored.id
+        let preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        let runtime = model.settingsSnapshot().runtime
+        let canMap = bytes <= ProfilePersistence.maxOutputUIDUTF8Bytes
+        #expect(runtime.currentOutputUID == (canMap ? output.uid : ""))
+        #expect(preview.outputUID == (canMap ? output.uid : nil))
+        if !canMap {
+            #expect(!runtime.aggregateBuffer.isAvailable)
+            let uidBytes = Data(output.uid.utf8)
+            #expect(try JSONEncoder().encode(runtime).range(of: uidBytes) == nil)
+            #expect(try JSONEncoder().encode(preview).range(of: uidBytes) == nil)
+        }
+        #expect(preview.matchesOutput(runtime))
+        #expect(preview.replaceAssignments?.fallbackName == restored.name)
+        #expect(preview.replaceAssignments?.incompatibleImpulseRate == (bypassed ? nil : 96_000))
+        _ = try await model.performSettingsCommand(.applyLibraryImport(.replace))
+        #expect(model.activeProfile == restored)
+        #expect(ProfilePersistence.load(from: url).store.profile(forOutputUID: output.uid) == restored)
+        if bypassed {
+            #expect(engine.startCalls.isEmpty && !engine.holdsProcessingMute)
+        } else {
+            #expect(await waitUntil { !model.isRunning && engine.holdsProcessingMute })
+        }
+    }
+
+    @Test(arguments: [SettingsLibraryImportMode.merge, .replace])
+    func anotherLongOutputUIDInvalidatesTheLibraryPreview(mode: SettingsLibraryImportMode) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let first = makeOutput(uid: String(repeating: "a", count: 513), name: "Studio")
+        var second = first
+        second.uid = String(repeating: "b", count: 513)
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let lookup = FakeDefaultOutputLookup(.success(first))
+        let model = makeModel(
+            initiallyBypassed: true, storeURL: url, engine: engine, lookup: lookup, observers: observers,
+            outputDelay: .zero)
+        model.start()
+        defer { model.stop() }
+        observers.observers[0].emit(.success(first))
+        try #require(await waitUntil { model.currentOutputUID == first.uid })
+        let restored = makeProfile(name: "Restored")
+        var backup = try model.makeLibraryBackup()
+        backup.profileStore.profiles.append(restored)
+        let preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        lookup.result = .success(second)
+        await #expect(throws: SettingsCommandFailure.self) { _ = try await model.applyLibraryImport(mode: mode) }
+        #expect(!model.profileStore.profiles.contains(restored) && !FileManager.default.fileExists(atPath: url.path))
+        observers.observers[0].emit(.success(second))
+        try #require(await waitUntil { model.currentOutputUID == second.uid })
+        #expect(!preview.matchesOutput(model.settingsSnapshot().runtime))
+        let updated = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        #expect(updated.matchesOutput(model.settingsSnapshot().runtime))
+        _ = try await model.applyLibraryImport(mode: mode)
+        #expect(ProfilePersistence.load(from: url).store.profiles.contains(restored))
+    }
+
+    @Test
+    func libraryRestoreChecksTheFirstEnabledRendererStartBeforeItCompletes() async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let output = makeOutput()
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(storeURL: url, engine: engine, observers: observers, outputDelay: .zero)
+        engine.block(.start(outputUID: output.uid))
+        defer { engine.unblock(.start(outputUID: output.uid)) }
+        model.start()
+        defer { model.stop() }
+        observers.observers[0].emit(.success(output))
+        try #require(await waitUntil { engine.startCalls.count == 1 })
+        let restored = makeImpulseResponseProfile(name: "Studio 96 kHz", sampleRate: 96_000)
+        var backup = try model.makeLibraryBackup()
+        backup.profileStore.profiles.append(restored)
+        backup.profileStore.fallbackProfileID = restored.id
+        let preview = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        #expect(!model.isRunning && preview.processingSampleRate == output.nominalSampleRate)
+        #expect(preview.replaceAssignments?.incompatibleImpulseRate == 96_000)
+        _ = try await model.performSettingsCommand(.applyLibraryImport(.replace))
+        #expect(model.activeProfile == restored && model.onboardingAudioCaptureState.isFailure)
+    }
+
+    @Test(arguments: [SettingsLibraryImportMode.merge, .replace], [false, true])
+    func restoringACompatibleProfileWaitsForRetryIfAcquiringTheMuteFailed(
+        mode: SettingsLibraryImportMode, permissionDenied: Bool
+    ) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let output = makeOutput()
+        let impulse = makeImpulseResponseProfile(name: "Studio 96 kHz", sampleRate: 96_000)
+        let plain = makeProfile(name: "Studio speakers")
+        let local = ProfileStore(profiles: [impulse, plain], fallbackProfileID: impulse.id)
+        let engine = FakeAudioEngine()
+        engine.suspensionError =
+            permissionDenied
+            ? CoreAudioError(
+                operation: "AudioHardwareCreateProcessTap(processing mute)", status: kAudioDevicePermissionsError)
+            : TestAudioError.startFailed
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(store: local, storeURL: url, engine: engine, observers: observers, outputDelay: .zero)
+        model.start()
+        defer { model.stop() }
+        observers.observers[0].emit(.success(output))
+        try #require(
+            await waitUntil { model.statusMessage.contains(permissionDenied ? "then retry" : "Audio engine failed") })
+        let failure = model.statusMessage
+        #expect(!engine.holdsProcessingMute && engine.startCalls.isEmpty)
+        #expect(model.settingsSnapshot().equalizer == (permissionDenied ? .permissionDenied : .needsRecovery))
+        var backup = try model.makeLibraryBackup()
+        backup.profileStore.outputMappings = [.init(outputDeviceUID: output.uid, profileID: plain.id)]
+        _ = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        _ = try await model.performSettingsCommand(.applyLibraryImport(mode))
+        #expect(model.activeProfile == plain && model.statusMessage == failure)
+        #expect(model.needsMenuRecovery && engine.startCalls.isEmpty)
+        engine.suspensionError = nil
+        model.retryAudioEngine()
+        try #require(await waitUntil { model.isRunning })
+        #expect(engine.startCalls.map(\.profile) == [plain])
+    }
+
+    @Test(.serialized, arguments: [SettingsLibraryImportMode.merge, .replace], [false, true])
+    func restoreWhileMismatchMuteAcquisitionIsPending(
+        mode: SettingsLibraryImportMode, permissionDenied: Bool
+    ) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let output = makeOutput()
+        let impulse = makeImpulseResponseProfile(name: "Studio 96 kHz", sampleRate: 96_000)
+        let plain = makeProfile(name: "Studio speakers")
+        let local = ProfileStore(profiles: [impulse, plain], fallbackProfileID: impulse.id)
+        let engine = FakeAudioEngine()
+        engine.suspensionError =
+            permissionDenied
+            ? CoreAudioError(
+                operation: "AudioHardwareCreateProcessTap(processing mute)", status: kAudioDevicePermissionsError)
+            : TestAudioError.startFailed
+        let blocker = FakeStartBlocker()
+        engine.suspensionBlocker = blocker
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(store: local, storeURL: url, engine: engine, observers: observers, outputDelay: .zero)
+        model.start()
+        defer {
+            blocker.unblock()
+            model.stop()
+        }
+        observers.observers[0].emit(.success(output))
+        try #require(await waitUntil { model.needsMenuRecovery })
+        try #require(await waitUntil { blocker.waitUntilEntered(timeout: .now()) })
+        #expect(!engine.holdsProcessingMute && engine.startCalls.isEmpty)
+        var backup = try model.makeLibraryBackup()
+        backup.profileStore.outputMappings = [.init(outputDeviceUID: output.uid, profileID: plain.id)]
+        _ = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        _ = try await model.performSettingsCommand(.applyLibraryImport(mode))
+        #expect(model.activeProfile == plain)
+        #expect(engine.startCalls.isEmpty)
+        blocker.unblock()
+        try #require(
+            await waitUntil {
+                model.statusMessage.contains(permissionDenied ? "then retry" : "Audio engine failed")
+                    || !engine.startCalls.isEmpty
+            })
+        #expect(engine.startCalls.isEmpty)
+        #expect(model.settingsSnapshot().equalizer == (permissionDenied ? .permissionDenied : .needsRecovery))
+    }
+
+    enum MismatchMuteEvent: CaseIterable {
+        case none, stop, observedRouteChange, unobservedRouteChange, editedProfile, incompatibleReplacement
+    }
+
+    @Test(.serialized, arguments: [SettingsLibraryImportMode.merge, .replace], MismatchMuteEvent.allCases)
+    func restoredPlaybackAfterMuteAcquisitionUsesTheLatestRouteAndSelection(
+        mode: SettingsLibraryImportMode, event: MismatchMuteEvent
+    ) async throws {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let desk = makeOutput()
+        let headset = makeOutput(uid: "headset", name: "Headset", id: 302)
+        let impulse = makeImpulseResponseProfile(name: "Studio 96 kHz", sampleRate: 96_000)
+        let plain = makeProfile(name: "Studio speakers")
+        let headphones = makeProfile(name: "Headphones")
+        let local = ProfileStore(
+            profiles: [impulse, plain, headphones],
+            outputMappings: [.init(outputDeviceUID: headset.uid, profileID: headphones.id)],
+            fallbackProfileID: impulse.id)
+        let engine = FakeAudioEngine()
+        let blocker = FakeStartBlocker()
+        engine.suspensionBlocker = blocker
+        let lookup = FakeDefaultOutputLookup(.success(desk))
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(
+            store: local, storeURL: url, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero)
+        model.start()
+        defer {
+            blocker.unblock()
+            model.stop()
+        }
+        observers.observers[0].emit(.success(desk))
+        try #require(await waitUntil { model.needsMenuRecovery })
+        try #require(await waitUntil { blocker.waitUntilEntered(timeout: .now()) })
+        var backup = try model.makeLibraryBackup()
+        backup.profileStore.outputMappings.append(.init(outputDeviceUID: desk.uid, profileID: plain.id))
+        _ = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        _ = try await model.performSettingsCommand(.applyLibraryImport(mode))
+        #expect(ProfilePersistence.load(from: url).store.profile(forOutputUID: desk.uid) == plain)
+        #expect(model.activeProfile == plain && engine.startCalls.isEmpty)
+
+        switch event {
+        case .none:
+            blocker.unblock()
+            try #require(await waitUntil { model.isRunning })
+            #expect(engine.startCalls.map(\.profile) == [plain])
+        case .stop:
+            model.stop()
+            blocker.unblock()
+            try #require(await waitUntil { engine.handbackCount > 0 })
+            #expect(engine.startCalls.isEmpty && !engine.holdsProcessingMute)
+        case .observedRouteChange, .unobservedRouteChange:
+            lookup.result = .success(headset)
+            if event == .observedRouteChange {
+                observers.observers[0].emit(.success(headset))
+                try #require(await waitUntil { model.currentOutputUID == headset.uid })
+                blocker.unblock()
+            } else {
+                let before = lookup.defaultOutputCalls
+                blocker.unblock()
+                try #require(await waitUntil { lookup.defaultOutputCalls > before && engine.holdsProcessingMute })
+                observers.observers[0].emit(.success(headset))
+            }
+            try #require(await waitUntil { model.isRunning })
+            #expect(engine.startCalls.map(\.output.uid) == [headset.uid])
+            #expect(engine.startCalls.map(\.profile) == [headphones])
+        case .editedProfile, .incompatibleReplacement:
+            let gate = OutputSettlementGate()
+            gate.hold()
+            defer { gate.release() }
+            lookup.blockNextLookup(gate)
+            blocker.unblock()
+            try #require(await waitUntil { gate.waitCount == 1 })
+            if event == .editedProfile {
+                var edited = plain
+                edited.preampDB = -4
+                try model.apply(profile: edited)
+                gate.release()
+                try #require(await waitUntil { model.isRunning })
+                #expect(engine.startCalls.map(\.profile) == [edited])
+            } else {
+                let replacement = makeImpulseResponseProfile(name: "Room 192 kHz", sampleRate: 192_000)
+                let newer = ProfileLibraryBackup(
+                    createdAt: Date(), appVersion: nil, profileStore: .init(profiles: [replacement]))
+                _ = try await model.stageLibraryImport(newer, filename: "Later.json")
+                _ = try await model.applyLibraryImport(mode: .replace)
+                gate.release()
+                try #require(await waitUntil { model.statusMessage.contains(replacement.name) })
+                #expect(engine.startCalls.isEmpty && engine.holdsProcessingMute && engine.stopCallCount == 1)
+            }
+        }
+    }
+
+    @Test(arguments: [SettingsLibraryImportMode.merge, .replace])
+    func libraryRestoreResumesPlaybackWhenItResolvesTheImpulseRateMismatch(mode: SettingsLibraryImportMode) async throws
+    {
+        let url = temporaryAppStoreURL()
+        defer { removeTemporaryStoreDirectory(for: url) }
+        let output = makeOutput()
+        let impulse = makeImpulseResponseProfile(name: "Studio 96 kHz", sampleRate: 96_000)
+        let plain = makeProfile(name: "Studio speakers")
+        let local = ProfileStore(profiles: [impulse, plain], fallbackProfileID: impulse.id)
+        let engine = FakeAudioEngine()
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(store: local, storeURL: url, engine: engine, observers: observers, outputDelay: .zero)
+        model.start()
+        defer { model.stop() }
+        observers.observers[0].emit(.success(output))
+        try #require(await waitUntil { model.needsMenuRecovery && engine.holdsProcessingMute })
+        #expect(engine.startCalls.isEmpty)
+        var backup = try model.makeLibraryBackup()
+        backup.profileStore.outputMappings = [.init(outputDeviceUID: output.uid, profileID: plain.id)]
+        _ = try await model.stageLibraryImport(backup, filename: "Studio.json")
+        _ = try await model.performSettingsCommand(.applyLibraryImport(mode))
+        #expect(await waitUntil { model.isRunning && engine.startCalls.last?.profile == plain })
+        #expect(model.activeProfile == plain && !model.statusMessage.contains(impulse.name))
+    }
+
+    @Test(arguments: [SettingsLibraryImportMode.merge, .replace])
     func libraryRestoreRejectsAnOutputChangeAfterPreview(mode: SettingsLibraryImportMode) async throws {
         let url = temporaryAppStoreURL()
         defer { removeTemporaryStoreDirectory(for: url) }
@@ -168,6 +496,13 @@ struct GlassEQAppModelLifecycleTests {
         _ = try await model.applyLibraryImport(mode: mode)
         #expect(model.activeProfile == profile)
         #expect(!model.isRunning && engine.startCalls.count == 1 && model.needsMenuRecovery)
+        let failure = model.statusMessage
+        var compatible = try model.makeLibraryBackup()
+        compatible.profileStore.outputMappings = []
+        _ = try await model.stageLibraryImport(compatible, filename: "Compatible.json")
+        _ = try await model.applyLibraryImport(mode: .replace)
+        #expect(model.activeProfile == compatible.profileStore.profile(forOutputUID: nil))
+        #expect(!model.isRunning && engine.startCalls.count == 1 && model.statusMessage == failure)
     }
 
     @Test(arguments: [SettingsLibraryImportMode.merge, .replace], [false, true])
@@ -713,6 +1048,63 @@ struct GlassEQAppModelLifecycleTests {
                 "start:\(output.uid)",
             ])
         model.stop()
+    }
+
+    enum RetryFormat: CaseIterable { case unchanged, changeBeforeRetry, changeDuringRetry }
+
+    @Test(arguments: [false, true], RetryFormat.allCases)
+    func heldRetryPreservesTheAppliedProfileAndDraftOnTheSameOutput(impulse: Bool, format: RetryFormat) async throws {
+        let output = makeOutput(uid: "held-studio", name: "Studio")
+        let other = makeProfile(name: "Other")
+        let applied = impulse ? makeImpulseResponseProfile(name: "Room", sampleRate: 48_000) : makeProfile(name: "Room")
+        let store = ProfileStore(profiles: [other, applied], fallbackProfileID: other.id)
+        let engine = FakeAudioEngine()
+        let lookup = FakeDefaultOutputLookup(.success(output))
+        let observers = FakeDefaultOutputObserverFactory()
+        let model = makeModel(
+            store: store, engine: engine, lookup: lookup, observers: observers, outputDelay: .zero,
+            renderWatchdogStallThreshold: .milliseconds(50), renderWatchdogPollInterval: .milliseconds(5))
+        defer { model.stop() }
+        let observer = await startOnOutput(output, model: model, engine: engine, observers: observers)
+        _ = try await model.performSettingsCommand(.applyProfile(applied))
+        try #require(await waitUntil { model.retryPlayback == .muted && engine.state == .stopped })
+        model.selectProfile(other.id)
+        var draft = other
+        draft.preampDB = -7.5
+        model.draftProfile = draft
+
+        var changed = output
+        if format != .unchanged { changed.nominalSampleRate = 96_000 }
+        lookup.result = .success(changed)
+        if format == .changeBeforeRetry {
+            observer.emit(.success(changed), reason: .nominalSampleRate)
+            try #require(await waitUntil { model.currentOutputSampleRate == 96_000 })
+            #expect(model.activeProfile == applied)
+            #expect(model.selectedProfileID == other.id)
+            #expect(model.draftProfile == draft)
+            #expect(model.retryPlayback == .muted)
+        }
+        let attempts = engine.startCalls.count
+
+        _ = try await model.performSettingsCommand(.retryAudioEngine)
+        observer.emit(.success(changed), reason: .initial)
+        if impulse, format != .unchanged {
+            try #require(
+                await waitUntil {
+                    model.statusMessage.contains(ImpulseResponseSource.sampleRateLabel(96_000))
+                        && model.retryPlayback == .muted
+                })
+            #expect(engine.startCalls.count == attempts)
+            #expect(!model.isRunning)
+            lookup.result = .success(output)
+            observer.emit(.success(output), reason: .nominalSampleRate)
+        }
+        try #require(await waitUntil { model.isRunning && engine.startCalls.count == attempts + 1 })
+        #expect(engine.startCalls.last?.output == (impulse ? output : changed))
+        #expect(engine.startCalls.last?.profile == applied)
+        #expect(model.selectedProfileID == other.id)
+        #expect(model.activeProfile == applied)
+        #expect(model.draftProfile == draft)
     }
 
     @Test
@@ -4782,8 +5174,8 @@ struct GlassEQAppModelLifecycleTests {
         #expect(model.needsMenuRecovery)
     }
 
-    @Test(arguments: [false, true])
-    func permissionRetryKeepsTheAppliedProfileOnlyOnTheSameOutput(switchOutput: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func permissionRetryKeepsTheAppliedProfileOnlyOnTheSameOutput(switchOutput: Bool, changeRate: Bool) async throws {
         let speakers = makeOutput(uid: "speakers", name: "Speakers")
         let headset = makeOutput(uid: "headset", name: "Headphones", id: 401)
         let fallback = makeProfile(name: "Fallback")
@@ -4808,7 +5200,8 @@ struct GlassEQAppModelLifecycleTests {
 
         engine.startError = nil
         engine.startAcquiresMute = true
-        let destination = switchOutput ? headset : speakers
+        var destination = switchOutput ? headset : speakers
+        if changeRate { destination.nominalSampleRate = 96_000 }
         lookup.result = .success(destination)
         _ = try await model.performSettingsCommand(.retryAudioEngine)
         try #require(await waitUntil { model.isRunning })
@@ -6555,6 +6948,8 @@ private final class FakeAudioEngine: AudioEngineControlling {
         var state: AudioEngineState = .stopped
         var startError: Error?
         var startAcquiresMute = true
+        var suspensionError: Error?
+        var suspensionBlocker: FakeStartBlocker?
         var startErrorProfileID: UUID?
         var startErrorPreservesRunningState = false
         var updateError: Error?
@@ -6640,7 +7035,10 @@ private final class FakeAudioEngine: AudioEngineControlling {
         blocker?.unblock()
     }
 
-    func suspendRenderer() {
+    func suspendRenderer() throws {
+        let blocker = storage.withLock { $0.suspensionBlocker }
+        blocker?.waitUntilUnblocked()
+        if let error = storage.withLock({ $0.suspensionError }) { throw error }
         tearDownRenderer(keepingMute: true)
     }
 

@@ -261,6 +261,8 @@ public struct SettingsRuntimeStateDTO: Codable, Equatable, Sendable {
     public var activeProfileName: String
     public var currentOutputName: String
     public var currentOutputUID: String
+    /// Identifies a live device whose UID cannot be stored in a profile mapping.
+    public var unassignableOutputRevision: Int?
     public var currentOutputSampleRate: Double
     public var currentProcessingSampleRate: Double
     public var currentOutputChannelCount: Int
@@ -283,6 +285,7 @@ public struct SettingsRuntimeStateDTO: Codable, Equatable, Sendable {
         activeProfileName: String,
         currentOutputName: String,
         currentOutputUID: String,
+        unassignableOutputRevision: Int? = nil,
         currentOutputSampleRate: Double,
         currentProcessingSampleRate: Double,
         currentOutputChannelCount: Int,
@@ -304,6 +307,7 @@ public struct SettingsRuntimeStateDTO: Codable, Equatable, Sendable {
         self.activeProfileName = activeProfileName
         self.currentOutputName = currentOutputName
         self.currentOutputUID = currentOutputUID
+        self.unassignableOutputRevision = unassignableOutputRevision
         self.currentOutputSampleRate = currentOutputSampleRate
         self.currentProcessingSampleRate = currentProcessingSampleRate
         self.currentOutputChannelCount = currentOutputChannelCount
@@ -420,8 +424,10 @@ extension SettingsRuntimeStateDTO {
         SettingsLibraryImportPreviewDTO.outputIdentifier(currentOutputUID)
     }
 
+    package var hasCurrentOutput: Bool { libraryImportOutputUID != nil || unassignableOutputRevision != nil }
+
     package var libraryImportProcessingRate: Double? {
-        guard libraryImportOutputUID != nil, equalizer != .off, isRunning || equalizer.needsRecoveryAction,
+        guard hasCurrentOutput, equalizer != .off, equalizer != .unavailable,
             currentProcessingSampleRate.isFinite, currentProcessingSampleRate > 0
         else { return nil }
         return currentProcessingSampleRate
@@ -438,6 +444,7 @@ public struct SettingsLibraryImportPreviewDTO: Codable, Equatable, Sendable {
     public var hasBufferPreferences: Bool
     public var merge: ProfileLibraryMergeSummary?
     public var outputUID: String?
+    public var unassignableOutputRevision: Int?
     public var processingSampleRate: Double?
     public var outputChannelCount: Int?
     public var mergeAssignments: SettingsLibraryImportAssignmentsDTO?
@@ -449,9 +456,13 @@ public struct SettingsLibraryImportPreviewDTO: Codable, Equatable, Sendable {
         !uid.isEmpty && uid.utf8.count <= ProfilePersistence.maxOutputUIDUTF8Bytes ? uid : nil
     }
 
+    package func matchesOutputIdentity(_ runtime: SettingsRuntimeStateDTO) -> Bool {
+        outputUID == runtime.libraryImportOutputUID && unassignableOutputRevision == runtime.unassignableOutputRevision
+    }
+
     package func matchesOutput(_ runtime: SettingsRuntimeStateDTO) -> Bool {
         guard mergeAssignments != nil || replaceAssignments != nil else { return true }
-        return outputUID == runtime.libraryImportOutputUID
+        return matchesOutputIdentity(runtime)
             && processingSampleRate == runtime.libraryImportProcessingRate
             && (processingSampleRate == nil || outputChannelCount == runtime.currentOutputChannelCount)
     }

@@ -38,6 +38,7 @@ struct PendingLibraryImport {
         for output: SettingsRuntimeStateDTO, current: ProfileStore, rendererUpdatePending: Bool
     ) {
         preview.outputUID = output.libraryImportOutputUID
+        preview.unassignableOutputRevision = output.unassignableOutputRevision
         preview.processingSampleRate = output.libraryImportProcessingRate
         preview.outputChannelCount = output.currentOutputChannelCount
         preview.mergeAssignments = addition.map {

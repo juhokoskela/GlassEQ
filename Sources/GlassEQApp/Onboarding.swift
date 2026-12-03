@@ -128,11 +128,12 @@ enum OnboardingAudioCaptureState: Equatable {
     case running(outputName: String)
     case permissionDenied(settingsError: String?)
     case failed(message: String)
+    case incompatibleProfile(message: String)
     case bypassed
 
     var isFailure: Bool {
         switch self {
-        case .permissionDenied, .failed: true
+        case .permissionDenied, .failed, .incompatibleProfile: true
         default: false
         }
     }
