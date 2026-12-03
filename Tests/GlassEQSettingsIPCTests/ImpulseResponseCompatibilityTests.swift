@@ -67,12 +67,17 @@ struct ImpulseResponseCompatibilityTests {
             #expect(controller.canApplyDraft)
         }
 
-        var bypass = snapshot.runtime
-        bypass.equalizer = .off
-        bypass.isRunning = false
-        model.accept(runtimeState: bypass)
-        #expect(controller.draftImpulseRateMismatch == nil)
-        #expect(controller.canApplyDraft)
-        #expect(controller.draftProfile == profile)
+        var stopped = snapshot.runtime
+        stopped.isRunning = false
+        for (state, canApply) in [
+            (SettingsEqualizerState.needsRecovery, false), (.permissionDenied, false), (.off, true),
+            (.unavailable, true),
+        ] {
+            stopped.equalizer = state
+            model.accept(runtimeState: stopped)
+            #expect((controller.draftImpulseRateMismatch == nil) == canApply)
+            #expect(controller.canApplyDraft == canApply)
+            #expect(controller.draftProfile == profile)
+        }
     }
 }

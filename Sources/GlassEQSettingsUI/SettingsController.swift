@@ -92,7 +92,9 @@ final class SettingsController {
 
     var draftImpulseRateMismatch: (channel: EQProfileChannel, sourceRate: Double)? {
         let rate = snapshot.currentProcessingSampleRate
-        guard snapshot.isRunning, snapshot.equalizer != .off, rate.isFinite, rate > 0 else { return nil }
+        guard snapshot.isRunning || snapshot.equalizer.needsRecoveryAction,
+            snapshot.equalizer != .off, rate.isFinite, rate > 0
+        else { return nil }
         return draftProfile.incompatibleImpulseResponse(
             at: rate, outputChannelCount: snapshot.currentOutputChannelCount)
     }
