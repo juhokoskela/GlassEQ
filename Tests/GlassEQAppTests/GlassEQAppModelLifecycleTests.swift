@@ -4909,8 +4909,9 @@ struct GlassEQAppModelLifecycleTests {
         #expect(model.needsMenuRecovery)
     }
 
-    @Test(arguments: [false, true], [false, true])
-    func permissionRetryKeepsTheAppliedProfileOnlyOnTheSameOutput(switchOutput: Bool, changeRate: Bool) async throws {
+    @Test(arguments: [false, true], RetryFormat.allCases)
+    func permissionRetryKeepsTheAppliedProfileOnlyOnTheSameOutput(switchOutput: Bool, format: RetryFormat) async throws
+    {
         let speakers = makeOutput(uid: "speakers", name: "Speakers")
         let headset = makeOutput(uid: "headset", name: "Headphones", id: 401)
         let fallback = makeProfile(name: "Fallback")
@@ -4930,20 +4931,55 @@ struct GlassEQAppModelLifecycleTests {
             await waitUntil { model.onboardingAudioCaptureState.isFailure && model.defaultOutputListenerIsRegistered })
         requested.preampDB = -7.5
         _ = try await model.performSettingsCommand(.applyProfile(requested))
-        try #require(await waitUntil { engine.startCalls.count == 2 && model.onboardingAudioCaptureState.isFailure })
+        try #require(
+            await waitUntil { engine.startCalls.count == 2 && model.settingsSnapshot().equalizer == .permissionDenied })
         try #require(!engine.holdsProcessingMute && model.activeProfile == requested)
+
+        model.selectProfile(fallback.id)
+        var draft = fallback
+        draft.preampDB = -4
+        model.draftProfile = draft
+        let attempts = engine.startCalls.count
+        let permissionMessage = model.statusMessage
+        var destination = switchOutput ? headset : speakers
+        if format != .unchanged {
+            destination.nominalSampleRate = 96_000
+            destination.outputChannelCount = 1
+        }
+        let expectedProfile = switchOutput ? headsetProfile : requested
+        let expectedDraft = switchOutput ? headsetProfile : draft
+        let reason: DefaultOutputDeviceChangeReason = switchOutput ? .defaultOutputDevice : .streamConfiguration
+        lookup.result = .success(destination)
+        if format == .changeBeforeRetry {
+            observer.emit(.success(destination), reason: reason)
+            try #require(await waitUntil { model.currentOutputSampleRate == 96_000 })
+            let runtime = model.settingsSnapshot().runtime
+            #expect(runtime.currentOutputUID == destination.uid)
+            #expect(runtime.currentOutputChannelCount == 1)
+            #expect(runtime.currentProcessingSampleRate == 96_000)
+            #expect(runtime.equalizer == .permissionDenied)
+            #expect(model.statusMessage == permissionMessage)
+            #expect(model.activeProfile == expectedProfile)
+            #expect(model.selectedProfileID == expectedDraft.id)
+            #expect(model.draftProfile == expectedDraft)
+            #expect(engine.startCalls.count == attempts)
+            #expect(!engine.holdsProcessingMute)
+        }
 
         engine.startError = nil
         engine.startAcquiresMute = true
-        var destination = switchOutput ? headset : speakers
-        if changeRate { destination.nominalSampleRate = 96_000 }
-        lookup.result = .success(destination)
         _ = try await model.performSettingsCommand(.retryAudioEngine)
-        try #require(await waitUntil { model.isRunning })
+        if format == .changeDuringRetry {
+            observer.emit(.success(destination), reason: reason)
+        }
+        try #require(await waitUntil { model.isRunning && model.currentOutputUID == destination.uid })
         #expect(observer.startCalls.count(where: { $0 }) == 1)
+        #expect(engine.startCalls.count == attempts + 1)
         #expect(engine.startCalls.last?.output == destination)
-        #expect(engine.startCalls.last?.profile == (switchOutput ? headsetProfile : requested))
-        #expect(model.activeProfile == (switchOutput ? headsetProfile : requested))
+        #expect(engine.startCalls.last?.profile == expectedProfile)
+        #expect(model.activeProfile == expectedProfile)
+        #expect(model.selectedProfileID == expectedDraft.id)
+        #expect(model.draftProfile == expectedDraft)
     }
 
     @Test(arguments: [false, true])

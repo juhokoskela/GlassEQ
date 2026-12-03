@@ -2115,6 +2115,11 @@ final class GlassEQAppModel {
         notifyModelDidChange()
     }
 
+    private var observesOutputUntilRetry: Bool {
+        if case .permissionDenied = onboardingAudioCaptureState, needsMenuRecovery { return true }
+        return processingIntent.awaitsRetry
+    }
+
     private func scheduleDefaultOutputChange(
         _ result: Result<AudioOutputDevice, Error>,
         reason: DefaultOutputDeviceChangeReason,
@@ -2134,7 +2139,7 @@ final class GlassEQAppModel {
             handleDefaultOutputChange(result)
             return
         }
-        if processingIntent.awaitsRetry {
+        if observesOutputUntilRetry {
             if case .success(let output) = result { followDefaultOutput(output) }
             notifyModelDidChange()
             return
@@ -2272,7 +2277,7 @@ final class GlassEQAppModel {
     }
 
     private func followDefaultOutput(_ output: AudioOutputDevice) {
-        let preservedOutputUID = processingIntent.awaitsRetry ? currentOutputUID : retryProfileOutputUID
+        let preservedOutputUID = observesOutputUntilRetry ? currentOutputUID : retryProfileOutputUID
         if output.uid != preservedOutputUID {
             retryProfileOutputUID = nil
             activeProfile = profileStore.profile(forOutputUID: output.uid)
