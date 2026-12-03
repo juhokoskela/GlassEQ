@@ -243,20 +243,17 @@ public enum FrequencyResponse {
         sampleRate: Double = 48_000,
         count: Int = 96
     ) -> [FrequencyResponsePoint] {
-        let coefficients = BiquadCoefficients.enabled(for: filters, sampleRate: sampleRate)
-        return responsePoints(sampleRate: sampleRate, count: count) { frequency in
-            magnitudeDB(for: coefficients, preampDB: preampDB, frequency: frequency, sampleRate: sampleRate)
-        }
+        points(for: filters, preampDB: preampDB, sampleRate: sampleRate, count: count, including: [])
     }
 
-    package static func renderedPoints(
-        for filters: [EQFilter], sampleRate: Double, including frequencies: [Double]
+    package static func points(
+        for filters: [EQFilter], preampDB: Double, sampleRate: Double, count: Int = 96, including frequencies: [Double]
     ) -> [FrequencyResponsePoint] {
         let responses = BiquadCoefficients.enabled(for: filters, sampleRate: sampleRate)
             .map(BiquadMagnitudeSquared.init)
-        return responsePoints(sampleRate: sampleRate, count: 96, including: frequencies) { frequency in
+        return responsePoints(sampleRate: sampleRate, count: count, including: frequencies) { frequency in
             let sine = sin(.pi * frequency / sampleRate)
-            return cascadeMagnitudeDB(responses, at: sine * sine)
+            return preampDB + cascadeMagnitudeDB(responses, at: sine * sine)
         }
     }
 

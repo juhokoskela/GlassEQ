@@ -136,8 +136,8 @@ struct EQAnalysisSnapshot: Equatable, Sendable {
                     for: settings.convolution, preampDB: 0, sampleRate: sampleRate, cancellationCheck: cancellationCheck
                 )
             } else {
-                points = FrequencyResponse.renderedPoints(
-                    for: settings.filters, sampleRate: sampleRate, including: filterFrequencies)
+                points = FrequencyResponse.points(
+                    for: settings.filters, preampDB: 0, sampleRate: sampleRate, including: filterFrequencies)
             }
             var curve = Curve(source: points)
             curve.applyPreamp(settings.preampDB)
